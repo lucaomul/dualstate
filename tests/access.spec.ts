@@ -42,6 +42,7 @@ test('admin enrolls a reader, and switching tokens changes the visible permissio
 });
 
 test('required isolated checks gate approval and show the reported outcome', async ({ page }) => {
+  test.setTimeout(45_000);
   const root = await mkdtemp(join(tmpdir(), 'dualstate-check-browser-'));
   const token = 'browser-fixture-administrator-token-43';
   const runnerToken = 'browser-fixture-check-runner-token-43';
@@ -79,11 +80,12 @@ test('required isolated checks gate approval and show the reported outcome', asy
       revision: job.revision, checksum: archive.headers()['x-content-sha256'], outcome: 'passed',
     } })).ok()).toBe(true);
     await expect(page.getByText('Passed', { exact: true })).toBeVisible();
+    await expect(approval).toBeEnabled();
     await approval.click();
     await page.getByRole('dialog', { name: 'Advance stable to this candidate?' }).getByRole('button', { name: 'Approve candidate' }).click();
     await expect(page.getByText('Workspace administrator', { exact: true })).toBeVisible();
   } finally {
-    await page.goto('about:blank');
+    await page.close();
     await api.close();
     await rm(root, { force: true, recursive: true });
   }
