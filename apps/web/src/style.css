@@ -345,3 +345,7 @@ dialog::backdrop { background: rgb(5 8 15 / .68); backdrop-filter: blur(4px); }
   .studio { grid-template-columns: minmax(0, 1fr); }
   .desktop-explorer, .explorer-width, .explorer-width[open] { display: none; }
 }
+.home-secondary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .8fr); gap: 12px; }
+.review-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-block: 8px; }
+.review-summary > div { display: grid; gap: 3px; overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 760px) { .home-secondary { grid-template-columns: minmax(0, 1fr); } }

@@ -16,7 +16,8 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   }
   await page.getByRole('heading', { name: 'State A' }).locator('../..').getByRole('button', { name: 'Open Code Studio' }).click();
   await expect(page.getByRole('code').filter({ hasText: 'src/contract.ts' })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Source editor' })).toBeVisible();
+  await expect(page.locator('.monaco-editor')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Source editor' })).toBeAttached();
   await page.getByRole('button', { name: 'Paste / replace' }).click();
   await page.getByLabel('Replacement source').fill('export interface Session { userId: string; createdAt?: string }\n');
   await page.getByRole('button', { name: 'Stage replacement draft' }).click();
@@ -208,6 +209,12 @@ test('workspace and keyboard search pass the accessibility smoke scan', async ({
   await expect(page.getByRole('dialog', { name: 'Quick switch' })).toBeVisible();
   result = await scan();
   expect(result.violations).toEqual([]);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Executive Monochrome Light', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await expect(page.getByText('Accessible state', { exact: true })).toBeVisible();
+  expect((await scan()).violations).toEqual([]);
 });
 
 test('resolves a rebase conflict and opens a separate state', async ({ page }) => {

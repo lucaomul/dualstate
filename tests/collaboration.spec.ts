@@ -27,7 +27,10 @@ test('named collaborators merge offline edits, see selections, and commit explic
     const link = origin + '/#code?project=' + project.id + '&state=' + state.id + '&file=example.ts&view=shared';
     await Promise.all([p.goto(link), q.goto(link)]);
     const surface = (page: typeof p) => page.getByRole('textbox', { name: 'Shared source editor' });
-    await Promise.all([expect(surface(p)).toBeVisible(), expect(surface(q)).toBeVisible()]);
+    for (const page of [p, q]) {
+      await expect(page.locator('.monaco-editor')).toBeVisible();
+      await expect(surface(page)).toBeAttached();
+    }
     await expect(p.locator('.presence-chip').getByText('Lee', { exact: true })).toBeVisible();
     await q.route('**/collaboration/document', route => route.request().method() === 'PUT' ? route.abort() : route.continue());
     await surface(p).focus();
@@ -44,8 +47,10 @@ test('named collaborators merge offline edits, see selections, and commit explic
     await q.unrouteAll({ behavior: 'wait' });
     await Promise.all([expect(p.locator('.view-lines')).toContainText('from Lee'), expect(q.locator('.view-lines')).toContainText('from Jo')]);
     await surface(q).focus();
-    await q.keyboard.press('Control+End');
+    await q.keyboard.press('Control+Home');
+    await q.keyboard.press('Shift+ArrowRight');
     await expect(p.locator('.shared-cursor').first()).toBeVisible();
+    await expect(p.locator('.shared-selection').first()).toBeVisible();
     const endpoint = base + '/states/' + state.id + '/file?path=example.ts';
     expect((await (await a.request.get(endpoint, { headers: authorization })).json()).revision).toBe(state.head);
     await p.getByRole('button', { name: 'Commit shared draft' }).click();

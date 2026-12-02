@@ -8,7 +8,7 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | --- | --- | --- |
 | Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Live catalog, role-scoped activity, touch navigation, reloadable URLs, keyboard quick switch, and an accessible startup status. |
 | Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The app has an image slot for the exact approved wordmark and currently displays the plain text fallback because the original file was unavailable in the workspace. |
-| Project creation and imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP and text files, GitHub snapshots, and public GitLab snapshots. Private remotes and remote synchronization remain open. |
+| Project creation and imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, GitHub snapshots, and public GitLab snapshots. Private remotes and remote synchronization remain open. |
 | Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. SSO and email delivery are open. |
 | Shared editing and presence | Implemented and tested | Two named users converged after a transport interruption and browser reload. Relative cursors and selections, persisted Yjs drafts, and explicit Git commits work for supported LF text. See operating limits below. |
 | Independent states and comparison | Implemented and tested | Isolated worktrees, archives, rebases, common base, revision-scoped checks, shared changed paths, and an actual Monaco text diff. |
@@ -40,7 +40,7 @@ Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environmen
 
 Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm run test:e2e`. Use `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium` if system Chromium is installed. GitHub Actions supports Chromium, Firefox, and WebKit through its manual browser input.
 
-The V2 local verification passed lint, strict TypeScript, both production builds, 34 Vitest tests, and 14 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, real revision diffs, and sandboxed state and candidate previews.
+The V2 local verification passed lint, strict TypeScript, both production builds, 34 Vitest tests, and 15 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, folder import, real revision diffs, phone-width approval, and sandboxed state and candidate previews.
 
 The packaged release drill exercised real gVisor state and candidate checks, named approval, offline backup, relocated restore, and a Git worktree edit after restoring. The local development services started together and imported the public GitLab fixture through the real API. Its committed `public/index.html` rendered through the preview runtime.
 

@@ -24,3 +24,23 @@ test('renders a committed state and an immutable candidate in sandboxed preview 
   await page.getByRole('button', { name: 'Preview candidate app' }).click();
   await expect(page.frameLocator('iframe[title="Integration candidate application output"]').getByRole('heading', { name: 'State page' })).toBeVisible();
 });
+
+test('imports a local UTF-8 project directory without uploading generated files or credentials', async ({ page }, testInfo) => {
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const directory = testInfo.outputPath('site');
+  await mkdir(join(directory, 'src'), { recursive: true });
+  await mkdir(join(directory, 'node_modules'), { recursive: true });
+  await writeFile(join(directory, 'src', 'index.html'), '<h1>Folder import</h1>');
+  await writeFile(join(directory, 'node_modules', 'cache.txt'), 'generated');
+  await writeFile(join(directory, '.env.local'), 'FIXTURE_VALUE=local-only');
+  await page.goto('/#sources');
+  await page.getByLabel('Folder project name').fill('Imported folder');
+  await page.getByLabel('Source folder').setInputFiles(directory);
+  await expect(page.getByText('1 selected · 2 excluded')).toBeVisible();
+  await page.getByRole('button', { name: 'Import source folder' }).click();
+  await expect(page.getByRole('heading', { name: 'Independent States' })).toBeVisible();
+  const project = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('project');
+  const files = await (await page.request.get('/api/projects/' + project + '/states/stable/files')).json();
+  expect(files).toEqual(['src/index.html']);
+});

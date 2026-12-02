@@ -13,6 +13,7 @@ permissions:
   contents: read
 jobs:
   verify:
+    name: ${{ inputs.browser && format('verify ({0})', inputs.browser) || 'verify' }}
     runs-on: ubuntu-latest
     env:
       DUALSTATE_E2E_BROWSER: ${{ inputs.browser || 'chromium' }}
@@ -27,5 +28,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps "$DUALSTATE_E2E_BROWSER"
+      - name: Install Playwright ${{ inputs.browser || 'chromium' }}
+        timeout-minutes: 7
+        run: npx playwright install --with-deps "$DUALSTATE_E2E_BROWSER"
       - run: npm run test:e2e -- --reporter=dot,github

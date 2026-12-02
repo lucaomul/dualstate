@@ -8,6 +8,7 @@ import { ActivityTimeline } from './ActivityTimeline';
 import { CandidateChecks } from './CandidateChecks';
 import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
+import { FolderImport } from './FolderImport';
 import { ConflictReview } from './ConflictReview';
 import { OperationsPanel } from './OperationsPanel';
 import { JoinProject, ProjectInvitations, roleNames } from './ProjectInvitations';
@@ -360,9 +361,21 @@ export function App() {
             <strong>{row.name}</strong><small>{row.states.filter(item => !item.archived).length} active states · {row.origin ? 'Imported Git snapshot' : 'Local Git project'}</small>
           </div><button onClick={() => navigate({ page: 'Live Workspace', project: row.id })}>Continue working <ArrowRight size={15} /></button></li>)}</ul>
         </Panel>}
-        {page === 'Home' && project && <Panel title="Recent project activity" extra={<button onClick={() => go('Activity')}>View activity</button>}>
-          <ActivityTimeline key={project.id} project={project.id} states={project.states} compact />
-        </Panel>}
+        {page === 'Home' && project && <div className="home-secondary">
+          <Panel title="Recent project activity" extra={<button onClick={() => go('Activity')}>View activity</button>}>
+            <ActivityTimeline key={project.id} project={project.id} states={project.states} compact />
+          </Panel>
+          <Panel title="Open integration reviews">
+            {integrations.isPending && <p className="muted" role="status">Loading integration reports…</p>}
+            {integrations.data && !integrations.data.some(item => !item.approved) && <p className="muted">No pending reviews for {project.name}.</p>}
+            {integrations.error && <Notice error>{integrations.error.message}</Notice>}
+            {integrations.data?.filter(item => !item.approved).slice(0, 3).map(item =>
+              <div className="review-summary" key={item.id}><div>
+                <strong>{item.conflicts.length ? 'Conflicts to resolve' : 'Candidate to review'}</strong>
+                <small>{item.states.map(input => project.states.find(state => state.id === input.id)?.name ?? short(input.head)).join(' · ')}</small>
+              </div><button onClick={() => { setIntegrationId(item.id); go(item.conflicts.length ? 'Alignment Room' : 'Integration Sandbox'); }}>Open review</button></div>)}
+          </Panel>
+        </div>}
         {page === 'Project Overview' && project && <div className="stack"><Panel title={project.name} extra={<code>main · {short(project.stable)}</code>}>
           {project.origin && <p>Source <a className="link" href={project.origin.url} target="_blank" rel="noreferrer">{project.origin.url}</a> <code>{project.origin.branch}</code></p>}
           <div className="actions"><button onClick={() => go('Independent States')}>Manage development states</button><button onClick={() => go('Activity')}>View project activity</button></div>
@@ -381,7 +394,9 @@ export function App() {
       <label>Source branch<input name="branch" defaultValue="main" required maxLength={120} /></label>
       <button className="primary" disabled={!!busy}><GitBranch size={16} /> Import Git snapshot</button>
       <p className="muted">Imports one public branch from GitHub.com or GitLab.com at its current commit. Symlinks and submodules are excluded.</p>
-    </form></Panel></div> : !project ? !loadingWorkspace && <Panel title="Start a workspace"><p>Create a project or import a source archive to begin.</p>{access.data?.admin && <button className="primary" onClick={() => go('Sources & Imports')}><Plus size={16} /> Add project</button>}</Panel>
+    </form></Panel><Panel title="Import a local folder"><FolderImport created={async created => {
+      await refresh(); navigate({ page: 'Independent States', project: created.id });
+    }} /></Panel></div> : !project ? !loadingWorkspace && <Panel title="Start a workspace"><p>Create a project or import a source archive to begin.</p>{access.data?.admin && <button className="primary" onClick={() => go('Sources & Imports')}><Plus size={16} /> Add project</button>}</Panel>
       : page === 'Live Workspace' ? <div className="workspace-layout">
         <Panel title="Development states" extra={<button aria-label="Manage development states" onClick={() => go('Independent States')}><GitBranch size={15} /> Manage</button>}>
           {!liveStates.length && <p className="muted">Create a state to edit files while keeping stable available for review.</p>}

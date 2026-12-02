@@ -65,11 +65,14 @@ function bind(session: SharedSession, code: CodeEditor, monaco: Parameters<OnMou
       }
     }, localEdit);
   }));
-  disposers.push(code.onDidChangeCursorSelection(event => {
+  const reportSelection = (selection: ReturnType<CodeEditor['getSelection']>) => {
+    if (!selection) return;
     const position = (point: { lineNumber: number; column: number }) => encode(Y.encodeRelativePosition(
       Y.createRelativePositionFromTypeIndex(session.text, model.getOffsetAt(point))));
-    session.cursor = { anchor: position(event.selection.getSelectionStart()), head: position(event.selection.getPosition()) };
-  }));
+    session.cursor = { anchor: position(selection.getSelectionStart()), head: position(selection.getPosition()) };
+  };
+  disposers.push(code.onDidChangeCursorSelection(event => reportSelection(event.selection)));
+  disposers.push(code.onDidFocusEditorText(() => reportSelection(code.getSelection())));
   disposers.push(code.addAction({ id: 'dualstate-shared-undo', label: 'Undo my shared edit',
     keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ], run: () => { session.undo.undo(); } }));
   disposers.push(code.addAction({ id: 'dualstate-shared-redo', label: 'Redo my shared edit',

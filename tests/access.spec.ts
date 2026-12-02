@@ -61,10 +61,12 @@ test('required isolated checks gate approval and show the reported outcome', asy
     });
     const report = await (await page.request.post(base + '/integrations', { headers: authorization, data: { states: [state.id] } })).json();
     await page.addInitScript(value => sessionStorage.setItem('dualstate-token', value), token);
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(origin + '/#integration?project=' + project.id);
     const approval = page.getByRole('button', { name: 'Approve and update stable' });
     await expect(approval).toBeDisabled();
     await expect(page.getByText('Required for approval')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await page.getByRole('button', { name: 'Run isolated checks' }).click();
     await expect(page.getByText('Queued', { exact: true })).toBeVisible();
     const { job } = await (await page.request.post(origin + '/api/runner/claim', { headers: runner, data: { profile } })).json();
