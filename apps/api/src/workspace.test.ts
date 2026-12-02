@@ -6,7 +6,7 @@ import { createApi } from './server.ts';
 import { sourcePath } from './git.ts';
 import { analyze } from './impact.ts';
 import { readZip } from './archive.ts';
-import type { Impact, Integration, Project, SourceFile, State } from '../../../packages/shared/src/index.ts';
+import type { Impact, Integration, Project, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 
 let root: string;
 let api: Awaited<ReturnType<typeof createApi>>;
@@ -72,6 +72,11 @@ describe('Git-backed workflow', () => {
     }
     const report = await ok<Integration>('POST', url + '/integrations', { states: [a.id, b.id] });
     expect(report.conflicts).toEqual(['src/contract.ts']);
+    expect(report.conflictDetails?.[0].versions).toEqual([
+      { side: 'base', content: 'export const limit: number = 1;\n' },
+      { side: 'candidate', content: 'export const limit: number = 2;\n' },
+      { side: 'incoming', content: 'export const limit: number = 3;\n' },
+    ]);
     expect(report.candidate).toBeNull();
     expect((await ok<Project>('GET', url)).stable).toBe(project.stable);
     await ok('POST', url + '/integrations/' + report.id + '/notes', { text: 'Agree on the new limit' });
@@ -97,6 +102,50 @@ describe('Git-backed workflow', () => {
     expect((await approve(fresh)).statusCode).toBe(200);
     expect((await ok<Project>('GET', url)).stable).toBe(fresh.candidate);
     expect(await ok<string[]>('GET', url + '/states/stable/files')).toContain('src/b.ts');
+  }, 20_000);
+
+  it('archives worktrees without losing source and blocks edits until restored', async () => {
+    const { url, a } = await fixture();
+    const prefix = url + '/states/' + a.id;
+    const saved = await ok<SourceFile>('PUT', prefix + '/file', {
+      revision: a.head, path: 'src/draft.ts', content: 'export const saved = true;',
+    });
+    const archive = (archived: boolean, revision: string) => req('PATCH', prefix + '/archive', { archived, revision });
+    expect((await archive(true, a.head)).statusCode).toBe(409);
+    expect((await archive(true, saved.revision)).json().archived).toBe(true);
+    expect((await req('PUT', prefix + '/file', { ...saved, content: 'changed' })).statusCode).toBe(409);
+    expect((await req('POST', url + '/integrations', { states: [a.id] })).statusCode).toBe(409);
+    expect((await ok<SourceFile>('GET', prefix + '/file?path=src/draft.ts')).content).toBe(saved.content);
+    expect((await archive(false, saved.revision)).json().archived).toBe(false);
+    expect((await req('PUT', prefix + '/file', { ...saved, content: 'export const restored = true;' })).statusCode).toBe(200);
+  }, 20_000);
+
+  it('paginates Git activity and integrates only explicitly selected files', async () => {
+    const { project, url, a } = await fixture();
+    const prefix = url + '/states/' + a.id;
+    const saved = await ok<SourceFile>('PUT', prefix + '/file', {
+      revision: a.head, path: 'src/include.ts', content: 'export const include = true;',
+    });
+    const final = await ok<SourceFile>('PUT', prefix + '/file', {
+      revision: saved.revision, path: 'src/exclude.ts', content: 'export const exclude = true;',
+    });
+    const history = await ok<StateHistory>('GET', prefix + '/history?limit=1');
+    expect(history.commits[0]).toMatchObject({ revision: final.revision, subject: 'Edit src/exclude.ts' });
+    expect(history.next).toBe(1);
+    const older = await ok<StateHistory>('GET', prefix + '/history?limit=1&offset=1');
+    expect(older.commits[0]).toMatchObject({ revision: saved.revision });
+    expect(older.next).toBeNull();
+
+    const report = await ok<Integration>('POST', url + '/integrations', { states: [a.id], selected: { [a.id]: ['src/include.ts'] } });
+    expect(report.conflicts).toEqual([]);
+    expect(report.states[0].paths).toEqual(['src/include.ts']);
+    expect(report.impact?.changed).toEqual(['src/include.ts']);
+    expect((await ok<Project>('GET', url)).stable).toBe(project.stable);
+    await ok('POST', url + '/integrations/' + report.id + '/approve', { candidate: report.candidate });
+    const files = await ok<string[]>('GET', url + '/states/stable/files');
+    expect(files).toContain('src/include.ts');
+    expect(files).not.toContain('src/exclude.ts');
+    expect(await ok<string[]>('GET', prefix + '/files')).toContain('src/exclude.ts');
   }, 20_000);
 
   it('previews rename and deletion without mutating state, then commits explicit operations', async () => {
@@ -176,3 +225,32 @@ it('accepts regular ZIP sources and rejects traversals and symlinks', async () =
   const project: Project = response.json();
   expect(await ok<string[]>('GET', '/projects/' + project.id + '/states/stable/files')).toEqual(['source.ts']);
 });
+
+it('resolves literal asynchronous imports and CommonJS dependencies', () => {
+  const snapshot = new Map([
+    ['model.mts', 'export const limit = 1;'],
+    ['adapter.ts', "export const load = () => import('./model.mjs');"],
+    ['legacy.cjs', "exports.load = require('./adapter');"],
+  ]);
+  const report = analyze(snapshot, new Map(snapshot).set('model.mts', 'export const limit = 2;'), ['model.mts']);
+  expect(report.edges).toEqual([{ from: 'adapter.ts', to: 'model.mts' }, { from: 'legacy.cjs', to: 'adapter.ts' }]);
+  expect(report.affected).toEqual([{ path: 'adapter.ts', distance: 1 }, { path: 'legacy.cjs', distance: 2 }]);
+});
+
+it('streams a live invalidation to authenticated subscribers after a mutation', async () => {
+  const address = await api.listen({ host: '127.0.0.1', port: 0 });
+  const lifetime = new AbortController();
+  try {
+    expect((await fetch(address + '/api/events')).status).toBe(401);
+    const feed = await fetch(address + '/api/events', {
+      headers: { authorization: 'Bearer ' + token },
+      signal: lifetime.signal,
+    });
+    expect(feed.headers.get('content-type')).toContain('text/event-stream');
+    const reader = feed.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain(': connected');
+    await ok<Project>('POST', '/projects', { name: 'Stream project' });
+    expect((await reader.read()).value).toContain('data: workspace');
+    await reader.cancel();
+  } finally { lifetime.abort(); }
+}, 10_000);

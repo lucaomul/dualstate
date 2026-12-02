@@ -4,7 +4,12 @@ import type { Impact } from '../../../packages/shared/src/index';
 
 export default function Graph({ impact, open }: { impact: Impact; open: (path: string) => void }) {
   const groups = new Map<number, string[]>();
-  const entries = [...impact.changed.map(path => ({ path, distance: 0 })), ...impact.affected].slice(0, 60);
+  const changed = new Set(impact.changed);
+  const known = new Set([...impact.changed, ...impact.affected.map(item => item.path)]);
+  const dependencies = [...new Set(impact.edges.filter(edge => changed.has(edge.from) && !known.has(edge.to))
+    .map(edge => edge.to))];
+  const entries = [...impact.changed.map(path => ({ path, distance: 0 })), ...impact.affected,
+    ...dependencies.map(path => ({ path, distance: -1 }))].slice(0, 60);
   for (const { path, distance } of entries) {
     const group = groups.get(distance) ?? [];
     group.push(path);
@@ -12,7 +17,7 @@ export default function Graph({ impact, open }: { impact: Impact; open: (path: s
   }
   const nodes = [...groups].flatMap(([distance, paths]) => paths.map((path, index) => ({
     id: path, position: { x: distance * 240, y: index * 64 },
-    data: { label: path.split('/').at(-1) }, ariaLabel: path, className: distance === 0 ? 'changed-node' : '',
+    data: { label: path.split('/').at(-1) }, ariaLabel: path, className: distance === 0 ? 'changed-node' : distance < 0 ? 'dependency-node' : '',
   })));
   const visible = new Set(nodes.map(node => node.id));
   const edges = impact.edges.filter(edge => visible.has(edge.from) && visible.has(edge.to))

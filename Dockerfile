@@ -13,7 +13,7 @@ RUN --mount=type=secret,id=npm_ca,required=false \
     npm run build && npm prune --omit=dev
 
 FROM node:24.22.3-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends git util-linux && rm -rf /var/lib/apt/lists/* \
     && mkdir /data && chown node:node /data
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules

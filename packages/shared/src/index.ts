@@ -7,8 +7,10 @@ export interface State {
   base: string;
   head: string;
   changes: Change[];
+  archived?: boolean;
 }
-export interface Project { id: string; name: string; stable: string; states: State[] }
+export interface ProjectOrigin { url: string; branch: string; revision: string }
+export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin }
 export interface SourceFile { path: string; content: string; revision: string }
 export interface Impact {
   changed: string[];
@@ -21,12 +23,17 @@ export interface Impact {
   diagnostics: { path: string; line: number; code: number; message: string }[];
   unsupported: string[];
 }
+export interface ConflictDetail {
+  path: string;
+  versions: { side: 'base' | 'candidate' | 'incoming'; content: string | null }[];
+}
 export interface Integration {
   id: string;
   stable: string;
-  states: { id: string; head: string }[];
+  states: { id: string; head: string; paths?: string[] }[];
   candidate: string | null;
   conflicts: string[];
+  conflictDetails?: ConflictDetail[];
   impact: Impact | null;
   tests: 'unavailable';
   approved: boolean;
@@ -35,3 +42,13 @@ export interface Integration {
 export type FileOperation =
   | { operation: 'delete'; path: string; revision: string }
   | { operation: 'rename'; path: string; to: string; revision: string };
+export interface StateCommit { revision: string; at: string; subject: string }
+export interface StateHistory { commits: StateCommit[]; next: number | null }
+export interface AnalysisJob {
+  id: string;
+  state: string;
+  revision: string;
+  status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled';
+  report: Impact | null;
+  message: string | null;
+}

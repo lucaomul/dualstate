@@ -24,21 +24,41 @@ export function sourcePath(path: string) {
   return path;
 }
 
-export async function git(cwd: string, ...args: string[]) {
-  // Use an allowlisted environment so Git cannot inherit repository or execution overrides.
+const gitConfig = [
+  '-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null',
+  '-c', 'protocol.file.allow=never', '-c', 'commit.gpgsign=false',
+  '-c', 'user.name=DualState', '-c', 'user.email=dualstate@localhost',
+  '-c', 'core.autocrlf=false',
+];
+
+function gitEnvironment() {
   const { PATH, SYSTEMROOT, TMPDIR } = process.env;
-  const { stdout } = await execute('git', [
-    '-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null',
-    '-c', 'protocol.file.allow=never', '-c', 'commit.gpgsign=false',
-    '-c', 'user.name=DualState', '-c', 'user.email=dualstate@localhost',
-    '-c', 'core.autocrlf=false', ...args,
-  ], {
-    cwd, timeout: 20_000, maxBuffer: 8 * 1024 * 1024,
-    env: { PATH, SYSTEMROOT, TMPDIR, LANG: 'C.UTF-8', GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
-      GIT_LITERAL_PATHSPECS: '1', GIT_EDITOR: 'true' },
+  return { PATH, SYSTEMROOT, TMPDIR, LANG: 'C.UTF-8', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_LITERAL_PATHSPECS: '1', GIT_EDITOR: 'true' };
+}
+
+export async function git(cwd: string, ...args: string[]) {
+  const { stdout } = await execute('git', [...gitConfig, ...args], {
+    cwd, timeout: 20_000, maxBuffer: 8 * 1024 * 1024, env: gitEnvironment(),
   });
   return stdout;
+}
+
+export async function fetchRemote(cwd: string, url: string, branch: string) {
+  const { HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy, CODEX_PROXY_CERT } = process.env;
+  await execute('prlimit', ['--fsize=67108864', '--cpu=25', '--', 'git', ...gitConfig,
+    '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+    '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true',
+    '-c', 'http.lowSpeedLimit=1024', '-c', 'http.lowSpeedTime=10',
+    '-c', 'fetch.fsckObjects=true', '-c', 'fetch.unpackLimit=1', '-c', 'gc.auto=0',
+    'fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
+    url, 'refs/heads/' + branch + ':refs/heads/main',
+  ], {
+    cwd, timeout: 35_000, maxBuffer: 64 * 1024,
+    env: { ...gitEnvironment(), HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy,
+      GIT_SSL_CAINFO: CODEX_PROXY_CERT, GIT_ALLOW_PROTOCOL: 'https' },
+  });
 }
 
 export async function tree(repo: string, rev: string) {

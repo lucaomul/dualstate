@@ -2,10 +2,12 @@ import Fastify from 'fastify';
 import serveStatic from '@fastify/static';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { Workspace } from './workspace.ts';
+import { AnalysisQueue } from './jobs.ts';
+import { WorkspaceEvents } from './events.ts';
 import { InputError } from './git.ts';
 import { MAX_ARCHIVE, readZip } from './archive.ts';
 
@@ -29,9 +31,13 @@ const digest = (value: string) => createHash('sha256').update(value).digest();
 export async function createApi(options: { root: string; token?: string; webRoot?: string }) {
   await mkdir(options.root, { recursive: true, mode: 0o700 });
   const workspace = new Workspace(options.root);
+  const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
+    workspace.runAnalysis(job.project, job.base, job.revision, signal));
+  const events = new WorkspaceEvents();
   const api = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 30_000 });
   api.addContentTypeParser('application/zip', { parseAs: 'buffer', bodyLimit: MAX_ARCHIVE }, (_request, body, done) => done(null, body));
-  api.addHook('onClose', async () => workspace.close());
+  api.addHook('preClose', async () => events.close());
+  api.addHook('onClose', async () => { await jobs.close(); workspace.close(); });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -43,6 +49,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
       throw new InputError('Workspace access token required', 401);
     }
   });
+  api.addHook('onResponse', async (request, reply) => {
+    if (request.method !== 'GET' && request.url.startsWith('/api/') && reply.statusCode < 300 &&
+        !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs')) events.publish();
+  });
   api.setErrorHandler((error: unknown, _request, reply) => {
     if (error instanceof z.ZodError) return reply.code(400).send({ message: 'Invalid input', issues: error.issues });
     if (error instanceof InputError) return reply.code(error.statusCode).send({ message: error.message });
@@ -52,10 +62,19 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return reply.code(500).send({ message: 'Workspace operation failed' });
   });
   api.get('/api/health', async () => ({ status: 'ok' }));
+  api.get('/api/events', (_request, reply) => {
+    const stream = events.connect();
+    reply.raw.once('close', () => stream.destroy());
+    return reply.type('text/event-stream; charset=utf-8').header('X-Accel-Buffering', 'no').send(stream);
+  });
   api.get('/api/projects', () => workspace.list());
   api.post('/api/projects', request => {
     const body = z.object({ name, files: z.array(z.object({ path, content })).max(2_000).default([]) }).parse(request.body);
     return workspace.create(body.name, body.files);
+  });
+  api.post('/api/import/git', request => {
+    const body = z.object({ name, url: z.string().max(250), branch: z.string().max(120) }).parse(request.body);
+    return workspace.importGit(body.name, body.url, body.branch);
   });
   api.post('/api/import/zip', { bodyLimit: MAX_ARCHIVE }, async request => {
     const query = z.object({ name }).parse(request.query);
@@ -72,6 +91,19 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, state } = stateParams.parse(request.params);
     const { name, owner } = stateDetails.parse(request.body);
     return workspace.rename(project, state, name, owner);
+  });
+  api.patch('/api/projects/:project/states/:state/archive', request => {
+    const { project, state } = stateParams.parse(request.params);
+    const body = z.object({ archived: z.boolean(), revision }).parse(request.body);
+    return workspace.archive(project, state, body.archived, body.revision);
+  });
+  api.get('/api/projects/:project/states/:state/history', request => {
+    const { project, state } = stateParams.parse(request.params);
+    const { offset, limit } = z.object({
+      offset: z.coerce.number().int().min(0).max(10_000).default(0),
+      limit: z.coerce.number().int().min(1).max(50).default(15),
+    }).parse(request.query);
+    return workspace.history(project, state, offset, limit);
   });
   api.get('/api/projects/:project/compare', request => {
     const { project } = projectParams.parse(request.params);
@@ -104,11 +136,28 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, state } = stateParams.parse(request.params);
     return workspace.impact(project, state, draft.nullish().parse(request.body) ?? undefined);
   });
+  api.get('/api/projects/:project/states/:state/analysis-jobs/latest', async request => {
+    const { project, state } = stateParams.parse(request.params);
+    const { revision } = await workspace.analysisTarget(project, state);
+    return jobs.latest(project, state, revision);
+  });
+  api.post('/api/projects/:project/states/:state/analysis-jobs', async request => {
+    const { project, state } = stateParams.parse(request.params);
+    const target = await workspace.analysisTarget(project, state);
+    return jobs.enqueue(project, state, target.base, target.revision);
+  });
+  api.delete('/api/projects/:project/states/:state/analysis-jobs/:job', request => {
+    const { project, state, job } = stateParams.extend({ job: id }).parse(request.params);
+    return jobs.cancel(project, state, job);
+  });
   api.get('/api/projects/:project/integrations', request => workspace.integrations(projectParams.parse(request.params).project));
   api.post('/api/projects/:project/integrations', request => {
     const { project } = projectParams.parse(request.params);
-    const { states } = z.object({ states: z.array(id).min(1).max(12).refine(ids => new Set(ids).size === ids.length) }).parse(request.body);
-    return workspace.preview(project, states);
+    const { states, selected } = z.object({
+      states: z.array(id).min(1).max(12).refine(ids => new Set(ids).size === ids.length),
+      selected: z.record(id, z.array(path).min(1).max(100).refine(paths => new Set(paths).size === paths.length)).default({}),
+    }).refine(body => Object.keys(body.selected).every(key => body.states.includes(key))).parse(request.body);
+    return workspace.preview(project, states, selected);
   });
   api.post('/api/projects/:project/integrations/:report/notes', request => {
     const { project, report } = reportParams.parse(request.params);

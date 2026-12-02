@@ -10,3 +10,35 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   if (!response.ok) throw new Error(result.message ?? 'Request failed');
   return result;
 }
+
+export function subscribeToWorkspace(onChange: () => void) {
+  const lifetime = new AbortController();
+  let retry: ReturnType<typeof setTimeout>;
+  async function connect() {
+    try {
+      const token = sessionStorage.getItem('dualstate-token');
+      const response = await fetch('/api/events', {
+        headers: token ? { Authorization: 'Bearer ' + token } : undefined,
+        signal: lifetime.signal,
+      });
+      if (!response.ok || !response.body) return;
+      onChange();
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        pending += value;
+        const frames = pending.split('\n\n');
+        pending = frames.pop() ?? '';
+        if (frames.includes('data: workspace')) onChange();
+      }
+    } catch {
+      // Periodic queries cover proxies and browsers where streaming is unavailable.
+    } finally {
+      if (!lifetime.signal.aborted) retry = setTimeout(() => void connect(), 5_000);
+    }
+  }
+  void connect();
+  return () => { lifetime.abort(); clearTimeout(retry); };
+}

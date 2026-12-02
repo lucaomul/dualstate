@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 test('create two states, review an edit, and approve a candidate', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Add project' }).click();
-  await page.getByLabel('Project name').fill('Release workspace');
+  await page.getByLabel('Project name', { exact: true }).fill('Release workspace');
   await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
   await page.getByRole('button', { name: 'Create project' }).click();
   for (const [name, owner] of [['State A', 'Avery'], ['State B', 'Blair']]) {
@@ -27,6 +27,9 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await page.getByRole('button', { name: 'Accept & save' }).click();
   await expect(page.getByRole('button', { name: 'Analyze draft' })).toBeDisabled();
   await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await expect(page.getByText('Edit src/contract.ts', { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 1168, height: 900 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1168);
   await page.getByRole('button', { name: 'Run Analysis' }).click();
   await expect(page.getByText('Analysis available').first()).toBeVisible();
   await expect(page.locator('.react-flow__node').filter({ hasText: 'user.ts' })).toBeVisible();
@@ -38,6 +41,12 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Approve and update stable' }).click();
   await expect(page.getByText('Integrated', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Independent States', exact: true }).click();
+  const statePanel = page.getByRole('heading', { name: 'State B' }).locator('../..');
+  await statePanel.getByRole('button', { name: 'Archive state' }).click();
+  await expect(statePanel.getByRole('button', { name: 'Restore state' })).toBeVisible();
+  await statePanel.getByRole('button', { name: 'Restore state' }).click();
+  await expect(statePanel.getByRole('button', { name: 'Archive state' })).toBeVisible();
 });
 
 test('theme persists and workspace navigation fits a phone', async ({ page }) => {
@@ -54,7 +63,7 @@ test('theme persists and workspace navigation fits a phone', async ({ page }) =>
 test('rename and delete a file after impact review', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Sources & Imports' }).click();
-  await page.getByLabel('Project name').fill('File lifecycle');
+  await page.getByLabel('Project name', { exact: true }).fill('File lifecycle');
   await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByLabel('State name').fill('Refactor');
@@ -79,7 +88,7 @@ test('rename and delete a file after impact review', async ({ page }) => {
 test('keeps unsaved new-file drafts across a reload', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Sources & Imports' }).click();
-  await page.getByLabel('Project name').fill('Durable drafts');
+  await page.getByLabel('Project name', { exact: true }).fill('Durable drafts');
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByLabel('State name').fill('Draft state');
   await page.getByLabel('Owner').fill('Avery');

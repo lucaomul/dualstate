@@ -138,3 +138,13 @@ main { min-width: 0; padding: 21px clamp(13px, 2vw, 28px) 25px; }
   .workspace-grid { grid-template-columns: 1fr; }
   .workspace-center { grid-row: 3; }
 }
+.history { margin-top: 9px; }
+.state-detail .history { margin-top: 0; }
+.history li { display: flex; gap: 9px; align-items: baseline; }
+.history time { font-size: 11px; flex: 0 0 auto; }
+.history li code { margin-left: auto; }
+.integration-selection { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr)); gap: 8px; margin-bottom: 12px; }
+.integration-selection details, .conflict { margin-top: 8px; }
+summary { cursor: pointer; }
+.react-flow__node.dependency-node { border-color: var(--accent2); color: var(--accent2); }
+.state-card, .workspace-center { grid-template-columns: minmax(0, 1fr); }

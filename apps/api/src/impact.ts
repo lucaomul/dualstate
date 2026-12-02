@@ -43,6 +43,17 @@ const tsAdapter: LanguageAdapter = {
         if (exported && !isDefault) exports.add(identifier);
       }
     }
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node) && node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0]) &&
+          (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+        imports.add(node.arguments[0].text);
+      }
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) &&
+          ts.isStringLiteralLike(node.moduleReference.expression)) imports.add(node.moduleReference.expression.text);
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
     return { imports: [...imports], exports: [...exports], symbols };
   },
 };
@@ -60,9 +71,14 @@ function parse(path: string, content: string) {
 function resolve(from: string, specifier: string, files: Map<string, string>) {
   if (!specifier.startsWith('.')) return undefined;
   const raw = posix.normalize(posix.join(posix.dirname(from), specifier));
-  const stem = raw.replace(/\.[cm]?jsx?$/, '');
-  return [raw, ...['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts'].flatMap(ext =>
-    [stem + ext, raw + '/index' + ext])].find(path => files.has(path));
+  const extension = posix.extname(raw);
+  const substitutions: Record<string, string[]> = {
+    '.js': ['.ts', '.tsx', '.d.ts'], '.jsx': ['.tsx'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'],
+  };
+  if (extension) return [raw, ...(substitutions[extension] ?? []).map(ext => raw.slice(0, -extension.length) + ext)]
+    .find(path => files.has(path));
+  const extensions = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
+  return [raw, ...extensions.flatMap(ext => [raw + ext, raw + '/index' + ext])].find(path => files.has(path));
 }
 
 function contracts(files: Map<string, string>, prior = files) {

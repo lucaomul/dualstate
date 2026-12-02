@@ -3,12 +3,14 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { FileOperation, Impact, Integration, Project, SourceFile, State } from '../../../packages/shared/src/index.ts';
-import { delta, git, InputError, MAX_FILE, MAX_FILES, sourcePath, tree } from './git.ts';
+import type { ConflictDetail, FileOperation, Impact, Integration, Project, ProjectOrigin, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import { remoteSource, validateRemoteTree } from './remote.ts';
+import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, sourcePath, tree } from './git.ts';
 
 interface StateRow { id: string; name: string; owner: string; base: string }
 interface ProjectRow { id: string; name: string }
 const branch = (id: string) => 'state/' + id;
+const safeAttributes = '* -filter -text -ident !working-tree-encoding !diff !merge\n';
 const analysisLimit = 12 * 1024 * 1024;
 
 export class Workspace {
@@ -18,15 +20,20 @@ export class Workspace {
   private analyses = 0;
   private blobs = new Map<string, string>();
 
-  constructor(root: string, database = join(root, 'workspace.sqlite')) {
+  private fetchSource: typeof fetchRemote;
+
+  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote) {
+    this.fetchSource = fetchSource;
     this.root = root;
     this.db = new DatabaseSync(database);
     this.db.exec(`
       PRAGMA foreign_keys=ON;
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS origins(project TEXT PRIMARY KEY REFERENCES projects(id), url TEXT NOT NULL, branch TEXT NOT NULL, revision TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS states(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, owner TEXT NOT NULL, base TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS states_project ON states(project);
+      CREATE TABLE IF NOT EXISTS state_archives(id TEXT PRIMARY KEY REFERENCES states(id));
       CREATE TABLE IF NOT EXISTS integrations(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), report TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS integrations_project ON integrations(project);
     `);
@@ -49,6 +56,14 @@ export class Workspace {
     return row;
   }
 
+  private archived(id: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM state_archives WHERE id=?').get(id));
+  }
+
+  private requireActive(id: string) {
+    if (this.archived(id)) throw new InputError('Restore the archived state before making changes', 409);
+  }
+
   private async mutation<T>(project: string, action: () => Promise<T>) {
     if (this.active.has(project)) throw new InputError('Another change is in progress. Try again shortly.', 409);
     this.active.add(project);
@@ -59,7 +74,7 @@ export class Workspace {
     const repo = this.repo(project);
     const ref = branch(row.id);
     const head = await this.head(repo, ref);
-    return { ...row, branch: ref, head, changes: await delta(repo, row.base, head) };
+    return { ...row, branch: ref, head, archived: this.archived(row.id), changes: await delta(repo, row.base, head) };
   }
 
   private async head(repo: string, ref: string) { return (await git(repo, 'rev-parse', '--verify', ref)).trim(); }
@@ -72,7 +87,8 @@ export class Workspace {
   async project(id: string): Promise<Project> {
     const row = this.requireProject(id);
     const states = this.db.prepare('SELECT id,name,owner,base FROM states WHERE project=? ORDER BY rowid').all(id) as unknown as StateRow[];
-    return { ...row, stable: await this.head(this.repo(id), 'main'), states: await Promise.all(states.map(state => this.stateInfo(id, state))) };
+    const origin = this.db.prepare('SELECT url,branch,revision FROM origins WHERE project=?').get(id) as unknown as ProjectOrigin | undefined;
+    return { ...row, origin, stable: await this.head(this.repo(id), 'main'), states: await Promise.all(states.map(state => this.stateInfo(id, state))) };
   }
 
   async create(name: string, files: { path: string; content: string }[]) {
@@ -89,10 +105,9 @@ export class Workspace {
       await mkdir(initial, { recursive: true, mode: 0o700 });
       await git(repo, 'init', '--bare', '--initial-branch=main');
       // Repository attributes may describe conversion or merge drivers. Force predictable text handling.
-      const attributes = '* -filter -text -ident !working-tree-encoding !diff !merge\n';
-      await writeFile(join(repo, 'info', 'attributes'), attributes);
+      await writeFile(join(repo, 'info', 'attributes'), safeAttributes);
       await git(initial, 'init', '--initial-branch=main');
-      await writeFile(join(initial, '.git', 'info', 'attributes'), attributes);
+      await writeFile(join(initial, '.git', 'info', 'attributes'), safeAttributes);
       for (const file of files) await this.write(initial, file.path, file.content);
       await git(initial, 'add', '-f', '--', '.');
       await git(initial, 'commit', '--allow-empty', '-m', 'Initialize project');
@@ -104,6 +119,41 @@ export class Workspace {
       throw error;
     }
     return this.project(id);
+  }
+
+  async importGit(name: string, url: string, branch: string) {
+    const source = remoteSource(url, branch);
+    return this.mutation('remote-import', async () => {
+      if (Number(this.db.prepare('SELECT count(*) AS count FROM projects').get()?.count) >= 100) {
+        throw new InputError('Workspace project limit reached');
+      }
+      const id = randomUUID();
+      const repo = this.repo(id);
+      try {
+        await mkdir(repo, { recursive: true, mode: 0o700 });
+        await git(repo, 'init', '--bare', '--initial-branch=main');
+        await writeFile(join(repo, 'info', 'attributes'), safeAttributes);
+        try { await git(repo, 'check-ref-format', 'refs/heads/' + source.branch); }
+        catch { throw new InputError('Invalid source branch'); }
+        try { await this.fetchSource(repo, source.url, source.branch); }
+        catch { throw new InputError('GitHub import failed. Check that the branch and repository are accessible and within import limits.', 422); }
+        const revision = await this.head(repo, 'refs/heads/main^{commit}');
+        validateRemoteTree(await tree(repo, revision));
+        this.db.exec('BEGIN');
+        try {
+          this.db.prepare('INSERT INTO projects VALUES (?,?)').run(id, name);
+          this.db.prepare('INSERT INTO origins VALUES (?,?,?,?)').run(id, source.url, source.branch, revision);
+          this.db.exec('COMMIT');
+        } catch (error) {
+          this.db.exec('ROLLBACK');
+          throw error;
+        }
+      } catch (error) {
+        await rm(join(this.root, id), { recursive: true, force: true });
+        throw error;
+      }
+      return this.project(id);
+    });
   }
 
   async createState(project: string, name: string, owner: string) {
@@ -122,8 +172,33 @@ export class Workspace {
 
   async rename(project: string, id: string, name: string, owner: string) {
     this.stateRow(project, id);
+    this.requireActive(id);
     this.db.prepare('UPDATE states SET name=?,owner=? WHERE project=? AND id=?').run(name, owner, project, id);
     return this.stateInfo(project, this.stateRow(project, id));
+  }
+
+  async archive(project: string, id: string, archived: boolean, revision: string) {
+    const row = this.stateRow(project, id);
+    return this.mutation(project, async () => {
+      if (await this.revision(project, id) !== revision) throw new InputError('State has changed. Reload before continuing.', 409);
+      if (archived) this.db.prepare('INSERT OR IGNORE INTO state_archives VALUES (?)').run(id);
+      else this.db.prepare('DELETE FROM state_archives WHERE id=?').run(id);
+      return this.stateInfo(project, row);
+    });
+  }
+
+  async history(project: string, id: string, offset: number, limit: number): Promise<StateHistory> {
+    const state = this.stateRow(project, id);
+    const repo = this.repo(project);
+    const head = await this.revision(project, id);
+    const log = await git(repo, 'log', '--first-parent', '-z', '--format=%H%x00%aI%x00%s',
+      '--skip=' + offset, '--max-count=' + (limit + 1), state.base + '..' + head, '--');
+    const fields = log.split('\0');
+    const commits = [];
+    for (let index = 0; index + 2 < fields.length; index += 3) {
+      commits.push({ revision: fields[index], at: fields[index + 1], subject: fields[index + 2] });
+    }
+    return { commits: commits.slice(0, limit), next: commits.length > limit ? offset + limit : null };
   }
 
   async compare(project: string, left: string, right: string) {
@@ -178,6 +253,7 @@ export class Workspace {
     sourcePath(path);
     if (Buffer.byteLength(content) > MAX_FILE || content.includes('\0')) throw new InputError('Invalid source content');
     return this.mutation(project, async () => {
+      this.requireActive(id);
       const current = await this.revision(project, id);
       if (current !== revision) throw new InputError('State has changed. Reload the file before saving.', 409);
       const folder = this.work(project, id);
@@ -186,7 +262,9 @@ export class Workspace {
       if (existing.some(entry => entry.path.toLowerCase() === path.toLowerCase() && entry.path !== path)) throw new InputError('A path with different capitalization already exists');
       const entry = existing.find(row => row.path === path);
       if (entry && !['100644', '100755'].includes(entry.mode)) throw new InputError('Source path must be a regular file');
+      if (entry && entry.size > MAX_FILE) throw new InputError('Source exceeds the editor size limit', 413);
       const previous = entry ? await git(this.repo(project), 'cat-file', 'blob', entry.oid) : undefined;
+      if (previous?.includes('\0') || previous?.includes('\uFFFD')) throw new InputError('Only UTF-8 text files can be edited', 415);
       if (previous === content) return { path, revision, content };
       await this.write(folder, path, content);
       try {
@@ -209,6 +287,7 @@ export class Workspace {
     const path = sourcePath(operation.path);
     const to = operation.operation === 'rename' ? sourcePath(operation.to) : undefined;
     const run = async () => {
+      if (!preview) this.requireActive(id);
       const current = await this.revision(project, id);
       if (current !== operation.revision) throw new InputError('State has changed. Reload before continuing.', 409);
       const entries = await tree(repo, current);
@@ -250,7 +329,7 @@ export class Workspace {
       await this.revision(project, id), '--', ...args);
   }
 
-  private async snapshot(repo: string, rev: string) {
+  private async snapshot(repo: string, rev: string, signal?: AbortSignal) {
     const entries = (await tree(repo, rev)).filter(entry =>
       ['100644', '100755'].includes(entry.mode) && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.path));
     if (entries.length > MAX_FILES || entries.some(entry => entry.size > MAX_FILE) ||
@@ -259,6 +338,7 @@ export class Workspace {
     }
     const files = new Map<string, string>();
     for (let index = 0; index < entries.length; index += 8) {
+      signal?.throwIfAborted();
       await Promise.all(entries.slice(index, index + 8).map(async entry => {
         let content = this.blobs.get(entry.oid);
         if (content === undefined) {
@@ -272,33 +352,54 @@ export class Workspace {
     return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
   }
 
-  private async report(repo: string, base: string, head: string, proposed: { path: string; content: string | null }[] = []): Promise<Impact> {
+  private async report(repo: string, base: string, head: string, proposed: { path: string; content: string | null }[] = [], signal?: AbortSignal): Promise<Impact> {
     if (this.analyses >= 2) throw new InputError('Analysis capacity is busy. Try again shortly.', 429);
     this.analyses++;
     try {
-      const before = await this.snapshot(repo, base);
-      const after = base === head ? new Map(before) : await this.snapshot(repo, head);
+      signal?.throwIfAborted();
+      const before = await this.snapshot(repo, base, signal);
+      const after = base === head ? new Map(before) : await this.snapshot(repo, head, signal);
       const changed = (await delta(repo, base, head)).map(change => change.path);
       for (const edit of proposed) {
         if (edit.content === null) after.delete(edit.path);
         else if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(edit.path)) after.set(edit.path, edit.content);
         if (!changed.includes(edit.path)) changed.push(edit.path);
       }
+      signal?.throwIfAborted();
       return await new Promise<Impact>((resolve, reject) => {
         const worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url), {
           workerData: { before, after, changed },
           resourceLimits: { maxOldGenerationSizeMb: 256 },
+          execArgv: [],
         });
         const timer = setTimeout(() => {
           void worker.terminate();
           reject(new InputError('Static analysis timed out', 503));
         }, 12_000);
-        worker.once('message', resolve);
+        worker.on('message', (message: { type?: string; report?: Impact }) => {
+          if (message.type === 'impact' && message.report) resolve(message.report);
+        });
         worker.once('error', reject);
         worker.once('exit', code => reject(new Error('Analysis worker exited with code ' + code)));
-        worker.once('exit', () => clearTimeout(timer));
+        const cancel = () => {
+          void worker.terminate();
+          reject(new InputError('Static analysis cancelled', 409));
+        };
+        signal?.addEventListener('abort', cancel, { once: true });
+        worker.once('exit', () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', cancel);
+        });
       });
     } finally { this.analyses--; }
+  }
+
+  async analysisTarget(project: string, id: string) {
+    return { base: this.stateRow(project, id).base, revision: await this.revision(project, id) };
+  }
+
+  runAnalysis(project: string, base: string, revision: string, signal: AbortSignal) {
+    return this.report(this.repo(project), base, revision, [], signal);
   }
 
   async impact(project: string, id: string, proposed?: { path: string; content: string; revision: string }) {
@@ -329,12 +430,55 @@ export class Workspace {
     return report;
   }
 
-  async preview(project: string, ids: string[]) {
+  private async selectedCommit(repo: string, folder: string, state: { head: string; base: string; paths: string[] }) {
+    const changed = new Set((await delta(repo, state.base, state.head)).map(change => change.path));
+    if (state.paths.some(path => !changed.has(sourcePath(path)))) {
+      throw new InputError('One or more selected files are absent from this state’s diff', 409);
+    }
+    const patch = await git(repo, 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv',
+      '--no-renames', state.base, state.head, '--', ...state.paths);
+    const patchPath = folder + '.patch';
+    await writeFile(patchPath, patch, { mode: 0o600, flag: 'wx' });
+    try {
+      await git(repo, 'worktree', 'add', '--detach', folder, state.base);
+      try {
+        await git(folder, 'apply', '--index', '--whitespace=nowarn', patchPath);
+        await git(folder, 'commit', '-m', 'Select ' + state.paths.length + ' files from development state');
+        return await this.head(folder, 'HEAD');
+      } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
+    } finally { await rm(patchPath, { force: true }); }
+  }
+
+  private async conflictDetails(folder: string, conflicts: string[]): Promise<ConflictDetail[]> {
+    const paths = conflicts.slice(0, 12);
+    const rows = (await git(folder, 'ls-files', '--unmerged', '-z', '--', ...paths)).split('\0').filter(Boolean);
+    const details = new Map(paths.map(path => [path, { path, versions: [] } as ConflictDetail]));
+    const sides = { '1': 'base', '2': 'candidate', '3': 'incoming' } as const;
+    for (const row of rows) {
+      const separator = row.indexOf('\t');
+      const [mode, blob, stage] = row.slice(0, separator).split(' ');
+      const detail = details.get(row.slice(separator + 1));
+      const side = sides[stage as keyof typeof sides];
+      if (!detail || !side) continue;
+      let content: string | null = null;
+      if (['100644', '100755'].includes(mode) && Number(await git(folder, 'cat-file', '-s', blob)) <= 16_384) {
+        const text = await git(folder, 'cat-file', 'blob', blob);
+        if (!text.includes('\0') && !text.includes('\uFFFD')) content = text;
+      }
+      detail.versions.push({ side, content });
+    }
+    return [...details.values()];
+  }
+
+  async preview(project: string, ids: string[], selected: Record<string, string[]> = {}) {
     this.requireProject(project);
     return this.mutation(project, async () => {
       const repo = this.repo(project);
       const stable = await this.head(repo, 'main');
-      const states = await Promise.all(ids.map(async id => ({ id, head: await this.revision(project, (this.stateRow(project, id)).id) })));
+      for (const id of ids) this.requireActive(id);
+      const states = await Promise.all(ids.map(async id => ({
+        id, head: await this.revision(project, id), paths: selected[id],
+      })));
       const report: Integration = { id: randomUUID(), stable, states, candidate: null, conflicts: [],
         impact: null, tests: 'unavailable', approved: false, notes: [] };
       const folder = this.work(project, report.id);
@@ -342,10 +486,15 @@ export class Workspace {
       await git(repo, 'worktree', 'add', '--detach', folder, stable);
       try {
         for (const state of states) {
-          try { await git(folder, 'merge', '--no-ff', '--no-edit', state.head); }
+          const incoming = state.paths
+            ? await this.selectedCommit(repo, this.work(project, report.id + '-' + state.id),
+              { head: state.head, base: this.stateRow(project, state.id).base, paths: state.paths })
+            : state.head;
+          try { await git(folder, 'merge', '--no-ff', '--no-edit', incoming); }
           catch (error) {
             report.conflicts = (await git(folder, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
             if (!report.conflicts.length) throw error;
+            report.conflictDetails = await this.conflictDetails(folder, report.conflicts);
             break;
           }
         }
@@ -380,6 +529,7 @@ export class Workspace {
       if (stable !== report.stable && stable !== candidate) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
       if (stable !== candidate) {
         for (const state of report.states) {
+          this.requireActive(state.id);
           if (await this.revision(project, state.id) !== state.head) throw new InputError('A selected state has changed. Create a fresh preview.', 409);
         }
         await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
