@@ -78,3 +78,25 @@ export async function delta(repo: string, from: string, to: string): Promise<Cha
   }
   return changes;
 }
+
+export async function readBlobs(cwd: string, ids: string[], maxBytes: number, signal?: AbortSignal) {
+  const pending = execute('git', [...gitConfig, 'cat-file', '--batch'], {
+    cwd, timeout: 20_000, maxBuffer: maxBytes + ids.length * 100, env: gitEnvironment(), encoding: 'buffer', signal,
+  });
+  pending.child.stdin?.on('error', () => { /* The command result reports a failed reader. */ });
+  pending.child.stdin?.end(ids.join('\n') + '\n');
+  const { stdout } = await pending;
+  let offset = 0;
+  const blobs = new Map<string, Buffer>();
+  for (const id of ids) {
+    const newline = stdout.indexOf(10, offset);
+    const [oid, type, rawSize] = stdout.toString('ascii', offset, newline).split(' ');
+    const size = Number(rawSize);
+    const end = newline + 1 + size;
+    if (newline < offset || oid !== id || type !== 'blob' || !Number.isSafeInteger(size) ||
+        size < 0 || end >= stdout.length || stdout[end] !== 10) throw new Error('Invalid Git blob batch');
+    blobs.set(id, stdout.subarray(newline + 1, end));
+    offset = end + 1;
+  }
+  return blobs;
+}

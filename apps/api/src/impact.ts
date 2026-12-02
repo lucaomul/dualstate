@@ -1,6 +1,7 @@
 import ts from 'typescript';
 import { createHash } from 'node:crypto';
-import { posix } from 'node:path';
+import { isAnalysisInput, isSource } from './analysis-paths.ts';
+import { moduleResolution } from './module-resolution.ts';
 import type { Impact } from '../../../packages/shared/src/index.ts';
 
 interface Parsed { imports: string[]; exports: string[]; symbols: Map<string, string> }
@@ -9,7 +10,7 @@ export interface LanguageAdapter {
   parse(path: string, content: string): Parsed;
 }
 const tsAdapter: LanguageAdapter = {
-  supports: path => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(path),
+  supports: isSource,
   parse(path, content) {
     const source = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true);
     const imports = new Set<string>();
@@ -68,20 +69,7 @@ function parse(path: string, content: string) {
   return parsed;
 }
 
-function resolve(from: string, specifier: string, files: Map<string, string>) {
-  if (!specifier.startsWith('.')) return undefined;
-  const raw = posix.normalize(posix.join(posix.dirname(from), specifier));
-  const extension = posix.extname(raw);
-  const substitutions: Record<string, string[]> = {
-    '.js': ['.ts', '.tsx', '.d.ts'], '.jsx': ['.tsx'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'],
-  };
-  if (extension) return [raw, ...(substitutions[extension] ?? []).map(ext => raw.slice(0, -extension.length) + ext)]
-    .find(path => files.has(path));
-  const extensions = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
-  return [raw, ...extensions.flatMap(ext => [raw + ext, raw + '/index' + ext])].find(path => files.has(path));
-}
-
-function contracts(files: Map<string, string>, prior = files) {
+function contracts(files: Map<string, string>, current: ReturnType<typeof moduleResolution>, prior = current) {
   const options: ts.CompilerOptions = {
     strict: true, noEmit: true, allowJs: true, checkJs: false, noLib: true, types: [],
     jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
@@ -93,7 +81,7 @@ function contracts(files: Map<string, string>, prior = files) {
     getDirectories: () => [], fileExists: name => files.has(name), readFile: name => files.get(name),
     getCanonicalFileName: name => name, useCaseSensitiveFileNames: () => true, getNewLine: () => '\n',
     resolveModuleNames: (names, containing) => names.map(name => {
-      const resolved = resolve(containing, name, files);
+      const resolved = current.resolve(containing, name);
       return resolved ? { resolvedFileName: resolved } : undefined;
     }),
   };
@@ -103,7 +91,7 @@ function contracts(files: Map<string, string>, prior = files) {
     if (supported.has(d.code)) return true;
     if (d.code !== 2307 || !d.file || d.start === undefined || !d.length) return false;
     const specifier = d.file.text.slice(d.start + 1, d.start + d.length - 1);
-    return Boolean(resolve(d.file.fileName, specifier, prior));
+    return Boolean(prior.resolve(d.file.fileName, specifier));
   })]
     .flatMap(d => d.file && d.start !== undefined ? [{
       path: d.file.fileName, line: d.file.getLineAndCharacterOfPosition(d.start).line + 1,
@@ -113,18 +101,22 @@ function contracts(files: Map<string, string>, prior = files) {
 
 export function analyze(before: Map<string, string>, after: Map<string, string>, changed: string[]): Impact {
   const sources = new Map([...after].filter(([path]) => tsAdapter.supports(path)));
-  const modules = [...sources].map(([path, content]) => ({ path, ...parse(path, content) }));
-  const edges = modules.flatMap(({ path, imports }) => imports.flatMap(specifier => {
-    const target = resolve(path, specifier, sources);
-    return target ? [{ from: path, to: target }] : [];
-  }));
-  // Include prior edges so deleting a module still identifies its former consumers.
   const prior = new Map([...before].filter(([path]) => tsAdapter.supports(path)));
+  const currentResolution = moduleResolution(after, sources);
+  const priorResolution = moduleResolution(before, prior);
+  const modules = [...sources].map(([path, content]) => ({ path, ...parse(path, content) }));
+
+  function edgesFor(path: string, imports: string[], resolver: typeof currentResolution) {
+    const targets = new Set(imports.map(specifier => resolver.resolve(path, specifier)).filter((target): target is string => Boolean(target)));
+    const config = resolver.configFor(path);
+    if (config) targets.add(config.path);
+    return [...targets].map(to => ({ from: path, to }));
+  }
+
+  const edges = modules.flatMap(({ path, imports }) => edgesFor(path, imports, currentResolution));
+  // Include prior edges so deleting an alias or module still identifies former consumers.
   const reverse = new Map<string, Set<string>>();
-  const oldEdges = [...prior].flatMap(([path, content]) => parse(path, content).imports.flatMap(specifier => {
-    const target = resolve(path, specifier, prior);
-    return target ? [{ from: path, to: target }] : [];
-  }));
+  const oldEdges = [...prior].flatMap(([path, content]) => edgesFor(path, parse(path, content).imports, priorResolution));
   for (const { from, to } of [...edges, ...oldEdges]) {
     const consumers = reverse.get(to) ?? new Set<string>();
     consumers.add(from);
@@ -150,11 +142,11 @@ export function analyze(before: Map<string, string>, after: Map<string, string>,
   }
   const key = (d: Impact['diagnostics'][number]) => JSON.stringify([d.path, d.code, d.message]);
   const baseline = new Map<string, number>();
-  for (const diagnostic of contracts(prior)) {
+  for (const diagnostic of [...contracts(prior, priorResolution), ...priorResolution.diagnostics]) {
     const id = key(diagnostic);
     baseline.set(id, (baseline.get(id) ?? 0) + 1);
   }
-  const diagnostics = contracts(sources, prior).filter(diagnostic => {
+  const diagnostics = [...contracts(sources, currentResolution, priorResolution), ...currentResolution.diagnostics].filter(diagnostic => {
     const id = key(diagnostic);
     const count = baseline.get(id) ?? 0;
     if (!count) return true;
@@ -166,6 +158,6 @@ export function analyze(before: Map<string, string>, after: Map<string, string>,
     edges, affected: queue.filter(row => row.distance > 0),
     tests: queue.map(row => row.path).filter(path => /(?:\.(?:test|spec)\.|(?:^|\/)__tests__\/)/.test(path)),
     diagnostics,
-    unsupported: changed.filter(path => !tsAdapter.supports(path)),
+    unsupported: changed.filter(path => !isAnalysisInput(path)),
   };
 }

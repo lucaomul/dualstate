@@ -6,6 +6,10 @@ services:
       - "127.0.0.1:3001:3001"
     environment:
       DUALSTATE_TOKEN: ${DUALSTATE_TOKEN:?Set a high-entropy DUALSTATE_TOKEN before starting Compose}
+      DUALSTATE_RUNNER_TOKEN: ${DUALSTATE_RUNNER_TOKEN:-}
+      DUALSTATE_CHECK_PROFILE: ${DUALSTATE_CHECK_PROFILE:-}
+      DUALSTATE_REQUESTS_PER_MINUTE: ${DUALSTATE_REQUESTS_PER_MINUTE:-600}
+      DUALSTATE_REQUIRE_CHECKS: ${DUALSTATE_REQUIRE_CHECKS:-0}
     volumes:
       - dualstate-data:/data
     security_opt:

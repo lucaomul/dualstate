@@ -310,3 +310,20 @@ dialog::backdrop { background: rgb(5 8 15 / .68); backdrop-filter: blur(4px); }
 @media (max-width: 925px) {
   .quick-launch span { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+.candidate-checks { display: grid; gap: 7px; margin-block: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-deep); }
+.candidate-checks > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
+.candidate-checks > button { justify-self: start; }
+.candidate-checks small { overflow-wrap: anywhere; }
+.members-panel { display: grid; gap: 10px; }
+.members-list { display: grid; gap: 7px; padding: 0; margin: 0; list-style: none; }
+.members-list li, .issued-token { border: 1px solid var(--border); border-radius: 8px; padding: 9px; background: var(--surface-deep); }
+.members-list li { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.members-list strong { min-width: 120px; overflow-wrap: anywhere; align-self: center; }
+.issued-token { display: grid; gap: 7px; }
+.issued-token input { font: 13px ui-monospace, monospace; }
+.issued-token button { justify-self: start; }
+.operations-panel { display: grid; gap: 8px; justify-items: start; }
+.operations-panel dl { display: flex; gap: 7px; flex-wrap: wrap; margin: 0; }
+.operations-panel dl > div { background: var(--raised); border: 1px solid var(--border); border-radius: 7px; padding: 8px; }
+.operations-panel dt { font-size: 11px; color: var(--muted); }
+.operations-panel dd { margin: 3px 0 0; font-size: 15px; font-weight: 650; }

@@ -14,6 +14,8 @@ interface JobRow {
   message: string | null;
 }
 
+const engineVersion = 2;
+
 type Execute = (job: JobRow, signal: AbortSignal) => Promise<Impact>;
 
 export class AnalysisQueue {
@@ -30,13 +32,19 @@ export class AnalysisQueue {
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS jobs(
         id TEXT PRIMARY KEY, project TEXT NOT NULL, state TEXT NOT NULL, base TEXT NOT NULL,
-        revision TEXT NOT NULL, status TEXT NOT NULL, report TEXT, message TEXT
+        revision TEXT NOT NULL, status TEXT NOT NULL, report TEXT, message TEXT,
+        engine_version INTEGER NOT NULL DEFAULT 1
       );
       CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(status);
       CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(project, state, revision);
-      UPDATE jobs SET status='queued', message=NULL, report=NULL WHERE status='running'
-        OR (status='complete' AND COALESCE(json_type(report,'$.diagnostics'),'null') != 'array');
     `);
+    if (!this.db.prepare("PRAGMA table_info(jobs)").all().some(column => column.name === 'engine_version')) {
+      this.db.exec('ALTER TABLE jobs ADD COLUMN engine_version INTEGER NOT NULL DEFAULT 1');
+    }
+    // Interrupted work resumes under this release's engine. Completed historical reports remain intact.
+    this.db.prepare("UPDATE jobs SET engine_version=? WHERE status IN ('queued','running')").run(engineVersion);
+    this.db.prepare(`UPDATE jobs SET status='queued', message=NULL, report=NULL WHERE engine_version=? AND
+      (status='running' OR (status='complete' AND COALESCE(json_type(report,'$.diagnostics'),'null') != 'array'))`).run(engineVersion);
     this.schedule();
   }
 
@@ -86,8 +94,8 @@ export class AnalysisQueue {
   }
 
   latest(project: string, state: string, revision: string) {
-    const row = this.db.prepare('SELECT * FROM jobs WHERE project=? AND state=? AND revision=? ORDER BY rowid DESC LIMIT 1')
-      .get(project, state, revision) as unknown as JobRow | undefined;
+    const row = this.db.prepare('SELECT * FROM jobs WHERE project=? AND state=? AND revision=? AND engine_version=? ORDER BY rowid DESC LIMIT 1')
+      .get(project, state, revision, engineVersion) as unknown as JobRow | undefined;
     return row ? this.serialize(row) : null;
   }
 
@@ -97,8 +105,8 @@ export class AnalysisQueue {
     const pending = this.db.prepare("SELECT count(*) AS count FROM jobs WHERE status IN ('queued','running')").get();
     if (Number(pending?.count) >= 12) throw new InputError('Analysis queue is full. Try again after a job completes.', 429);
     const id = randomUUID();
-    this.db.prepare("INSERT INTO jobs(id, project, state, base, revision, status) VALUES (?, ?, ?, ?, ?, 'queued')")
-      .run(id, project, state, base, revision);
+    this.db.prepare("INSERT INTO jobs(id, project, state, base, revision, status, engine_version) VALUES (?, ?, ?, ?, ?, 'queued', ?)")
+      .run(id, project, state, base, revision, engineVersion);
     this.schedule();
     return { id, state, revision, status: 'queued', report: null, message: null } satisfies AnalysisJob;
   }
@@ -110,6 +118,11 @@ export class AnalysisQueue {
     if (this.active?.id === id) this.active.abort.abort();
     this.prune();
     return { cancelled: true };
+  }
+
+  counts() {
+    return Object.fromEntries(this.db.prepare("SELECT status,count(*) AS total FROM jobs GROUP BY status").all()
+      .map(row => [String(row.status), Number(row.total)]));
   }
 
   async close() {

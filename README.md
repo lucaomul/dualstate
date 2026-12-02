@@ -18,8 +18,8 @@ Open [the workspace](http://localhost:3000). Create a project in **Sources & Imp
 - Press **Ctrl+K** or **Cmd+K** to open pages and look up files on the selected state. Code Studio links can be reloaded and shared with users who already have workspace access.
 - Select an impact node to inspect its dependencies and consumers. Open the source from the inspector when you want to switch to Code Studio.
 - Press **Ctrl+S** or **Cmd+S** inside the editor to analyze an unreviewed draft. After review, the same shortcut saves the draft to its state.
-- Reorder the states in Integration Sandbox to control merge order. Review the candidate’s per-file Git diff before opening approval. For conflicted files, choose a Git stage, remove the file, or enter replacement text when a bounded text version is available.
-- If stable has advanced, preview a rebase from **Independent States**. A clean replay can be opened as a new state that preserves the source state and stable.
+- Reorder the states in Integration Sandbox to control merge order. Review the candidate’s per-file Git diff before opening approval. For conflicted files, choose a Git stage, remove the file, or enter replacement text when a bounded text version is available. If an isolated runner is configured, request checks of the exact candidate before approval.
+- If stable has advanced, preview a rebase from **Independent States**. Resolve conflicts one stopped commit at a time. Open the clean replay as a new state that preserves the source state and stable.
 
 ```sh
 npm run lint
@@ -32,6 +32,12 @@ node scripts/benchmark.ts
 ```
 
 If Chromium is already installed, set `PLAYWRIGHT_CHROMIUM` to its executable in place of downloading it.
+
+### Additional verification
+
+Use `DUALSTATE_E2E_BROWSER=firefox` or `DUALSTATE_E2E_BROWSER=webkit` with that Playwright browser installed. GitHub Actions also lets you select the browser for a manually dispatched check.
+
+The [runner guide](runner/README.md) covers setting up real candidate checks and testing the approval gate with gVisor. The [operations guide](OPERATIONS.md) covers project roles, monitoring, and an offline backup and restore drill.
 
 ## Production build and deployment
 

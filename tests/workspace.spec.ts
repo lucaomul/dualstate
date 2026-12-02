@@ -208,3 +208,34 @@ test('workspace and keyboard search pass the accessibility smoke scan', async ({
   result = await scan();
   expect(result.violations).toEqual([]);
 });
+
+test('resolves a rebase conflict and opens a separate state', async ({ page }) => {
+  const request = page.request;
+  const project = await (await request.post('/api/projects', { data: {
+    name: 'Interactive rebase', files: [{ path: 'example.ts', content: 'export const value = 1;\n' }],
+  } })).json();
+  const url = '/api/projects/' + project.id;
+  const feature = await (await request.post(url + '/states', { data: { name: 'Feature', owner: 'Tester' } })).json();
+  const update = await (await request.post(url + '/states', { data: { name: 'Stable update', owner: 'Tester' } })).json();
+  for (const [state, number] of [[feature, 3], [update, 2]] as const) {
+    expect((await request.put(url + '/states/' + state.id + '/file', { data: {
+      path: 'example.ts', revision: state.head, content: 'export const value = ' + number + ';\n',
+    } })).ok()).toBe(true);
+  }
+  const candidate = await (await request.post(url + '/integrations', { data: { states: [update.id] } })).json();
+  expect((await request.post(url + '/integrations/' + candidate.id + '/approve', { data: { candidate: candidate.candidate } })).ok()).toBe(true);
+  await page.goto('/#states?project=' + project.id);
+  const statePanel = page.getByRole('heading', { name: 'Feature', exact: true }).locator('../..');
+  await statePanel.getByRole('button', { name: 'Preview rebase' }).click();
+  await expect(statePanel.getByRole('button', { name: 'Continue rebase' })).toBeDisabled();
+  await statePanel.getByRole('button', { name: 'Edit merged text' }).click();
+  await statePanel.getByRole('textbox', { name: 'Resolution for example.ts' }).fill('export const value = 4;\n');
+  await statePanel.getByRole('button', { name: 'Continue rebase' }).click();
+  await statePanel.getByRole('button', { name: 'Create rebased copy' }).click();
+  await expect(page.getByRole('heading', { name: 'Code Studio' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Development state' }).locator('option:checked')).toHaveText('Feature · rebased');
+  const current = await (await request.get(url)).json();
+  expect(current.stable).toBe(candidate.candidate);
+  const copied = current.states.find((state: { name: string }) => state.name === 'Feature · rebased');
+  expect((await (await request.get(url + '/states/' + copied.id + '/file?path=example.ts')).json()).content).toContain('= 4;');
+});

@@ -42,6 +42,7 @@ export interface Integration {
   impact: Impact | null;
   tests: 'unavailable';
   approved: boolean;
+  approval?: IntegrationApproval;
   notes: { text: string; at: string }[];
 }
 export type FileOperation =
@@ -66,5 +67,54 @@ export interface RebasePreview {
   candidate: string | null;
   conflicts: string[];
   details: ConflictDetail[];
+  stoppedAt?: string;
   changes: Change[];
+}
+
+export type CandidateCheckOutcome =
+  'passed' | 'dependency_install' | 'typecheck' | 'build' | 'test' | 'unsupported_source' | 'timeout' | 'runner_error';
+export interface CandidateCheck {
+  id: string;
+  revision: string;
+  profile: string;
+  status: 'queued' | 'running' | 'passed' | 'failed' | 'error' | 'cancelled';
+  outcome: CandidateCheckOutcome | null;
+  requestedAt: string;
+  finishedAt: string | null;
+}
+export interface CandidateCheckStatus {
+  configured: boolean;
+  required: boolean;
+  runnerLastSeen: string | null;
+  check: CandidateCheck | null;
+}
+
+export type ProjectRole = 'reader' | 'contributor' | 'maintainer';
+export interface WorkspaceAccess {
+  actor: { id: string; name: string };
+  admin: boolean;
+  membershipEnabled: boolean;
+  roles: Record<string, ProjectRole>;
+}
+export interface WorkspaceMember {
+  id: string;
+  name: string;
+  role: ProjectRole | null;
+}
+export interface IntegrationApproval {
+  actor: { id: string; name: string };
+  at: string;
+  revision: string;
+}
+
+export interface OperationsStatus {
+  since: string;
+  responses: { success: number; clientError: number; serverError: number };
+  projects: number;
+  states: number;
+  freeBytes: number;
+  analysisJobs: Record<string, number>;
+  candidateChecks: Record<string, number>;
+  checkProfileConfigured: boolean;
+  runnerLastSeen: string | null;
 }

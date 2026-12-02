@@ -1,0 +1,48 @@
+# Isolated candidate checks
+
+The API creates an immutable job for the selected Git candidate. A separate controller leases the job, downloads a checksummed tar of the candidate's committed regular files, starts the trusted check image with gVisor, and submits the exit outcome. The API does no check execution and needs no Docker access.
+
+## Prepare a runner
+
+Install Node.js 24 and Docker with the gVisor runtime registered as `runsc` on a dedicated Linux runner host. Use a private HTTPS route from the controller to the DualState API. For loopback testing, the controller also accepts HTTP on a loopback address.
+
+Build the trusted profile image on the runner host and get its immutable ID:
+
+```sh
+docker build -t dualstate-check-runner:local runner
+docker image inspect --format '{{.Id}}' dualstate-check-runner:local
+```
+
+Set `DUALSTATE_CHECK_PROFILE` to that image ID on the API and the controller. A locally installed `repository@sha256:…` also works. Generate and securely set the same high-entropy `DUALSTATE_RUNNER_TOKEN` on both services. Use a different value for the workspace administrator token. Set `DUALSTATE_RUNNER_URL` on the controller to the API's HTTPS origin. Start it with:
+
+```sh
+node runner/worker.mjs
+```
+
+Run it under your normal service supervisor. `--once` handles at most one claim for diagnostics. A missing runtime or image causes startup to fail. The controller uses `--pull never`; deploy the trusted image before starting it.
+
+In **Integration Sandbox**, build a candidate, choose **Run isolated checks**, and review the result for that candidate. Set `DUALSTATE_REQUIRE_CHECKS=1` on the API to require a passing check of the same candidate and profile before stable can advance. Static diagnostics, source revisions, and explicit approval are checked separately.
+
+## Node profile
+
+The supplied image accepts a project with a root `package.json`, `package-lock.json`, and explicit `typecheck`, `build`, and `test` scripts. It installs with `npm ci --offline --ignore-scripts` and runs the three scripts in that order. The default image supports dependency-free projects. For projects with dependencies, build a trusted derived image that copies a prewarmed npm cache to `/opt/dualstate-cache`, then use that image's digest. Seed the cache separately from an operator-approved lockfile. Include only public or otherwise approved package artifacts. Do not copy npm configuration, registry credentials, home directories, or logs into the image. Builds that need registry access, installation hooks, or extra system tools need a reviewed profile.
+
+The source is exported with Git modes and exact blob bytes. Its regular-file tree is limited to 2,000 files and 32 MiB before tar framing. Git history, symlinks, submodules, and application credentials are absent. Docker runs as UID/GID 65532 with gVisor, no network, a read-only root filesystem, bounded tmpfs, no privileged capabilities or Docker socket, and Docker CPU, memory, process and file descriptor limits. The controller binds execution to a 150-second timeout and attempts container removal when interrupted. The API caps concurrent leases at two, queue depth at twelve, and reclaims an abandoned job once. The controller checks its lease while the container is running, so cancellation revokes the result and stops the container. Candidate output stays inside the sandbox. The result names the failed stage and does not include raw command logs or test counts.
+
+A passing result means the package scripts exited successfully in this profile. A package author controls those scripts. Independent test attestation, per-project approved profiles, and proof of branch coverage require additional policy.
+
+Verify the profile on a trusted fixture:
+
+```sh
+node scripts/smoke-runner.mjs "$(docker image inspect --format '{{.Id}}' dualstate-check-runner:local)"
+```
+
+Append `--timeout` or `--cancel` to exercise those paths. To validate a prewarmed profile with dependencies, pass `--fixture=/path/to/trusted/npm-fixture` with an operator-owned package manifest and lockfile. The smoke check installs the locked project offline and imports its declared dependencies.
+
+To verify the packaged API and offline restore together, build the application image and run:
+
+```sh
+node scripts/smoke-container.mjs dualstate:local "$(docker image inspect --format '{{.Id}}' dualstate-check-runner:local)"
+```
+
+Validate your host's effective resource controls, gVisor version and event monitoring before enabling the runner for external source. Use one workspace trust boundary per controller token. Limit access to the runner host and Docker daemon with ordinary administrator controls.

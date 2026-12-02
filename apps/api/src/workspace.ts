@@ -3,12 +3,17 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, IntegrationApproval, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import { isAnalysisInput } from './analysis-paths.ts';
+import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
-import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, sourcePath, tree } from './git.ts';
+import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
+
+interface RebaseRecord extends RebasePreview { resolutions?: Record<string, ConflictResolution[]> }
 
 interface StateRow { id: string; name: string; owner: string; base: string }
 interface IntegrationRecord extends Integration {
+  approvalIntent?: IntegrationApproval;
   resolutions?: Record<string, ConflictResolution[]>;
 }
 interface ProjectRow { id: string; name: string }
@@ -16,8 +21,13 @@ const branch = (id: string) => 'state/' + id;
 const safeAttributes = '* -filter -text -ident !working-tree-encoding !diff !merge\n';
 const analysisLimit = 12 * 1024 * 1024;
 
-function publicIntegration({ resolutions, ...report }: IntegrationRecord): Integration {
+function publicRebase({ resolutions, ...report }: RebaseRecord): RebasePreview {
   void resolutions;
+  return report;
+}
+
+function publicIntegration({ resolutions, approvalIntent, ...report }: IntegrationRecord): Integration {
+  void resolutions; void approvalIntent;
   return report;
 }
 
@@ -27,6 +37,8 @@ export class Workspace {
   private active = new Set<string>();
   private analyses = 0;
   private blobs = new Map<string, string>();
+  private changes = new Map<string, Awaited<ReturnType<typeof delta>>>();
+  private cachedPaths = 0;
 
   private fetchSource: typeof fetchRemote;
 
@@ -82,25 +94,66 @@ export class Workspace {
     try { return await action(); } finally { this.active.delete(project); }
   }
 
-  private async stateInfo(project: string, row: StateRow): Promise<State> {
+  private async stateInfo(project: string, row: StateRow, head?: string): Promise<State> {
     const repo = this.repo(project);
     const ref = branch(row.id);
-    const head = await this.head(repo, ref);
-    return { ...row, branch: ref, head, archived: this.archived(row.id), changes: await delta(repo, row.base, head) };
+    const revision = head ?? await this.head(repo, ref);
+    const key = project + ':' + row.base + ':' + revision;
+    let changes = this.changes.get(key);
+    if (!changes) {
+      changes = revision === row.base ? [] : await delta(repo, row.base, revision);
+      // The cache keys are immutable Git trees. Bound both job count and path count.
+      if (changes.length <= 20_000 && !this.changes.has(key)) {
+        while (this.changes.size >= 300 || this.cachedPaths + changes.length > 20_000) {
+          const oldest = this.changes.keys().next().value!;
+          this.cachedPaths -= this.changes.get(oldest)!.length;
+          this.changes.delete(oldest);
+        }
+        this.changes.set(key, changes);
+        this.cachedPaths += changes.length;
+      }
+    }
+    return { ...row, branch: ref, head: revision, archived: this.archived(row.id), changes };
   }
 
   private async head(repo: string, ref: string) { return (await git(repo, 'rev-parse', '--verify', ref)).trim(); }
 
-  async list() {
+  counts() {
+    const row = this.db.prepare('SELECT (SELECT count(*) FROM projects) AS projects, (SELECT count(*) FROM states) AS states').get();
+    return { projects: Number(row?.projects), states: Number(row?.states) };
+  }
+
+  async list(allowed?: ReadonlySet<string>) {
     const rows = this.db.prepare('SELECT id,name FROM projects ORDER BY rowid DESC LIMIT 100').all() as unknown as ProjectRow[];
-    return Promise.all(rows.map(row => this.project(row.id)));
+    const selected = rows.filter(row => !allowed || allowed.has(row.id));
+    const projects: Project[] = [];
+    for (let offset = 0; offset < selected.length; offset += 4) {
+      projects.push(...await Promise.all(selected.slice(offset, offset + 4).map(row => this.project(row.id))));
+    }
+    return projects;
   }
 
   async project(id: string): Promise<Project> {
     const row = this.requireProject(id);
     const states = this.db.prepare('SELECT id,name,owner,base FROM states WHERE project=? ORDER BY rowid').all(id) as unknown as StateRow[];
     const origin = this.db.prepare('SELECT url,branch,revision FROM origins WHERE project=?').get(id) as unknown as ProjectOrigin | undefined;
-    return { ...row, origin, stable: await this.head(this.repo(id), 'main'), states: await Promise.all(states.map(state => this.stateInfo(id, state))) };
+    const refs = new Map<string, string>();
+    const rows = await git(this.repo(id), 'for-each-ref', '--format=%(refname)%00%(objectname)', 'refs/heads');
+    for (const line of rows.trim().split('\n')) {
+      const [ref, head] = line.split('\0');
+      if (head) refs.set(ref, head);
+    }
+    const stable = refs.get('refs/heads/main');
+    if (!stable) throw new InputError('Stable Git revision is unavailable', 409);
+    const result: State[] = [];
+    for (let offset = 0; offset < states.length; offset += 4) {
+      result.push(...await Promise.all(states.slice(offset, offset + 4).map(state => {
+        const head = refs.get('refs/heads/' + branch(state.id));
+        if (!head) throw new InputError('State Git revision is unavailable', 409);
+        return this.stateInfo(id, state, head);
+      })));
+    }
+    return { ...row, origin, stable, states: result };
   }
 
   async create(name: string, files: { path: string; content: string }[]) {
@@ -198,39 +251,85 @@ export class Workspace {
 
   private storedRebase(source: string) {
     const row = this.db.prepare('SELECT report,copy FROM state_rebases WHERE state=?').get(source);
-    return row ? { report: JSON.parse(String(row.report)) as RebasePreview, copy: row.copy as string | null } : undefined;
+    return row ? { report: JSON.parse(String(row.report)) as RebaseRecord, copy: row.copy as string | null } : undefined;
   }
 
   async previewRebase(project: string, id: string): Promise<RebasePreview> {
     const source = this.stateRow(project, id);
     return this.mutation(project, async () => {
       this.requireActive(id);
-      const repo = this.repo(project);
-      const stable = await this.head(repo, 'main');
+      const stable = await this.head(this.repo(project), 'main');
       if (source.base === stable) throw new InputError('This state already uses the current stable base', 409);
       const head = await this.revision(project, id);
       const existing = this.storedRebase(id);
-      if (existing?.report.stable === stable && existing.report.head === head) return existing.report;
-      const report: RebasePreview = { id: randomUUID(), source: id, base: source.base, head, stable,
-        candidate: null, conflicts: [], details: [], changes: [] };
-      const folder = this.work(project, report.id);
-      await git(repo, 'worktree', 'add', '--detach', folder, head);
-      try {
+      if (existing?.report.stable === stable && existing.report.head === head &&
+          (existing.report.candidate || existing.report.stoppedAt)) return publicRebase(existing.report);
+      return this.replayRebase(project, source, stable, head);
+    });
+  }
+
+  private async replayRebase(project: string, source: StateRow, stable: string, head: string,
+    resolutions: Record<string, ConflictResolution[]> = {}): Promise<RebasePreview> {
+    const repo = this.repo(project);
+    const report: RebaseRecord = { id: randomUUID(), source: source.id, base: source.base, head, stable,
+      candidate: null, conflicts: [], details: [], changes: [], resolutions };
+    const folder = this.work(project, report.id);
+    const applied = new Set<string>();
+    let command = ['--onto', stable, source.base];
+    await git(repo, 'worktree', 'add', '--detach', folder, head);
+    try {
+      while (true) {
         try {
-          await git(folder, 'rebase', '--onto', stable, source.base);
-          report.candidate = await this.head(folder, 'HEAD');
-          report.changes = await delta(repo, stable, report.candidate);
+          await git(folder, 'rebase', ...command);
         } catch (issue) {
-          report.conflicts = (await git(folder, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
-          if (!report.conflicts.length) throw issue;
-          report.details = await this.conflictDetails(folder, report.conflicts);
+          const conflicts = (await git(folder, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
+          if (!conflicts.length) throw issue;
+          const commit = await this.head(folder, 'REBASE_HEAD');
+          const edits = resolutions[commit];
+          if (!edits) {
+            report.conflicts = conflicts;
+            report.stoppedAt = commit;
+            report.details = await this.conflictDetails(folder, conflicts);
+            break;
+          }
+          if (applied.has(commit) || edits.length !== conflicts.length || edits.some(edit => !conflicts.includes(edit.path))) {
+            throw new InputError('The conflict set changed during replay. Build a fresh preview.', 409);
+          }
+          applied.add(commit);
+          for (const edit of edits) await this.applyResolution(folder, edit);
+          // Keep the original commit's other staged edits. A fully empty result drops just this commit.
+          const staged = await git(folder, 'diff', '--cached', '--name-only', '-z');
+          command = [staged ? '--continue' : '--skip'];
+          continue;
         }
-        const ref = 'refs/dualstate/rebases/' + id;
-        if (report.candidate) await git(repo, 'update-ref', ref, report.candidate);
-        else await git(repo, 'update-ref', '-d', ref);
-      } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
-      this.db.prepare('INSERT OR REPLACE INTO state_rebases VALUES (?,?,NULL)').run(id, JSON.stringify(report));
-      return report;
+        report.candidate = await this.head(folder, 'HEAD');
+        report.changes = await delta(repo, stable, report.candidate);
+        break;
+      }
+      if (applied.size !== Object.keys(resolutions).length) {
+        throw new InputError('The conflict set changed during replay. Build a fresh preview.', 409);
+      }
+      const ref = 'refs/dualstate/rebases/' + source.id;
+      if (report.candidate) await git(repo, 'update-ref', ref, report.candidate);
+      else await git(repo, 'update-ref', '-d', ref);
+    } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
+    this.db.prepare('INSERT OR REPLACE INTO state_rebases VALUES (?,?,NULL)').run(source.id, JSON.stringify(report));
+    return publicRebase(report);
+  }
+
+  async resolveRebase(project: string, id: string, preview: string, edits: ConflictResolution[]) {
+    const source = this.stateRow(project, id);
+    return this.mutation(project, async () => {
+      this.requireActive(id);
+      const report = this.storedRebase(id)?.report;
+      if (!report || report.id !== preview || !report.stoppedAt) throw new InputError('Build a current conflicted preview first', 409);
+      if (await this.head(this.repo(project), 'main') !== report.stable ||
+          await this.revision(project, id) !== report.head) {
+        throw new InputError('Stable or the source state advanced. Build a fresh rebase preview.', 409);
+      }
+      this.validateResolutions(report.conflicts, report.details, edits);
+      return this.replayRebase(project, source, report.stable, report.head,
+        { ...report.resolutions, [report.stoppedAt]: edits });
     });
   }
 
@@ -415,25 +514,31 @@ export class Workspace {
 
   private async snapshot(repo: string, rev: string, signal?: AbortSignal) {
     const entries = (await tree(repo, rev)).filter(entry =>
-      ['100644', '100755'].includes(entry.mode) && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.path));
+      ['100644', '100755'].includes(entry.mode) && isAnalysisInput(entry.path));
     if (entries.length > MAX_FILES || entries.some(entry => entry.size > MAX_FILE) ||
         entries.reduce((sum, entry) => sum + entry.size, 0) > analysisLimit) {
       throw new InputError('JavaScript/TypeScript snapshot exceeds analysis limits', 413);
     }
-    const files = new Map<string, string>();
-    for (let index = 0; index < entries.length; index += 8) {
-      signal?.throwIfAborted();
-      await Promise.all(entries.slice(index, index + 8).map(async entry => {
-        let content = this.blobs.get(entry.oid);
-        if (content === undefined) {
-          content = await git(repo, 'cat-file', 'blob', entry.oid);
-          if (this.blobs.size >= 300) this.blobs.delete(this.blobs.keys().next().value!);
-          this.blobs.set(entry.oid, content);
-        }
-        files.set(entry.path, content);
-      }));
+    const contents = new Map<string, string>();
+    const missing = new Map<string, number>();
+    for (const { oid, size } of entries) {
+      const cached = this.blobs.get(oid);
+      if (cached === undefined) missing.set(oid, size);
+      else contents.set(oid, cached);
     }
-    return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
+    const blobs = [...missing];
+    for (let offset = 0; offset < blobs.length; offset += 128) {
+      signal?.throwIfAborted();
+      const batch = blobs.slice(offset, offset + 128);
+      const values = await readBlobs(repo, batch.map(([oid]) => oid), batch.reduce((sum, [, size]) => sum + size, 0), signal);
+      for (const [oid, bytes] of values) {
+        const content = bytes.toString('utf8');
+        contents.set(oid, content);
+        if (this.blobs.size >= 300) this.blobs.delete(this.blobs.keys().next().value!);
+        this.blobs.set(oid, content);
+      }
+    }
+    return new Map(entries.map(({ path, oid }) => [path, contents.get(oid)!] as const).sort(([a], [b]) => a.localeCompare(b)));
   }
 
   private async report(repo: string, base: string, head: string, proposed: { path: string; content: string | null }[] = [], signal?: AbortSignal): Promise<Impact> {
@@ -446,7 +551,7 @@ export class Workspace {
       const changed = (await delta(repo, base, head)).map(change => change.path);
       for (const edit of proposed) {
         if (edit.content === null) after.delete(edit.path);
-        else if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(edit.path)) after.set(edit.path, edit.content);
+        else if (isAnalysisInput(edit.path)) after.set(edit.path, edit.content);
         if (!changed.includes(edit.path)) changed.push(edit.path);
       }
       signal?.throwIfAborted();
@@ -554,6 +659,28 @@ export class Workspace {
     return [...details.values()];
   }
 
+  private validateResolutions(conflicts: string[], versions: ConflictDetail[], edits: ConflictResolution[]) {
+    if (!conflicts.length || conflicts.length !== versions.length) {
+      throw new InputError('Build a preview with at most 12 conflicts before attempting inline resolution', 409);
+    }
+    const details = new Map(versions.map(detail => [detail.path, detail]));
+    if (edits.length !== conflicts.length || new Set(edits.map(edit => sourcePath(edit.path))).size !== edits.length) {
+      throw new InputError('Provide one resolution for every conflicting path');
+    }
+    for (const edit of edits) {
+      const detail = details.get(edit.path);
+      if (!detail) throw new InputError('Only conflicting paths can be resolved');
+      if ('content' in edit) {
+        if (!detail.versions.some(version => version.content !== null) ||
+            Buffer.byteLength(edit.content) > MAX_FILE || edit.content.includes('\0')) {
+          throw new InputError('Manual resolution is available for bounded UTF-8 text conflicts');
+        }
+      } else if (edit.use !== 'delete' && !detail.versions.some(version => version.side === edit.use)) {
+        throw new InputError('The selected version is absent. Choose remove file to resolve to a deletion.');
+      }
+    }
+  }
+
   private async applyResolution(folder: string, edit: ConflictResolution) {
     if ('content' in edit) {
       await this.write(folder, edit.path, edit.content);
@@ -625,6 +752,52 @@ export class Workspace {
     return publicIntegration(report);
   }
 
+  approvals(project: string, limit: number, offset: number) {
+    this.requireProject(project);
+    return this.db.prepare(`SELECT report FROM integrations WHERE project=? AND json_extract(report,'$.approved')=1
+      ORDER BY COALESCE(json_extract(report,'$.approval.at'),'') DESC,rowid DESC LIMIT ? OFFSET ?`)
+      .all(project, limit, offset).map(row => {
+        const report = JSON.parse(String(row.report)) as Integration;
+        return { report: report.id, revision: report.candidate, approval: report.approval ?? null };
+      });
+  }
+
+  async checkCandidate(project: string, id: string) {
+    const report = this.integration(project, id);
+    if (!report.candidate || report.approved || report.conflicts.length || !report.impact) {
+      throw new InputError('Build a clean integration candidate before requesting checks', 409);
+    }
+    const repo = this.repo(project);
+    if (await this.head(repo, 'main') !== report.stable) throw new InputError('Stable advanced. Create a fresh preview.', 409);
+    await this.requireCurrentInputs(project, report);
+    return report.candidate;
+  }
+
+  requireProjectAccess(project: string) { this.requireProject(project); }
+
+  requireIntegration(project: string, id: string) { this.integration(project, id); }
+
+  async exportCandidate(project: string, id: string, revision: string) {
+    const report = this.integration(project, id);
+    if (report.candidate !== revision) throw new InputError('Candidate revision does not match the lease', 409);
+    const repo = this.repo(project);
+    if (await this.head(repo, 'refs/dualstate/integrations/' + id) !== revision) {
+      throw new InputError('Candidate is no longer available', 409);
+    }
+    const archive = await checkArchive(repo, revision);
+    if (archive.length > MAX_CHECK_ARCHIVE) throw new InputError('Candidate exceeds the check archive limit', 413);
+    return archive;
+  }
+
+  private async requireCurrentInputs(project: string, report: Integration) {
+    for (const state of report.states) {
+      this.requireActive(state.id);
+      if (await this.revision(project, state.id) !== state.head) {
+        throw new InputError('A selected state has changed. Create a fresh preview.', 409);
+      }
+    }
+  }
+
   async candidatePatch(project: string, id: string, path: string) {
     sourcePath(path);
     const report = this.integration(project, id);
@@ -645,25 +818,8 @@ export class Workspace {
   async resolveIntegration(project: string, id: string, edits: ConflictResolution[]) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
-      if (!report.conflictedState || !report.conflictDetails || report.conflictDetails.length !== report.conflicts.length) {
-        throw new InputError('Build a preview with at most 12 conflicts before attempting inline resolution', 409);
-      }
-      const details = new Map(report.conflictDetails.map(detail => [detail.path, detail]));
-      if (edits.length !== report.conflicts.length || new Set(edits.map(edit => sourcePath(edit.path))).size !== edits.length) {
-        throw new InputError('Provide one resolution for every conflicting path');
-      }
-      for (const edit of edits) {
-        const detail = details.get(edit.path);
-        if (!detail) throw new InputError('Only conflicting paths can be resolved');
-        if ('content' in edit) {
-          if (!detail.versions.some(version => version.content !== null) ||
-              Buffer.byteLength(edit.content) > MAX_FILE || edit.content.includes('\0')) {
-            throw new InputError('Manual resolution is available for bounded UTF-8 text conflicts');
-          }
-        } else if (edit.use !== 'delete' && !detail.versions.some(version => version.side === edit.use)) {
-          throw new InputError('The selected version is absent. Choose remove file to resolve to a deletion.');
-        }
-      }
+      if (!report.conflictedState) throw new InputError('Build a conflicted integration preview first', 409);
+      this.validateResolutions(report.conflicts, report.conflictDetails ?? [], edits);
       if (await this.head(this.repo(project), 'main') !== report.stable) {
         throw new InputError('Stable advanced. Create a fresh preview.', 409);
       }
@@ -685,7 +841,7 @@ export class Workspace {
     return this.update(project, report);
   }
 
-  async approve(project: string, id: string, candidate: string) {
+  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], requireChecks?: () => void) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -696,14 +852,18 @@ export class Workspace {
       const stable = await this.head(repo, 'main');
       if (stable !== report.stable && stable !== candidate) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
       if (stable !== candidate) {
-        for (const state of report.states) {
-          this.requireActive(state.id);
-          if (await this.revision(project, state.id) !== state.head) throw new InputError('A selected state has changed. Create a fresh preview.', 409);
-        }
+        await this.requireCurrentInputs(project, report);
+        requireChecks?.();
+        const latest = this.integration(project, id);
+        latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate };
+        this.update(project, latest);
         await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
       }
-      report.approved = true;
-      return this.update(project, report);
+      const latest = this.integration(project, id);
+      latest.approved = true;
+      latest.approval = latest.approvalIntent;
+      delete latest.approvalIntent;
+      return this.update(project, latest);
     });
   }
 }

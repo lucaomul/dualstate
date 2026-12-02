@@ -171,6 +171,41 @@ describe('Git-backed workflow', () => {
     expect((await ok<SourceFile>('GET', endpoints(copy) + '/file?path=src/contract.ts')).content).toContain('= 2;');
   }, 30_000);
 
+  it('continues a detached rebase through separate conflicted commits', async () => {
+    const { project, url, a, b } = await fixture();
+    const p = url + '/states/';
+    const save = (state: State, revision: string, path: string, content: string) =>
+      ok<SourceFile>('PUT', p + state.id + '/file', { revision, path, content });
+    const first = await save(a, a.head, 'src/contract.ts', 'export const limit: number = 3;\n');
+    const source = await save(a, first.revision, 'src/consumer.ts',
+      "import { limit } from './contract';\nexport const total: number = limit + 3;\n");
+    const upstream = await save(b, b.head, 'src/contract.ts', 'export const limit: number = 2;\n');
+    await save(b, upstream.revision, 'src/consumer.ts',
+      "import { limit } from './contract';\nexport const total: number = limit + 2;\n");
+    const integration = await ok<Integration>('POST', url + '/integrations', { states: [b.id] });
+    await ok('POST', url + '/integrations/' + integration.id + '/approve', { candidate: integration.candidate });
+    const rebase = p + a.id + '/rebase';
+    const initial = await ok<RebasePreview>('POST', rebase);
+    expect(initial.stoppedAt).toBe(first.revision);
+    expect(initial.conflicts).toEqual(['src/contract.ts']);
+    const second = await ok<RebasePreview>('POST', rebase + '/resolve', {
+      preview: initial.id, edits: [{ path: 'src/contract.ts', use: 'candidate' }],
+    });
+    expect(second.stoppedAt).toBe(source.revision);
+    expect(second.conflicts).toEqual(['src/consumer.ts']);
+    expect((await req('POST', rebase + '/resolve', { preview: initial.id, edits: [{ path: 'src/contract.ts', use: 'incoming' }] })).statusCode).toBe(409);
+    const ready = await ok<RebasePreview>('POST', rebase + '/resolve', {
+      preview: second.id, edits: [{ path: 'src/consumer.ts', content: "import { limit } from './contract';\nexport const total: number = limit + 5;\n" }],
+    });
+    expect(ready.conflicts).toEqual([]);
+    expect(ready.changes.map(change => change.path)).toEqual(['src/consumer.ts']);
+    const rebased = await ok<State>('POST', rebase + '/copy', { preview: ready.id, name: 'Resolved', owner: a.owner });
+    expect((await ok<SourceFile>('GET', p + rebased.id + '/file?path=src/consumer.ts')).content).toContain('limit + 5');
+    const final = await ok<Project>('GET', url);
+    expect(final.states.find(state => state.id === a.id)).toMatchObject({ base: project.stable, head: source.revision });
+    expect(final.stable).toBe(integration.candidate);
+  }, 30_000);
+
   it('rejects stale approvals and integrates only the freshly approved candidate', async () => {
     const { project, url, a, b } = await fixture();
     const add = (state: State, path: string, revision = state.head) => ok<SourceFile>('PUT', url + '/states/' + state.id + '/file',
@@ -342,3 +377,19 @@ it('streams a live invalidation to authenticated subscribers after a mutation', 
     await reader.cancel();
   } finally { lifetime.abort(); }
 }, 10_000);
+
+it('includes checked-in config and applies draft alias changes without committing them', async () => {
+  const project = await ok<Project>('POST', '/projects', { name: 'Alias workspace', files: [
+    { path: 'tsconfig.json', content: '{"compilerOptions":{"paths":{"@contracts/*":["src/contracts/*"]}}}' },
+    { path: 'src/contracts/types.ts', content: 'export const limit = 1;' },
+    { path: 'src/app.ts', content: "import { limit } from '@contracts/types'; export const value = limit;" },
+  ] });
+  const base = '/projects/' + project.id;
+  const state = await ok<State>('POST', base + '/states', { name: 'Alias draft', owner: 'Tester' });
+  const result = await ok<Impact>('POST', base + '/states/' + state.id + '/impact', {
+    path: 'tsconfig.json', content: '{"compilerOptions":{}}', revision: state.head,
+  });
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ path: 'src/app.ts', code: 2307 }));
+  expect(result.affected).toContainEqual({ path: 'src/app.ts', distance: 1 });
+  expect((await ok<Project>('GET', base)).states[0].head).toBe(state.head);
+});

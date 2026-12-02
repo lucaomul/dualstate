@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { CandidateCheck, CandidateCheckOutcome, CandidateCheckStatus } from '../../../packages/shared/src/index.ts';
+import { InputError } from './git.ts';
+
+interface CheckRow {
+  id: string;
+  project: string;
+  report: string;
+  revision: string;
+  profile: string;
+  status: CandidateCheck['status'];
+  outcome: CandidateCheckOutcome | null;
+  created: number;
+  finished: number | null;
+  attempt: number;
+  lease: string | null;
+  expires: number | null;
+  checksum: string | null;
+}
+
+const leaseMs = 5 * 60_000;
+const maxAttempts = 2;
+
+function publicCheck(row: CheckRow): CandidateCheck {
+  return { id: row.id, revision: row.revision, profile: row.profile, status: row.status, outcome: row.outcome,
+    requestedAt: new Date(row.created).toISOString(), finishedAt: row.finished === null ? null : new Date(row.finished).toISOString() };
+}
+
+export class CandidateChecks {
+  private db: DatabaseSync;
+  private now: () => number;
+  readonly profile?: string;
+  readonly required: boolean;
+  private lastActivity?: number;
+
+  constructor(database: string, options: { profile?: string; required?: boolean; now?: () => number }) {
+    this.profile = options.profile;
+    this.required = Boolean(options.required);
+    this.now = options.now ?? Date.now;
+    this.db = new DatabaseSync(database);
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS candidate_checks(
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, report TEXT NOT NULL, revision TEXT NOT NULL,
+        profile TEXT NOT NULL, status TEXT NOT NULL, outcome TEXT, created INTEGER NOT NULL,
+        finished INTEGER, attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, checksum TEXT,
+        UNIQUE (project, report, profile)
+      );
+      CREATE INDEX IF NOT EXISTS checks_dispatch ON candidate_checks(profile, status, created);
+    `);
+  }
+
+  counts() {
+    return Object.fromEntries(this.db.prepare("SELECT status,count(*) AS total FROM candidate_checks GROUP BY status").all()
+      .map(row => [String(row.status), Number(row.total)]));
+  }
+
+  close() { this.db.close(); }
+
+  private requireProfile() {
+    if (!this.profile) throw new InputError('An isolated check runner is not configured', 503);
+    return this.profile;
+  }
+
+  private reclaim() {
+    const now = this.now();
+    this.db.prepare(`UPDATE candidate_checks SET status=CASE WHEN attempt<? THEN 'queued' ELSE 'error' END,
+      outcome=CASE WHEN attempt<? THEN NULL ELSE 'runner_error' END,
+      finished=CASE WHEN attempt<? THEN NULL ELSE ? END, lease=NULL, expires=NULL, checksum=NULL
+      WHERE status='running' AND expires<=?`).run(maxAttempts, maxAttempts, maxAttempts, now, now);
+  }
+
+  private find(project: string, report: string, profile: string) {
+    return this.db.prepare('SELECT * FROM candidate_checks WHERE project=? AND report=? AND profile=?')
+      .get(project, report, profile) as unknown as CheckRow | undefined;
+  }
+
+  status(project: string, report: string): CandidateCheckStatus {
+    this.reclaim();
+    const row = this.profile ? this.find(project, report, this.profile) : undefined;
+    return { configured: Boolean(this.profile), required: this.required, runnerLastSeen: this.lastSeen(), check: row ? publicCheck(row) : null };
+  }
+
+  enqueue(project: string, report: string, revision: string) {
+    const profile = this.requireProfile();
+    this.reclaim();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.find(project, report, profile);
+      if (existing && existing.revision !== revision) throw new InputError('Candidate revision changed', 409);
+      if (existing && (existing.status === 'queued' || existing.status === 'running' || existing.status === 'passed')) {
+        this.db.exec('COMMIT');
+        return publicCheck(existing);
+      }
+      const pending = this.db.prepare("SELECT count(*) AS count FROM candidate_checks WHERE profile=? AND status IN ('queued','running')").get(profile);
+      if (Number(pending?.count) >= 12) throw new InputError('Candidate check queue is full. Try again later.', 429);
+      const id = randomUUID();
+      this.db.prepare(`INSERT INTO candidate_checks (id,project,report,revision,profile,status,created)
+        VALUES (?,?,?,?,?,'queued',?) ON CONFLICT(project,report,profile) DO UPDATE SET
+        id=excluded.id,status='queued',outcome=NULL,created=excluded.created,finished=NULL,attempt=0,lease=NULL,expires=NULL,checksum=NULL`)
+        .run(id, project, report, revision, profile, this.now());
+      const row = this.find(project, report, profile)!;
+      this.db.exec('COMMIT');
+      return publicCheck(row);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  lastSeen() { return this.lastActivity === undefined ? null : new Date(this.lastActivity).toISOString(); }
+
+  cancel(project: string, report: string) {
+    const profile = this.requireProfile();
+    this.reclaim();
+    const update = this.db.prepare(`UPDATE candidate_checks SET status='cancelled', outcome=NULL, finished=?,
+      lease=NULL, expires=NULL, checksum=NULL WHERE project=? AND report=? AND profile=? AND status IN ('queued','running')`)
+      .run(this.now(), project, report, profile);
+    if (!update.changes) throw new InputError('No pending candidate check to cancel', 409);
+    return publicCheck(this.find(project, report, profile)!);
+  }
+
+  claim(profile: string) {
+    if (this.requireProfile() !== profile) throw new InputError('Runner image does not match the configured profile', 409);
+    this.lastActivity = this.now();
+    this.reclaim();
+    const lease = randomUUID();
+    const row = this.db.prepare(`UPDATE candidate_checks SET status='running', attempt=attempt+1, lease=?, expires=?, checksum=NULL
+      WHERE id=(SELECT id FROM candidate_checks WHERE profile=? AND status='queued' ORDER BY created LIMIT 1)
+      AND (SELECT count(*) FROM candidate_checks WHERE profile=? AND status='running')<2 RETURNING *`)
+      .get(lease, this.now() + leaseMs, profile, profile) as unknown as CheckRow | undefined;
+    return row ? { id: row.id, revision: row.revision, profile: row.profile, lease } : null;
+  }
+
+  leased(id: string, lease: string) {
+    const row = this.db.prepare(`SELECT * FROM candidate_checks WHERE id=? AND lease=? AND
+      status='running' AND expires>? AND profile=?`).get(id, lease, this.now(), this.requireProfile()) as unknown as CheckRow | undefined;
+    if (!row) throw new InputError('Check lease is no longer active', 409);
+    this.lastActivity = this.now();
+    return row;
+  }
+
+  recordArchive(id: string, lease: string, checksum: string) {
+    const row = this.leased(id, lease);
+    if (row.checksum && row.checksum !== checksum) throw new InputError('Candidate archive changed during the lease', 409);
+    this.db.prepare('UPDATE candidate_checks SET checksum=? WHERE id=?').run(checksum, id);
+  }
+
+  finish(id: string, lease: string, revision: string, checksum: string | null, outcome: CandidateCheckOutcome) {
+    const row = this.leased(id, lease);
+    const infrastructure = outcome === 'runner_error' || outcome === 'unsupported_source';
+    if (row.revision !== revision || (checksum !== null && row.checksum !== checksum) || (!infrastructure && !checksum)) {
+      throw new InputError('Result does not match the leased candidate archive', 409);
+    }
+    const status = outcome === 'passed' ? 'passed' : infrastructure ? 'error' : 'failed';
+    this.db.prepare('UPDATE candidate_checks SET status=?,outcome=?,finished=?,lease=NULL,expires=NULL WHERE id=?')
+      .run(status, outcome, this.now(), id);
+    return { accepted: true };
+  }
+
+  assertPassed(project: string, report: string, revision: string) {
+    if (!this.required) return;
+    const row = this.find(project, report, this.requireProfile());
+    if (row?.status !== 'passed' || row.revision !== revision) {
+      throw new InputError('A passing isolated check of this candidate is required before approval', 409);
+    }
+  }
+}

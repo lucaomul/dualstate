@@ -3,12 +3,17 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const browser = process.env.DUALSTATE_E2E_BROWSER ?? 'chromium';
+if (browser !== 'chromium' && browser !== 'firefox' && browser !== 'webkit') {
+  throw new Error('DUALSTATE_E2E_BROWSER must be chromium, firefox, or webkit');
+}
+
 export default defineConfig({
   testDir: './tests',
   use: {
     baseURL: 'http://127.0.0.1:3100',
-    browserName: 'chromium',
-    launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined },
+    browserName: browser,
+    launchOptions: browser === 'chromium' ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined } : undefined,
   },
   webServer: {
     command: 'npm run start -w @dualstate/api',

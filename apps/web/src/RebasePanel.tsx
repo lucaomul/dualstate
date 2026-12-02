@@ -2,6 +2,7 @@ import { GitBranch, GitFork } from 'lucide-react';
 import { useState } from 'react';
 import type { RebasePreview, State } from '../../../packages/shared/src/index';
 import { api } from './api';
+import { ConflictReview } from './ConflictReview';
 
 export function RebasePanel({ endpoint, state, stable, copied }: {
   endpoint: string; state: State; stable: string; copied: (state: State) => Promise<void>;
@@ -26,12 +27,13 @@ export function RebasePanel({ endpoint, state, stable, copied }: {
     {error && <p className="notice error" role="alert">{error}</p>}
     {preview?.conflicts.length ? <>
       <p className="notice" role="status">Git stopped at {preview.conflicts.length} conflicting {preview.conflicts.length === 1 ? 'file' : 'files'}. The source state is unchanged.</p>
-      <ul className="file-list">{preview.conflicts.map(path => <li key={path}><code>{path}</code></li>)}</ul>
-      {preview.details.map(detail => <details key={detail.path}><summary>Compare versions · {detail.path}</summary>
-        <div className="conflict-versions">{detail.versions.map(version => <div key={version.side}>
-          <h4>{sideLabels[version.side]}</h4><pre className="patch">{version.content ?? 'Binary or large file'}</pre>
-        </div>)}</div>
-      </details>)}
+      {preview.stoppedAt && preview.details.length === preview.conflicts.length
+        ? <ConflictReview key={preview.id} report={{ conflicts: preview.conflicts, conflictDetails: preview.details }}
+          disabled={busy} labels={sideLabels} action="Continue rebase" submit={edits => {
+            void run(async () => setPreview(await api<RebasePreview>(endpoint + '/rebase/resolve', 'POST', { preview: preview.id, edits })));
+          }} />
+        : <ul className="file-list">{preview.conflicts.map(path => <li key={path}><code>{path}</code></li>)}</ul>}
+
     </> : preview?.candidate && <form className="actions" onSubmit={event => {
       event.preventDefault();
       void run(async () => {

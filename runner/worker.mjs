@@ -1,0 +1,179 @@
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import { setTimeout as pause } from 'node:timers/promises';
+
+const exec = promisify(execFile);
+const digestPattern = /^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$/;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_ARCHIVE = 40 * 1024 * 1024;
+const MAX_RUN_MS = 150_000;
+const outcomes = { 0: 'passed', 21: 'dependency_install', 22: 'typecheck', 23: 'build', 24: 'test', 25: 'unsupported_source' };
+
+function config() {
+  const origin = new URL(process.env.DUALSTATE_RUNNER_URL ?? 'http://127.0.0.1:3001');
+  const local = ['127.0.0.1', '[::1]', 'localhost'].includes(origin.hostname);
+  if ((origin.protocol !== 'https:' && !(origin.protocol === 'http:' && local)) ||
+      origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password) {
+    throw new Error('Use an HTTPS workspace origin or a loopback HTTP origin');
+  }
+  const token = process.env.DUALSTATE_RUNNER_TOKEN;
+  const profile = process.env.DUALSTATE_CHECK_PROFILE;
+  if (!token || token.length < 24 || !profile || profile.length > 255 || !digestPattern.test(profile)) {
+    throw new Error('Configure a runner token and an immutable check image digest');
+  }
+  return { origin, token, profile };
+}
+
+async function ensureRuntime(profile) {
+  const { stdout } = await exec('docker', ['info', '--format', '{{json .Runtimes}}'], { timeout: 10_000 });
+  if (!Object.hasOwn(JSON.parse(stdout), 'runsc')) throw new Error('Docker must offer the gVisor runsc runtime');
+  await exec('docker', ['image', 'inspect', '--format', '{{.Id}}', profile], { timeout: 10_000 });
+}
+
+function request({ origin, token }, path, body, lease, signal) {
+  const headers = { Authorization: 'Bearer ' + token };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (lease) headers['X-DualState-Lease'] = lease;
+  return fetch(new URL(path, origin), {
+    method: body === undefined ? 'GET' : 'POST',
+    headers, body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(30_000),
+  });
+}
+
+async function download(response) {
+  if (response.status === 413 || response.status === 400) return { outcome: 'unsupported_source' };
+  const expected = response.headers.get('x-content-sha256');
+  if (!response.ok || !response.body || !expected || !/^[0-9a-f]{64}$/.test(expected)) {
+    return { outcome: 'runner_error' };
+  }
+  const chunks = [];
+  let size = 0;
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_ARCHIVE) {
+        await reader.cancel();
+        return { outcome: 'unsupported_source' };
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = Buffer.concat(chunks, size);
+  const checksum = createHash('sha256').update(bytes).digest('hex');
+  return checksum === expected ? { bytes, checksum } : { outcome: 'runner_error' };
+}
+
+async function run(profile, bytes, signal) {
+  const name = 'dualstate-check-' + randomUUID();
+  const controller = new AbortController();
+  const deadline = AbortSignal.timeout(MAX_RUN_MS);
+  const stop = AbortSignal.any([signal, deadline]);
+  const terminate = () => controller.abort();
+  if (stop.aborted) return 'runner_error';
+  stop.addEventListener('abort', terminate, { once: true });
+  try {
+    const code = await new Promise(resolve => {
+      const child = spawn('docker', [
+        'run', '--rm', '--name', name, '--runtime', 'runsc', '--pull', 'never',
+        '--network', 'none', '--ipc', 'none', '--read-only', '--init',
+        '--user', '65532:65532', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--pids-limit', '128', '--memory', '768m', '--memory-swap', '768m', '--cpus', '1',
+        '--ulimit', 'nofile=1024:1024', '--log-driver', 'none',
+        '--tmpfs', '/work:rw,nosuid,nodev,size=512m,uid=65532,gid=65532,mode=0700,exec',
+        '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
+        '--entrypoint', '/bin/sh', '-i', profile, '/opt/dualstate/check.sh',
+      ], { stdio: ['pipe', 'ignore', 'ignore'], signal: controller.signal });
+      // Docker can close stdin on launch failure. The container/CLI exit is the result.
+      child.stdin.on('error', () => {});
+      child.stdin.end(bytes);
+      child.on('error', () => resolve(null));
+      child.on('close', resolve);
+    });
+    if (deadline.aborted) return 'timeout';
+    return outcomes[code] ?? 'runner_error';
+  } finally {
+    stop.removeEventListener('abort', terminate);
+    if (stop.aborted) {
+      await exec('docker', ['rm', '-f', name], { timeout: 10_000 }).catch(() => undefined);
+    }
+  }
+}
+
+async function watchLease(config, base, lease, signal, revoked) {
+  while (!signal.aborted) {
+    try {
+      await pause(2_000, undefined, { signal });
+      const response = await request(config, base + '/lease', undefined, lease, signal);
+      if (response.status === 204) continue;
+    } catch { if (signal.aborted) return; }
+    // A worker without an active lease must stop producing results.
+    revoked.abort();
+    return;
+  }
+}
+
+async function work(config, signal) {
+  const response = await request(config, '/api/runner/claim', { profile: config.profile });
+  if (!response.ok) throw new Error('Runner claim rejected (' + response.status + ')');
+  const { job } = await response.json();
+  if (!job) return false;
+  if (!uuidPattern.test(job.id) || !uuidPattern.test(job.lease) ||
+      !/^[0-9a-f]{40}$/.test(job.revision) || job.profile !== config.profile) {
+    throw new Error('The workspace returned an invalid runner claim');
+  }
+  const base = '/api/runner/jobs/' + job.id;
+  let outcome = 'runner_error';
+  let checksum = null;
+  try {
+    const archive = await download(await request(config, base + '/archive', undefined, job.lease));
+    if (archive.bytes) {
+      checksum = archive.checksum;
+      const revoked = new AbortController();
+      const monitored = new AbortController();
+      const watcher = watchLease(config, base, job.lease, AbortSignal.any([signal, monitored.signal]), revoked);
+      try {
+        outcome = await run(config.profile, archive.bytes, AbortSignal.any([signal, revoked.signal]));
+      } finally {
+        monitored.abort();
+        await watcher;
+      }
+    } else { outcome = archive.outcome; }
+  } catch {
+    // Infrastructure failures never become a passing check.
+  }
+  const result = await request(config, base + '/result', { revision: job.revision, checksum, outcome }, job.lease);
+  if (result.status === 409) {
+    console.log(job.id + ' lease closed before result submission');
+    return true;
+  }
+  if (!result.ok) throw new Error('Runner result rejected (' + result.status + ')');
+  console.log(job.id + ' ' + outcome);
+  return true;
+}
+
+async function main() {
+  const settings = config();
+  const once = process.argv.includes('--once');
+  await ensureRuntime(settings.profile);
+  const shutdown = new AbortController();
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
+  console.log('Candidate runner ready (gVisor)');
+  let delay = 2_000;
+  do {
+    try {
+      if (await work(settings, shutdown.signal)) delay = 2_000;
+    } catch (issue) {
+      if (once) throw issue;
+      console.error(issue instanceof Error ? issue.message : 'Runner request failed');
+      delay = Math.min(delay * 2, 30_000);
+    }
+    if (!once && !shutdown.signal.aborted) await pause(delay, undefined, { signal: shutdown.signal }).catch(() => {});
+  } while (!once && !shutdown.signal.aborted);
+}
+
+main().catch(issue => { console.error(issue instanceof Error ? issue.message : 'Candidate runner failed'); process.exitCode = 1; });

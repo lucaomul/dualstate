@@ -15,7 +15,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint apps packages",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "backup": "node apps/api/src/backup-cli.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

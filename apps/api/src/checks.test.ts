@@ -1,0 +1,116 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { extract } from 'tar-stream';
+import { expect, it } from 'vitest';
+import { CandidateChecks } from './checks.ts';
+import { createApi } from './server.ts';
+import type { CandidateCheck, Integration, Project, State } from '../../../packages/shared/src/index.ts';
+
+const profile = 'sha256:' + 'a'.repeat(64);
+const workspaceHeaders = { authorization: 'Bearer fixture-workspace-token-only' };
+const runnerToken = 'fixture-isolated-runner-token-only';
+const runnerHeaders = { authorization: 'Bearer ' + runnerToken };
+
+it('binds required check approval to the runner, lease, snapshot, revision and profile', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-checks-'));
+  const api = await createApi({ root, token: 'fixture-workspace-token-only', runner: { token: runnerToken, profile, required: true } });
+  const inject = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, headers = workspaceHeaders) =>
+    api.inject({ method, url: '/api' + url, payload, headers });
+  const ok = async <T>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, headers = workspaceHeaders): Promise<T> => {
+    const response = await inject(method, url, payload, headers);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  };
+  try {
+    const project = await ok<Project>('POST', '/projects', { name: 'Runner fixtures', files: [
+      { path: '.gitattributes', content: 'required.txt export-ignore\nliteral.txt export-subst\n' },
+      { path: 'required.txt', content: 'must be present' },
+      { path: 'literal.txt', content: '$Format:%H$' },
+      { path: 'src/math.ts', content: 'export const total = 1;\n' },
+    ] });
+    const base = '/projects/' + project.id;
+    const state = await ok<State>('POST', base + '/states', { name: 'Next', owner: 'Maintainer' });
+    await ok('PUT', base + '/states/' + state.id + '/file', {
+      path: 'src/math.ts', revision: state.head, content: 'export const total = 2;\n',
+    });
+    const report = await ok<Integration>('POST', base + '/integrations', { states: [state.id] });
+    const endpoint = base + '/integrations/' + report.id;
+    const approve = () => inject('POST', endpoint + '/approve', { candidate: report.candidate });
+    expect((await approve()).statusCode).toBe(409);
+    expect((await inject('POST', '/runner/claim', { profile })).statusCode).toBe(401);
+    expect((await inject('GET', '/projects', undefined, runnerHeaders)).statusCode).toBe(403);
+    expect((await inject('POST', endpoint + '/checks', undefined, runnerHeaders)).statusCode).toBe(403);
+    const queued = await ok<CandidateCheck>('POST', endpoint + '/checks');
+    expect((await ok<CandidateCheck>('POST', endpoint + '/checks')).id).toBe(queued.id);
+    expect((await inject('POST', '/runner/claim', { profile: 'sha256:' + 'b'.repeat(64) }, runnerHeaders)).statusCode).toBe(409);
+
+    const claimed = await ok<{ job: { id: string; lease: string } }>('POST', '/runner/claim', { profile }, runnerHeaders);
+    expect(claimed.job.id).toBe(queued.id);
+    const workerEndpoint = '/runner/jobs/' + queued.id;
+    const leased = { ...runnerHeaders, 'x-dualstate-lease': claimed.job.lease };
+    expect((await inject('GET', workerEndpoint + '/archive', undefined, runnerHeaders)).statusCode).toBe(400);
+    expect((await inject('POST', workerEndpoint + '/result', { outcome: 'passed', revision: report.candidate,
+      checksum: '0'.repeat(64) }, leased)).statusCode).toBe(409);
+    const archive = await inject('GET', workerEndpoint + '/archive', undefined, leased);
+    expect(archive.statusCode, archive.body).toBe(200);
+    const entries = new Map<string, string>();
+    const unpack = extract();
+    unpack.on('entry', async (header, stream, next) => {
+      entries.set(header.name, (await buffer(stream)).toString());
+      next();
+    });
+    await new Promise<void>((resolve, reject) => {
+      unpack.on('finish', resolve).on('error', reject).end(archive.rawPayload);
+    });
+    expect(entries.get('required.txt')).toBe('must be present');
+    expect(entries.get('literal.txt')).toBe('$Format:%H$');
+    expect(entries.get('src/math.ts')).toBe('export const total = 2;\n');
+    expect([...entries.keys()].some(path => path.startsWith('.git/'))).toBe(false);
+    const sha = createHash('sha256').update(archive.rawPayload).digest('hex');
+    expect(archive.headers['x-content-sha256']).toBe(sha);
+    expect((await inject('POST', workerEndpoint + '/result', { outcome: 'passed', revision: state.head, checksum: sha }, leased)).statusCode).toBe(409);
+    await ok('POST', workerEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, leased);
+    expect((await approve()).statusCode).toBe(409);
+
+    const retry = await ok<CandidateCheck>('POST', endpoint + '/checks');
+    expect(retry.id).not.toBe(queued.id);
+    const again = await ok<{ job: { id: string; lease: string } }>('POST', '/runner/claim', { profile }, runnerHeaders);
+    const retryEndpoint = '/runner/jobs/' + retry.id;
+    const retryHeaders = { ...runnerHeaders, 'x-dualstate-lease': again.job.lease };
+    const againArchive = await inject('GET', retryEndpoint + '/archive', undefined, retryHeaders);
+    expect(againArchive.headers['x-content-sha256']).toBe(sha);
+    await ok('POST', retryEndpoint + '/result', { outcome: 'passed', revision: report.candidate, checksum: sha }, retryHeaders);
+    expect((await inject('POST', retryEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, retryHeaders)).statusCode).toBe(409);
+    expect((await approve()).statusCode).toBe(200);
+    expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
+  } finally {
+    await api.close();
+    await rm(root, { force: true, recursive: true });
+  }
+}, 30_000);
+
+it('recovers abandoned leases at most once and rejects the previous holder', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-leases-'));
+  let now = 0;
+  let queue = new CandidateChecks(join(root, 'checks.sqlite'), { profile, now: () => now });
+  try {
+    const expected = queue.enqueue('p', 'report', 'candidate');
+    const first = queue.claim(profile)!;
+    queue.close();
+    now += 5 * 60_000 + 1;
+    queue = new CandidateChecks(join(root, 'checks.sqlite'), { profile, now: () => now });
+    const second = queue.claim(profile)!;
+    expect(second.id).toBe(expected.id);
+    expect(second.lease).not.toBe(first.lease);
+    expect(() => queue.leased(first.id, first.lease)).toThrow('lease');
+    now += 5 * 60_000 + 1;
+    expect(queue.claim(profile)).toBeNull();
+    expect(queue.status('p', 'report').check).toMatchObject({ status: 'error', outcome: 'runner_error' });
+  } finally {
+    queue.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});

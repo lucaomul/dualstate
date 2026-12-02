@@ -1,10 +1,21 @@
 name: Checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: Browser engine for end-to-end tests
+        type: choice
+        options: [chromium, firefox, webkit]
+        default: chromium
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      DUALSTATE_E2E_BROWSER: ${{ inputs.browser || 'chromium' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,5 +27,5 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps "$DUALSTATE_E2E_BROWSER"
       - run: npm run test:e2e

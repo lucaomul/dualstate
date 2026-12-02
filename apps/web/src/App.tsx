@@ -2,10 +2,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ArrowDown, ArrowRight, ArrowUp, Box, Braces, CheckCircle2, Circle, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, Menu, PanelLeft, Play, Plus, Search, Settings, Users, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { AnalysisJob, Change, FileOperation, Impact, Integration, Project, SourceFile, State, StateHistory } from '../../../packages/shared/src/index';
+import type { AnalysisJob, CandidateCheck, CandidateCheckStatus, Change, FileOperation, Impact, Integration, Project, SourceFile, State, StateHistory, WorkspaceAccess, IntegrationApproval } from '../../../packages/shared/src/index';
+import { CandidateChecks } from './CandidateChecks';
 import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
 import { ConflictReview } from './ConflictReview';
+import { OperationsPanel } from './OperationsPanel';
+import { ProjectMembers } from './ProjectMembers';
 import { RebasePanel } from './RebasePanel';
 import { ConfirmDialog } from './ConfirmDialog';
 import { href, readLocation } from './navigation';
@@ -78,8 +81,15 @@ export function App() {
   const [selectedStates, setSelectedStates] = useState<string[]>([]);
   const [selectedPaths, setSelectedPaths] = useState<Record<string, string[]>>({});
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('dualstate-theme', theme); }, [theme]);
-  const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects'), refetchInterval: 15_000 });
-  const project = projectId ? projects.data?.find(row => row.id === projectId) : projects.data?.[0];
+  const access = useQuery({ queryKey: ['workspace-access', tokenEpoch], queryFn: () => api<WorkspaceAccess>('/access/session'), refetchInterval: 15_000 });
+  const projects = useQuery({ queryKey: ['projects', tokenEpoch], queryFn: () => api<Project[]>('/projects'),
+    enabled: access.isSuccess, refetchInterval: 15_000 });
+  const visibleProjects = access.isSuccess ? projects.data : undefined;
+  const project = projectId ? visibleProjects?.find(row => row.id === projectId) : visibleProjects?.[0];
+  const loadingWorkspace = access.isPending || (access.isSuccess && projects.isPending);
+  const role = project ? access.data?.roles[project.id] : undefined;
+  const canEdit = Boolean(access.data?.admin || role === 'contributor' || role === 'maintainer');
+  const canIntegrate = Boolean(access.data?.admin || role === 'maintainer');
   const liveStates = project?.states.filter(row => !row.archived) ?? [];
   const integrationOrder = selectedStates.filter(id => liveStates.some(row => row.id === id));
   const requestedState = project?.states.find(row => row.id === stateId);
@@ -87,19 +97,27 @@ export function App() {
     : requestedState && !requestedState.archived ? requestedState : liveStates[0];
   const base = project ? '/projects/' + project.id : '';
   const integrations = useQuery({
-    queryKey: ['integrations', project?.id], queryFn: () => api<Integration[]>(base + '/integrations'),
+    queryKey: ['integrations', tokenEpoch, project?.id], queryFn: () => api<Integration[]>(base + '/integrations'),
     enabled: Boolean(project), refetchInterval: 15_000,
   });
   const integration = integrations.data?.find(row => row.id === integrationId) ?? integrations.data?.[0];
   const stale = Boolean(integration && !integration.approved && (project?.stable !== integration.stable ||
     integration.states.some(input => !liveStates.some(row => row.id === input.id && row.head === input.head))));
-  const canApprove = Boolean(integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
-    !integration.approved && !stale);
+  const checkUrl = base + '/integrations/' + integration?.id + '/checks';
+  const checkKey = ['candidate-checks', tokenEpoch, project?.id, integration?.id];
+  const checkStatus = useQuery({ queryKey: checkKey, queryFn: () => api<CandidateCheckStatus>(checkUrl),
+    enabled: page === 'Integration Sandbox' && Boolean(project && integration?.candidate),
+    refetchInterval: query => ['queued', 'running'].includes(query.state.data?.check?.status ?? '') ? 1_500 : false,
+  });
+  const checksPassed = checkStatus.data?.check?.status === 'passed';
+  const canApprove = Boolean(canIntegrate && integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
+    !integration.approved && !stale && (page !== 'Integration Sandbox' ||
+      (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed))));
   const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
-  const quickFiles = useQuery({ queryKey: ['quick-files', project?.id, quickBranch, state?.head, project?.stable],
+  const quickFiles = useQuery({ queryKey: ['quick-files', tokenEpoch, project?.id, quickBranch, state?.head, project?.stable],
     enabled: quickOpen && Boolean(project), queryFn: () => api<string[]>(stateUrl(project!.id, quickBranch) + '/files'),
     staleTime: 30_000 });
-  const jobKey = ['analysis', project?.id, state?.id, state?.head];
+  const jobKey = ['analysis', tokenEpoch, project?.id, state?.id, state?.head];
   const job = useQuery({ queryKey: jobKey,
     queryFn: () => api<AnalysisJob | null>(stateUrl(project!.id, state!.id) + '/analysis-jobs/latest'),
     enabled: Boolean(project && state),
@@ -108,10 +126,19 @@ export function App() {
   const activeJob = job.data && ['queued', 'running'].includes(job.data.status) ? job.data : undefined;
   const impact = job.data?.report ?? undefined;
   const refresh = () => Promise.all([client.invalidateQueries({ queryKey: ['projects'] }), client.invalidateQueries({ queryKey: ['integrations'] })]);
-  useEffect(() => subscribeToWorkspace(() => {
-    void client.invalidateQueries({ queryKey: ['projects'] });
-    void client.invalidateQueries({ queryKey: ['integrations'] });
-  }, setConnection), [client, tokenEpoch]);
+  useEffect(() => {
+    if (!access.isSuccess) {
+      setConnection(access.isError ? 'polling' : 'connecting');
+      return;
+    }
+    return subscribeToWorkspace(() => {
+      void client.invalidateQueries({ queryKey: ['workspace-access'] });
+      void client.invalidateQueries({ queryKey: ['projects'] });
+      void client.invalidateQueries({ queryKey: ['integrations'] });
+      void client.invalidateQueries({ queryKey: ['candidate-checks'] });
+    }, setConnection);
+  }, [access.isError, access.isSuccess, client, tokenEpoch]);
+
 
   async function action(label: string, work: () => Promise<unknown>) {
     setError(''); setBusy(label);
@@ -124,7 +151,7 @@ export function App() {
   function setStateId(id: string) { navigate({ page, project: project?.id, state: id }); }
   function setSelectedFile(path: string) { navigate({ ...location, project: project?.id, state: stateId || state?.id || 'stable', file: path || undefined }); }
   function analyzeState() {
-    if (!project || !state) return;
+    if (!project || !state || !canEdit) return;
     void action('Queuing analysis…', async () => {
       const result = await api<AnalysisJob>(stateUrl(project.id, state.id) + '/analysis-jobs', 'POST');
       client.setQueryData(jobKey, result);
@@ -193,7 +220,7 @@ export function App() {
 
   const commands: Command[] = quickOpen ? [
     ...nav.map(([title, Icon]) => ({ id: title, label: title, group: 'Navigate', icon: <Icon size={16} />, run: () => go(title) })),
-    ...(state && !busy && !activeJob ? [{ id: 'run-analysis', label: 'Run analysis for ' + state.name, group: 'Action',
+    ...(state && canEdit && !busy && !activeJob ? [{ id: 'run-analysis', label: 'Run analysis for ' + state.name, group: 'Action',
       icon: <Play size={16} />, run: analyzeState }] : []),
     ...(quickFiles.data ?? []).map(path => ({ id: 'file:' + path, label: path, group: 'Source file', icon: <FileCode2 size={16} />,
       run: () => openFile(quickBranch, path) })),
@@ -205,8 +232,8 @@ export function App() {
     }}>Skip to workspace</a>
     <header className="top">
       <a className="brand" href={href({ page: 'Live Workspace', project: project?.id })} onClick={event => { event.preventDefault(); go('Live Workspace'); }}><span className="logo" />DualState</a>
-      <label className="project-select">Project<select aria-label="Project" value={project?.id ?? ''} disabled={!projects.data?.length} onChange={event => selectProject(event.target.value)}>
-        {!projects.data?.length && <option value="">No project</option>}{projects.data?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+      <label className="project-select">Project<select aria-label="Project" value={project?.id ?? ''} disabled={!visibleProjects?.length} onChange={event => selectProject(event.target.value)}>
+        {!visibleProjects?.length && <option value="">No project</option>}{visibleProjects?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
       </select></label>
       <div className="stable"><GitBranch size={16} /><span><small>Stable branch</small>main</span></div>
       <div className="top-right">
@@ -227,7 +254,7 @@ export function App() {
     <main id="main-content" tabIndex={-1}>
       <div className="page-header"><div>{page === 'Live Workspace' && state && <div className="page-context"><GitBranch size={13} /><span>Selected state {state.name} · {short(state.head)}</span></div>}<h1>{page}</h1>{page === 'Live Workspace' && <p>Parallel development, impact analysis, and controlled integration.</p>}</div>
         {page === 'Live Workspace' && <div className="actions">
-          <button disabled={!state || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button>
+          <button disabled={!state || !canEdit || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button>
           <button onClick={() => go('Alignment Room')}><Users size={15} /> Open Alignment Room</button>
           <button className="primary" onClick={() => go('Integration Sandbox')}><GitMerge size={15} /> Create Integration</button>
         </div>}
@@ -235,7 +262,7 @@ export function App() {
       {busy && <Notice>{busy}</Notice>}{error && <Notice error>{error}</Notice>}
       {(page === 'Live Workspace' || page === 'Impact Intelligence') && project && state && <>
         {activeJob && <Notice>{activeJob.status === 'queued' ? 'Analysis queued' : 'Analyzing source…'}{' '}
-          <button disabled={!!busy} onClick={() => void action('Cancelling analysis…', async () => {
+          <button disabled={!!busy || !canEdit} onClick={() => void action('Cancelling analysis…', async () => {
             await api(stateUrl(project.id, state.id) + '/analysis-jobs/' + activeJob.id, 'DELETE');
             await job.refetch();
           })}>Cancel analysis</button>
@@ -243,8 +270,9 @@ export function App() {
         {job.data?.status === 'failed' && <Notice error>{job.data.message}</Notice>}
         {job.data?.status === 'cancelled' && <Notice>Analysis cancelled.</Notice>}
       </>}
-      {projects.error && page !== 'Settings' && <Notice error>{projects.error.message} <button onClick={() => go('Settings')}>Access settings</button></Notice>}
-      {projects.isPending && <Notice>Loading workspace…</Notice>}
+      {(access.error || projects.error) && page !== 'Settings' && <Notice error>{(access.error || projects.error)?.message} <button onClick={() => go('Settings')}>Access settings</button></Notice>}
+      {loadingWorkspace && <Notice>Loading workspace…</Notice>}
+      {page === 'Sources & Imports' && access.data && !access.data.admin && <Notice>Project creation and import require workspace administrator access.</Notice>}
       {projectId && projects.isSuccess && !project && <Notice error>The linked project is unavailable. Select another project from the workspace header.</Notice>}
       {page === 'Code Studio' && project && stateId && stateId !== 'stable' && !state &&
         <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
@@ -252,10 +280,16 @@ export function App() {
         <Panel title="Appearance"><div className="actions"><button aria-pressed={theme === 'executive'} onClick={() => setTheme('executive')}>Executive Monochrome</button><button aria-pressed={theme === 'neon'} onClick={() => setTheme('neon')}>Neon Developer</button></div></Panel>
         <Panel title="Workspace access"><form className="actions" onSubmit={event => {
           event.preventDefault(); const data = new FormData(event.currentTarget);
-          sessionStorage.setItem('dualstate-token', String(data.get('token'))); setTokenEpoch(value => value + 1); void refresh(); event.currentTarget.reset();
+          sessionStorage.setItem('dualstate-token', String(data.get('token'))); setTokenEpoch(value => value + 1);
+          // Drop results fetched with a different token before loading this identity's scope.
+          client.clear(); setIntegrationId(''); setSelectedStates([]); setSelectedPaths({}); event.currentTarget.reset();
         }}><label>Access token<input name="token" type="password" autoComplete="off" /></label><button>Apply token</button></form></Panel>
-        <Panel title="Analysis capabilities"><p>JavaScript and TypeScript source analysis. Repository commands and automated tests require an isolated runner and are unavailable.</p></Panel>
-      </div> : page === 'Sources & Imports' ? <div className="stack"><Panel title="New project"><form className="form" onSubmit={createProject}>
+        {access.data && <Panel title="Signed-in identity"><p>{access.data.actor.name}{role ? ' · ' + role : ''}</p></Panel>}
+        {access.data?.admin && access.data.membershipEnabled && project &&
+          <Panel title="Project members"><ProjectMembers key={project.id} project={project} /></Panel>}
+        {access.data?.admin && <Panel title="Workspace operations"><OperationsPanel /></Panel>}
+        <Panel title="Analysis capabilities"><p>JavaScript and TypeScript source analysis. Candidate builds and tests require a configured isolated runner.</p></Panel>
+      </div> : page === 'Sources & Imports' && access.data?.admin ? <div className="stack"><Panel title="New project"><form className="form" onSubmit={createProject}>
         <label>Project name<input name="name" required maxLength={80} /></label>
         <label>Import ZIP <input type="file" name="upload" accept=".zip,application/zip" /></label>
         <label className="checkbox"><input type="checkbox" name="starter" /> Start with a TypeScript example when creating an empty project</label>
@@ -267,7 +301,7 @@ export function App() {
       <label>Source branch<input name="branch" defaultValue="main" required maxLength={120} /></label>
       <button className="primary" disabled={!!busy}><GitBranch size={16} /> Import Git snapshot</button>
       <p className="muted">Imports one accessible GitHub branch at its current commit. Symlinks and submodules are excluded.</p>
-    </form></Panel></div> : !project ? !projects.isPending && <Panel title="Start a workspace"><p>Create a project or import a source archive to begin.</p><button className="primary" onClick={() => go('Sources & Imports')}><Plus size={16} /> Add project</button></Panel>
+    </form></Panel></div> : !project ? !loadingWorkspace && <Panel title="Start a workspace"><p>Create a project or import a source archive to begin.</p>{access.data?.admin && <button className="primary" onClick={() => go('Sources & Imports')}><Plus size={16} /> Add project</button>}</Panel>
       : page === 'Live Workspace' ? <>
         {liveStates.length > 1 && <div className="mobile-state-picker" role="group" aria-label="Active development state">
           {liveStates.map((row, index) => <button key={row.id} className={'state-choice accent-' + index % 2}
@@ -309,11 +343,12 @@ export function App() {
             {' '}· <code>{project.origin.branch} @ {short(project.origin.revision)}</code></p>}</Panel>
         <Panel title="Development states">{project.states.map(row => <p key={row.id}>{row.name} <code>{short(row.head)}</code> · {row.changes.length} modified files</p>)}{!project.states.length && <p className="muted">No development states.</p>}</Panel>
         <Panel title="Integration reports"><p>{integrations.data?.filter(row => !row.approved).length ?? '—'} pending in recent reports</p><button onClick={() => go('Integration Sandbox')}>Open sandbox</button></Panel>
+        <ApprovalHistory project={project.id} />
       </div> : page === 'Independent States' ? <div className="stack">
-        <Panel title="Create isolated state"><form className="actions" onSubmit={createState}><label>State name<input name="name" required maxLength={80} /></label>
-          <label>Owner<input name="owner" required maxLength={80} /></label><button className="primary" disabled={!!busy}><Plus size={16} /> Create state</button></form></Panel>
+        {canEdit && <Panel title="Create isolated state"><form className="actions" onSubmit={createState}><label>State name<input name="name" required maxLength={80} /></label>
+          <label>Owner<input name="owner" required maxLength={80} /></label><button className="primary" disabled={!!busy}><Plus size={16} /> Create state</button></form></Panel>}
         {project.states.map(row => <Panel key={row.id} title={row.name} extra={<code>{row.archived ? 'Archived · ' : ''}{short(row.base)} → {short(row.head)}</code>}>
-          <form className="actions" onSubmit={event => {
+          {canEdit ? <form className="actions" onSubmit={event => {
             event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget));
             void action('Updating state…', async () => { await api(stateUrl(project.id, row.id), 'PATCH', data); await refresh(); });
           }}><label>Name<input name="name" defaultValue={row.name} disabled={row.archived} required maxLength={80} /></label><label>Owner<input name="owner" defaultValue={row.owner} disabled={row.archived} required maxLength={80} /></label><button disabled={!!busy || row.archived}>Update details</button><button type="button" onClick={() => openFile(row.id, '')}>Open Code Studio</button>
@@ -322,7 +357,8 @@ export function App() {
               if (!row.archived) setSelectedStates(current => current.filter(id => id !== row.id));
               await refresh();
             })}>{row.archived ? 'Restore state' : 'Archive state'}</button></form>
-          {!row.archived && row.base !== project.stable && <RebasePanel key={[row.head, project.stable].join(':')}
+            : <button onClick={() => openFile(row.id, '')}>Open Code Studio</button>}
+          {canEdit && !row.archived && row.base !== project.stable && <RebasePanel key={[row.head, project.stable].join(':')}
             endpoint={stateUrl(project.id, row.id)} state={row} stable={project.stable} copied={async created => {
               await refresh(); openFile(created.id, '');
             }} />}
@@ -332,12 +368,12 @@ export function App() {
       </div> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
-          state={stateId === 'stable' ? undefined : state} selected={state || stateId === 'stable' ? selectedFile : ''} select={setSelectedFile} refresh={refresh} />
+          state={stateId === 'stable' ? undefined : state} selected={state || stateId === 'stable' ? selectedFile : ''} select={setSelectedFile} refresh={refresh} canEdit={canEdit} />
       </div> : page === 'Impact Intelligence' ? <div className="stack">
-        <Panel title="Analyze a state"><div className="actions"><StateSelector project={{ ...project, states: liveStates }} value={state?.id ?? ''} select={setStateId} /><button className="primary" disabled={!state || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button></div></Panel>
+        <Panel title="Analyze a state"><div className="actions"><StateSelector project={{ ...project, states: liveStates }} value={state?.id ?? ''} select={setStateId} /><button className="primary" disabled={!state || !canEdit || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button></div></Panel>
         {impact && state && <ImpactView impact={impact} open={path => openFile(state.id, path)} />}
       </div> : <div className="stack">
-        {page === 'Integration Sandbox' && <Panel title="New integration candidate">
+        {page === 'Integration Sandbox' && canEdit && <Panel title="New integration candidate">
           <div className="integration-selection">{liveStates.map(row => {
             const order = integrationOrder.indexOf(row.id);
             const active = order >= 0;
@@ -391,20 +427,31 @@ export function App() {
               <pre className="patch">{version.content ?? 'Text unavailable for this blob.'}</pre></div>)}</div>
           </details>)}
           {page === 'Integration Sandbox' && integration.conflictedState && integration.conflictDetails?.length === integration.conflicts.length &&
-            <ConflictReview key={integration.id} report={integration} disabled={!!busy || stale} submit={edits => {
+            <ConflictReview key={integration.id} report={integration} disabled={!!busy || stale || !canEdit} submit={edits => {
               void action('Replaying resolved candidate…', async () => {
                 const result = await api<Integration>(base + '/integrations/' + integration.id + '/resolve', 'POST', { edits });
                 await refresh(); setIntegrationId(result.id);
               });
             }} />}
+          {integration.approval && <p>Approved by <strong>{integration.approval.actor.name}</strong> · <time dateTime={integration.approval.at}>
+            {new Date(integration.approval.at).toLocaleString()}</time></p>}
           {integration.previousReport && <button className="link" onClick={() => setIntegrationId(integration.previousReport!)}>Open previous report</button>}
-          <p className="muted">Automated tests: unavailable. Repository commands are never executed by this server.</p>
+          {page === 'Integration Sandbox' && integration.candidate &&
+            <CandidateChecks data={checkStatus.data} loading={checkStatus.isPending} error={checkStatus.error?.message}
+              disabled={Boolean(busy || stale || integration.approved || !canEdit)} cancelDisabled={Boolean(busy || !canEdit)} cancel={() => void action('Cancelling isolated checks…', async () => {
+                await api(checkUrl, 'DELETE');
+                await checkStatus.refetch();
+              })} run={() => void action('Queuing isolated checks…', async () => {
+                const check = await api<CandidateCheck>(checkUrl, 'POST');
+                client.setQueryData<CandidateCheckStatus>(checkKey, previous => previous && ({ ...previous, check }));
+                await checkStatus.refetch();
+              })} />}
           {page === 'Alignment Room' ? <>
             <ul className="notes">{integration.notes.map((item, index) => <li key={index}><time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time><p>{item.text}</p></li>)}</ul>
-            <form className="form" onSubmit={event => {
+            {canEdit && <form className="form" onSubmit={event => {
               event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form));
               void action('Saving note…', async () => { await api(base + '/integrations/' + integration.id + '/notes', 'POST', data); await refresh(); form.reset(); });
-            }}><label>Proposed resolution<textarea name="text" required maxLength={2_000} /></label><button disabled={!!busy}>Record resolution</button></form>
+            }}><label>Proposed resolution<textarea name="text" required maxLength={2_000} /></label><button disabled={!!busy}>Record resolution</button></form>}
           </> : <div className="approval-actions">
             {stale && <Notice error>Candidate inputs changed. Build a fresh preview before continuing.</Notice>}
             {!!integration.impact?.diagnostics.length && <Notice error>Resolve the new compiler diagnostics before approving this candidate.</Notice>}
@@ -428,12 +475,29 @@ export function App() {
         void action('Approving candidate…', async () => {
           await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate });
           await refresh();
+          await client.invalidateQueries({ queryKey: ['approvals'] });
         });
       }}>
       <p><code>main</code> will move from <code>{short(project?.stable)}</code> to <code>{short(integration.candidate ?? undefined)}</code>.</p>
-      <p>{stale ? 'This candidate is stale. Cancel and build a new preview.' : 'Supported static checks passed. Repository tests are unavailable.'}</p>
+      <p>{stale ? 'This candidate is stale. Cancel and build a new preview.' : checksPassed ? 'Supported static and isolated checks passed.' :
+        'Supported static checks passed. This candidate has no passing isolated check.'}</p>
     </ConfirmDialog>}
   </div>;
+}
+
+function ApprovalHistory({ project }: { project: string }) {
+  const history = useQuery({ queryKey: ['approvals', project], queryFn: () =>
+    api<{ report: string; revision: string | null; approval: IntegrationApproval | null }[]>('/projects/' + project + '/approvals?limit=8'),
+  });
+  return <Panel title="Recent approvals">
+    {history.error && <Notice error>{history.error.message}</Notice>}
+    {history.isPending && <p className="muted">Loading approvals…</p>}
+    {history.data?.length === 0 && <p className="muted">No approved candidates.</p>}
+    {!!history.data?.length && <ul className="file-list">{history.data.map(row => <li key={row.report}>
+      <code>{short(row.revision ?? undefined)}</code> · {row.approval?.actor.name ?? 'Legacy approval'}
+      {row.approval && <> · <time dateTime={row.approval.at}>{new Date(row.approval.at).toLocaleString()}</time></>}
+    </li>)}</ul>}
+  </Panel>;
 }
 
 function CandidatePatch({ endpoint, changed }: { endpoint: string; changed: string[] }) {
@@ -522,15 +586,15 @@ function ImpactView({ impact, open }: { impact: Impact; open?: (path: string) =>
     <Panel title="Module relationships"><ul className="file-list">{impact.modules.map(module => <li key={module.path}><details><summary>{module.path}</summary><p>Imports {module.imports.join(', ') || '—'}</p><p>Exports {module.exports.join(', ') || '—'}</p></details></li>)}</ul></Panel>
     <Panel title="Coverage"><p>{impact.modules.length} JS/TS modules · {impact.changed.length} changed files</p><p>Relevant tests: {impact.tests.join(', ') || 'None found by path'}</p>
       {impact.unsupported.length > 0 && <p>Unsupported changes: {impact.unsupported.join(', ')}</p>}
-      <p className="muted">Static checks use relative imports and in-memory source. External packages, project-specific compiler options and runtime behavior are outside coverage.</p></Panel>
+      <p className="muted">Static checks use in-memory source, relative imports, and local tsconfig aliases. External packages, config inheritance, and runtime behavior are outside coverage.</p></Panel>
   </div>;
 }
 
-function Studio({ project, state, selected, select, refresh }: {
-  project: Project; state?: State; selected: string; select: (path: string) => void; refresh: () => Promise<unknown>;
+function Studio({ project, state, selected, select, refresh, canEdit }: {
+  project: Project; state?: State; selected: string; select: (path: string) => void; refresh: () => Promise<unknown>; canEdit: boolean;
 }) {
   const id = state?.id ?? 'stable';
-  const editable = Boolean(state && !state.archived);
+  const editable = Boolean(canEdit && state && !state.archived);
   const head = state?.head ?? project.stable;
   const url = stateUrl(project.id, id);
   const client = useQueryClient();

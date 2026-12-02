@@ -1,0 +1,22 @@
+#!/bin/sh
+# Exit codes are part of the controller protocol. All project code runs inside this sandbox.
+set -eu
+umask 077
+export HOME=/work/home
+export CI=1
+export npm_config_cache=/work/cache
+export npm_config_userconfig=/dev/null
+mkdir -p /work/source "$HOME" "$npm_config_cache" || exit 25
+if [ -d /opt/dualstate-cache ]; then
+  cp -R /opt/dualstate-cache/. "$npm_config_cache/" || exit 25
+fi
+tar --extract --file=- --directory=/work/source --no-same-owner --no-same-permissions || exit 25
+cd /work/source
+if [ ! -f package.json ] || [ ! -f package-lock.json ]; then
+  exit 25
+fi
+node -e 'const { scripts } = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")); if (["typecheck", "build", "test"].some(key => typeof scripts?.[key] !== "string" || !scripts[key].trim())) process.exit(1)' || exit 25
+npm ci --offline --ignore-scripts --no-audit --no-fund || exit 21
+npm run --offline --ignore-scripts typecheck || exit 22
+npm run --offline --ignore-scripts build || exit 23
+npm run --offline --ignore-scripts test || exit 24

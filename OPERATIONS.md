@@ -1,0 +1,31 @@
+# Private deployment operations
+
+## Backup and restore
+
+Run backups while the DualState API is stopped. The same SQLite maintenance lock protects API startup and source backup, so a backup rejects a live workspace and the API rejects a concurrent backup. Upgrade running deployments to this release before relying on the lock. The data directory contains the Git repositories, membership records, approval history, and job state. Keep backups private and encrypted at rest.
+
+Set an absolute data directory. Create a backup outside it, verify the manifest, then restore to a fresh directory for a drill:
+
+```sh
+npm run backup -- create /srv/dualstate/data /srv/backups/dualstate-2026-12-02
+npm run backup -- verify /srv/backups/dualstate-2026-12-02
+npm run backup -- restore /srv/backups/dualstate-2026-12-02 /srv/dualstate/restore-drill
+```
+
+The packaged service image also includes `node /app/api/backup-cli.js` with the same arguments. For Compose, stop the API and run the CLI with the workspace volume and a private writable backup mount. The restore destination must be a new directory. Plan enough capacity for the full data directory. The inventory includes SHA-256, modes, and sizes for regular files. A manifest verifies copy integrity. Use trusted storage with independent access controls to protect the backup and its manifest from tampering.
+
+Restore verifies the archive directory before copying, repairs Git worktree links at the new absolute location, checks SQLite databases and Git refs, and leaves the source intact. Checks leased before the backup are retired on restore and can be requested again. Start the restored instance with the new `DUALSTATE_DATA`, the administrator token and any runner settings. Browser-local drafts are stored on the device. Proxy settings, tokens, runner images and package caches should be maintained separately. Spot-check a state file, a candidate patch, and recent approvals before moving traffic.
+
+## Membership and approval history
+
+Set a strong `DUALSTATE_TOKEN` and use HTTPS for network access. The administrator can enroll named members in **Settings → Project members**, assign reader, contributor, or maintainer access per project, revoke a grant, and replace a member's credential. DualState shows each generated token once. Share tokens securely. Members enter them in **Settings → Workspace access**. Each token authenticates a named account, rather than a state ownership label.
+
+Readers can inspect granted projects. Contributors can propose and edit changes, create integration previews, and request checks. Maintainers can also approve integration. Only the administrator can create projects, import repositories, and manage members. Project access is checked on the API as well as exposed in the UI. Members receive live invalidations for granted projects. The server rechecks the grant and token before publishing an event to a member. Approval records show the authenticated actor, commit and time. Older approvals created before this migration have no actor information.
+
+## Monitoring and request limits
+
+**Settings → Workspace operations** shows catalog counts, free disk space, pending checks, last runner activity, and server errors since startup. An administrator can also poll `GET /api/operations`. Public `GET /api/health` is a liveness probe. Put readiness and disk alerts in your deployment monitoring.
+
+The API limits requests to 600 per source IP per minute by default and sends `Retry-After` on 429. Set `DUALSTATE_REQUESTS_PER_MINUTE` to fit the deployment. The API uses the socket peer IP by default, so traffic behind one proxy shares that budget. Use trusted ingress controls for per-client and per-tenant limits. Set a filesystem quota on the data volume if capacity must be enforced.
+
+These controls cover a trusted workspace. Public or multi-tenant deployment still requires identity lifecycle management, tamper-resistant retention, rate limits and data quotas, monitoring, and an independent infrastructure review.
