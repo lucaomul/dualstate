@@ -3,15 +3,23 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ConflictDetail, FileOperation, Impact, Integration, Project, ProjectOrigin, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, Project, ProjectOrigin, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
 import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, sourcePath, tree } from './git.ts';
 
 interface StateRow { id: string; name: string; owner: string; base: string }
+interface IntegrationRecord extends Integration {
+  resolutions?: Record<string, ConflictResolution[]>;
+}
 interface ProjectRow { id: string; name: string }
 const branch = (id: string) => 'state/' + id;
 const safeAttributes = '* -filter -text -ident !working-tree-encoding !diff !merge\n';
 const analysisLimit = 12 * 1024 * 1024;
+
+function publicIntegration({ resolutions, ...report }: IntegrationRecord): Integration {
+  void resolutions;
+  return report;
+}
 
 export class Workspace {
   private db: DatabaseSync;
@@ -416,18 +424,18 @@ export class Workspace {
   integrations(project: string): Integration[] {
     this.requireProject(project);
     return this.db.prepare('SELECT report FROM integrations WHERE project=? ORDER BY rowid DESC LIMIT 30').all(project)
-      .map(row => JSON.parse(String(row.report)) as Integration);
+      .map(row => publicIntegration(JSON.parse(String(row.report)) as IntegrationRecord));
   }
 
-  private integration(project: string, id: string): Integration {
+  private integration(project: string, id: string): IntegrationRecord {
     const row = this.db.prepare('SELECT report FROM integrations WHERE project=? AND id=?').get(project, id);
     if (!row) throw new InputError('Integration not found', 404);
     return JSON.parse(String(row.report));
   }
 
-  private update(project: string, report: Integration) {
+  private update(project: string, report: IntegrationRecord) {
     this.db.prepare('UPDATE integrations SET report=? WHERE project=? AND id=?').run(JSON.stringify(report), project, report.id);
-    return report;
+    return publicIntegration(report);
   }
 
   private async selectedCommit(repo: string, folder: string, state: { head: string; base: string; paths: string[] }) {
@@ -473,40 +481,87 @@ export class Workspace {
   async preview(project: string, ids: string[], selected: Record<string, string[]> = {}) {
     this.requireProject(project);
     return this.mutation(project, async () => {
-      const repo = this.repo(project);
-      const stable = await this.head(repo, 'main');
+      const stable = await this.head(this.repo(project), 'main');
       for (const id of ids) this.requireActive(id);
       const states = await Promise.all(ids.map(async id => ({
         id, head: await this.revision(project, id), paths: selected[id],
       })));
-      const report: Integration = { id: randomUUID(), stable, states, candidate: null, conflicts: [],
-        impact: null, tests: 'unavailable', approved: false, notes: [] };
-      const folder = this.work(project, report.id);
-      await mkdir(join(this.root, project, 'work'), { recursive: true });
-      await git(repo, 'worktree', 'add', '--detach', folder, stable);
-      try {
-        for (const state of states) {
-          const incoming = state.paths
-            ? await this.selectedCommit(repo, this.work(project, report.id + '-' + state.id),
-              { head: state.head, base: this.stateRow(project, state.id).base, paths: state.paths })
-            : state.head;
-          try { await git(folder, 'merge', '--no-ff', '--no-edit', incoming); }
-          catch (error) {
-            report.conflicts = (await git(folder, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
-            if (!report.conflicts.length) throw error;
-            report.conflictDetails = await this.conflictDetails(folder, report.conflicts);
+      return this.buildPreview(project, stable, states);
+    });
+  }
+
+  private async buildPreview(project: string, stable: string, states: Integration['states'], previous?: IntegrationRecord,
+    resolutions: Record<string, ConflictResolution[]> = {}) {
+    const repo = this.repo(project);
+    const report: IntegrationRecord = { id: randomUUID(), stable, states, candidate: null, conflicts: [],
+      impact: null, tests: 'unavailable', approved: false, notes: previous?.notes ?? [],
+      previousReport: previous?.id, resolutions };
+    const folder = this.work(project, report.id);
+    await mkdir(join(this.root, project, 'work'), { recursive: true });
+    await git(repo, 'worktree', 'add', '--detach', folder, stable);
+    try {
+      for (const state of states) {
+        const incoming = state.paths
+          ? await this.selectedCommit(repo, this.work(project, report.id + '-' + state.id),
+            { head: state.head, base: this.stateRow(project, state.id).base, paths: state.paths })
+          : state.head;
+        try {
+          await git(folder, 'merge', '--no-ff', '--no-edit', incoming);
+          if (resolutions[state.id]) throw new InputError('The conflict set changed during replay. Create a fresh preview.', 409);
+        }
+        catch (error) {
+          const conflicts = (await git(folder, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
+          if (!conflicts.length) throw error;
+          const edits = resolutions[state.id];
+          if (!edits) {
+            report.conflicts = conflicts;
+            report.conflictedState = state.id;
+            report.conflictDetails = await this.conflictDetails(folder, conflicts);
             break;
           }
+          if (edits.length !== conflicts.length || edits.some(edit => !conflicts.includes(edit.path))) {
+            throw new InputError('The conflict set changed during replay. Create a fresh preview.', 409);
+          }
+          for (const edit of edits) await this.write(folder, edit.path, edit.content);
+          await git(folder, 'add', '-f', '--', ...edits.map(edit => edit.path));
+          await git(folder, 'commit', '-m', 'Resolve integration conflicts');
         }
-        if (!report.conflicts.length) {
-          report.candidate = await this.head(folder, 'HEAD');
-          if (report.candidate === stable) throw new InputError('The selected states have no changes to integrate');
-          report.impact = await this.report(repo, stable, report.candidate);
-          await git(repo, 'update-ref', 'refs/dualstate/integrations/' + report.id, report.candidate);
+      }
+      if (!report.conflicts.length) {
+        report.candidate = await this.head(folder, 'HEAD');
+        if (report.candidate === stable) throw new InputError('The selected states have no changes to integrate');
+        report.impact = await this.report(repo, stable, report.candidate);
+        await git(repo, 'update-ref', 'refs/dualstate/integrations/' + report.id, report.candidate);
+      }
+    } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
+    this.db.prepare('INSERT INTO integrations VALUES (?,?,?)').run(report.id, project, JSON.stringify(report));
+    return publicIntegration(report);
+  }
+
+  async resolveIntegration(project: string, id: string, edits: ConflictResolution[]) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      if (!report.conflictedState || !report.conflictDetails || report.conflictDetails.length !== report.conflicts.length ||
+          report.conflictDetails.some(detail => !detail.versions.some(version => version.side === 'incoming' && version.content !== null) ||
+            !detail.versions.some(version => version.side === 'candidate' && version.content !== null))) {
+        throw new InputError('Inline resolution requires bounded text on both sides of each conflict', 409);
+      }
+      if (edits.length !== report.conflicts.length || new Set(edits.map(edit => sourcePath(edit.path))).size !== edits.length ||
+          edits.some(edit => !report.conflicts.includes(edit.path) ||
+            Buffer.byteLength(edit.content) > MAX_FILE || edit.content.includes('\0'))) {
+        throw new InputError('Provide valid text for every conflicting path');
+      }
+      if (await this.head(this.repo(project), 'main') !== report.stable) {
+        throw new InputError('Stable advanced. Create a fresh preview.', 409);
+      }
+      for (const state of report.states) {
+        this.requireActive(state.id);
+        if (await this.revision(project, state.id) !== state.head) {
+          throw new InputError('A selected state has changed. Create a fresh preview.', 409);
         }
-      } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
-      this.db.prepare('INSERT INTO integrations VALUES (?,?,?)').run(report.id, project, JSON.stringify(report));
-      return report;
+      }
+      return this.buildPreview(project, report.stable, report.states, report,
+        { ...report.resolutions, [report.conflictedState]: edits });
     });
   }
 
@@ -523,7 +578,7 @@ export class Workspace {
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
         throw new InputError('Only the reviewed candidate with passing supported static checks can be approved', 409);
       }
-      if (report.approved) return report;
+      if (report.approved) return publicIntegration(report);
       const repo = this.repo(project);
       const stable = await this.head(repo, 'main');
       if (stable !== report.stable && stable !== candidate) throw new InputError('Stable has advanced. Create a fresh preview.', 409);

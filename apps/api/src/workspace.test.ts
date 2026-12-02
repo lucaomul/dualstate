@@ -81,6 +81,17 @@ describe('Git-backed workflow', () => {
     expect((await ok<Project>('GET', url)).stable).toBe(project.stable);
     await ok('POST', url + '/integrations/' + report.id + '/notes', { text: 'Agree on the new limit' });
     expect((await ok<Integration[]>('GET', url + '/integrations'))[0].notes[0].text).toBe('Agree on the new limit');
+    const resolve = (path: string) => ({ edits: [{ path, content: 'export const limit: number = 4;\n' }] });
+    const endpoints = url + '/integrations/' + report.id;
+    expect((await req('POST', endpoints + '/resolve', resolve('src/unrelated.ts'))).statusCode).toBe(400);
+    const resolved = await ok<Integration>('POST', endpoints + '/resolve', resolve('src/contract.ts'));
+    expect(resolved).toMatchObject({ previousReport: report.id, conflicts: [], approved: false });
+    expect(resolved).not.toHaveProperty('resolutions');
+    expect(resolved.impact?.diagnostics).toEqual([]);
+    expect((await ok<Project>('GET', url)).stable).toBe(project.stable);
+    await ok('POST', url + '/integrations/' + resolved.id + '/approve', { candidate: resolved.candidate });
+    expect((await ok<SourceFile>('GET', url + '/states/stable/file?path=src/contract.ts')).content).toContain('= 4;');
+    expect((await req('POST', endpoints + '/resolve', resolve('src/contract.ts'))).statusCode).toBe(409);
   }, 20_000);
 
   it('rejects stale approvals and integrates only the freshly approved candidate', async () => {

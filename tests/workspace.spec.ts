@@ -110,3 +110,28 @@ test('keeps unsaved new-file drafts across a reload', async ({ page }) => {
   await page.getByRole('button', { name: 'Discard draft' }).click();
   await expect(page.getByRole('button', { name: 'draft.ts', exact: true })).toHaveCount(0);
 });
+
+test('replays a text conflict in isolation before asking for approval', async ({ page }) => {
+  const request = page.request;
+  const project = await (await request.post('/api/projects', { data: {
+    name: 'Resolver sandbox', files: [{ path: 'example.ts', content: 'export const value = 1;\n' }],
+  } })).json();
+  const url = '/api/projects/' + project.id;
+  const states: string[] = [];
+  for (const [name, number] of [['Left', 2], ['Right', 3]] as const) {
+    const state = await (await request.post(url + '/states', { data: { name, owner: name } })).json();
+    states.push(state.id);
+    expect((await request.put(url + '/states/' + state.id + '/file', { data: {
+      path: 'example.ts', revision: state.head, content: 'export const value = ' + number + ';\n',
+    } })).ok()).toBe(true);
+  }
+  expect((await request.post(url + '/integrations', { data: { states } })).ok()).toBe(true);
+  await page.goto('/');
+  await page.getByLabel('Project', { exact: true }).selectOption({ label: 'Resolver sandbox' });
+  await page.getByRole('button', { name: 'Integration Sandbox', exact: true }).click();
+  await page.getByLabel('Resolution for example.ts').fill('export const value = 4;\n');
+  await page.getByRole('button', { name: 'Build resolved candidate' }).click();
+  await expect(page.getByText('Pending approval', { exact: true })).toBeVisible();
+  expect((await (await request.get(url)).json()).stable).toBe(project.stable);
+  await expect(page.getByRole('button', { name: 'Approve and update stable' })).toBeEnabled();
+});

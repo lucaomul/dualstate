@@ -27,6 +27,7 @@ export interface ConflictDetail {
   path: string;
   versions: { side: 'base' | 'candidate' | 'incoming'; content: string | null }[];
 }
+export interface ConflictResolution { path: string; content: string }
 export interface Integration {
   id: string;
   stable: string;
@@ -34,6 +35,8 @@ export interface Integration {
   candidate: string | null;
   conflicts: string[];
   conflictDetails?: ConflictDetail[];
+  conflictedState?: string;
+  previousReport?: string;
   impact: Impact | null;
   tests: 'unavailable';
   approved: boolean;

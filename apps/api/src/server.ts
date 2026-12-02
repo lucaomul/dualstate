@@ -163,6 +163,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text);
   });
+  api.post('/api/projects/:project/integrations/:report/resolve', request => {
+    const { project, report } = reportParams.parse(request.params);
+    const { edits } = z.object({ edits: z.array(z.object({ path, content })).min(1).max(12) }).parse(request.body);
+    return workspace.resolveIntegration(project, report, edits);
+  });
   api.post('/api/projects/:project/integrations/:report/approve', request => {
     const { project, report } = reportParams.parse(request.params);
     return workspace.approve(project, report, z.object({ candidate: revision }).parse(request.body).candidate);

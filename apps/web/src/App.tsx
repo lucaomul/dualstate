@@ -283,6 +283,24 @@ export function App() {
             <div className="details-grid">{detail.versions.map(version => <div key={version.side}><h3>{version.side}</h3>
               <pre className="patch">{version.content ?? 'Text unavailable for this blob.'}</pre></div>)}</div>
           </details>)}
+          {page === 'Integration Sandbox' && integration.conflictedState && integration.conflictDetails?.length === integration.conflicts.length &&
+            integration.conflictDetails.every(detail => detail.versions.some(version => version.side === 'incoming' && version.content !== null) &&
+              detail.versions.some(version => version.side === 'candidate' && version.content !== null)) &&
+            <form key={integration.id} className="form conflict" onSubmit={event => {
+              event.preventDefault();
+              const data = new FormData(event.currentTarget);
+              const edits = integration.conflicts.map(path => ({ path, content: String(data.get(path) ?? '') }));
+              void action('Replaying resolved candidate…', async () => {
+                const result = await api<Integration>(base + '/integrations/' + integration.id + '/resolve', 'POST', { edits });
+                await refresh(); setIntegrationId(result.id);
+              });
+            }}>
+              {integration.conflictDetails.map(detail => <label key={detail.path}>Resolution for {detail.path}
+                <textarea name={detail.path} rows={5} spellCheck={false} defaultValue={detail.versions.find(version => version.side === 'candidate')?.content ?? ''} />
+              </label>)}
+              <button type="submit" className="primary" disabled={!!busy}>Build resolved candidate</button>
+            </form>}
+          {integration.previousReport && <button className="link" onClick={() => setIntegrationId(integration.previousReport!)}>Open previous report</button>}
           <p className="muted">Automated tests: unavailable. Repository commands are never executed by this server.</p>
           {page === 'Alignment Room' ? <>
             <ul className="notes">{integration.notes.map((item, index) => <li key={index}><time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time><p>{item.text}</p></li>)}</ul>
