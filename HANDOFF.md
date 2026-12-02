@@ -1,42 +1,57 @@
-# DualState developer handoff
+# DualState V2 developer handoff
 
-The private-beta workflow runs from source import or Code Studio through independent Git states, impact analysis, and explicit integration into managed stable. Both themes support touch navigation, keyboard quick switch, reloadable editor links, and dependency inspection. Imported source is kept separate from stable until approval.
+The V2 branch builds on the original foundation. It adds a workflow-oriented monochrome interface, one-time invitations, shared code editing, a project timeline, automatic impact analysis after commits, static application previews, and state-level isolated checks. It keeps Git worktree isolation, detached integration candidates, and explicit maintainer approval.
 
-## What this milestone adds
+## Feature status
 
-- **Isolated candidate checks.** A separate controller leases an immutable candidate, checks its archive checksum, and runs an offline npm profile under gVisor. The profile runs typecheck, build, and test scripts. Candidate status appears in Integration Sandbox. An optional approval rule requires a passing result from the configured profile. Running checks can be cancelled, and the controller cleans up a timed-out or revoked job.
-- **Interactive rebases.** Rebase decisions are replayed from frozen revisions and bound to the stopped commit. Users can inspect the next conflict, keep a Git stage, remove a file, or enter corrected text. A clean replay can be copied into a separate state.
-- **Scoped membership.** The workspace administrator can issue and rotate named member credentials. API access checks reader, contributor, and maintainer grants on each project. Approval history records the actor and exact candidate. Live events are also filtered against current project access.
-- **Operations.** Settings shows pending jobs, disk headroom, runner activity and server error counts. The API has a configurable request limit. The offline backup CLI verifies file hashes, SQLite and Git refs, and repairs worktree links when restoring to a new path.
-- **Impact and responsiveness.** The engine resolves direct aliases from the closest checked-in `tsconfig.json`, with no filesystem or package lookup. It batches Git blob reads. Workspace polling reads refs in one call per project and caches file deltas by immutable revision pairs.
+| Feature | Status | Verified behavior and limits |
+| --- | --- | --- |
+| Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Searchable catalog, role-scoped activity, touch navigation, focused import flows, reloadable review links, keyboard quick switch, and an accessible startup status. |
+| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the approved artwork as a 1280 × 426 PNG. |
+| Project creation and imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, GitHub snapshots, and public GitLab snapshots. Private remotes and remote synchronization remain open. |
+| Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. SSO and email delivery are open. |
+| Shared editing and presence | Implemented and tested | Two named users converged after a transport interruption and browser reload. Relative cursors and selections, persisted Yjs drafts, and explicit Git commits work for supported LF text. See operating limits below. |
+| Independent states and comparison | Implemented and tested | Isolated worktrees, archives, rebases, common base, revision-scoped checks, shared changed paths, and a Monaco text diff. Code Studio stages an earlier file version for normal review and commits it as a new revision. |
+| Impact and change visibility | Implemented and tested | Deterministic JS and TS reports, graph, dependency notices for files changed or open in a separate state, and debounced analysis of committed revisions. Complex package resolution is partial. |
+| Browser application preview | Implemented and tested for static HTML, CSS and local raster images | Render a state or frozen candidate, compare against another state, expand the preview, and refresh after commits. JavaScript and app-server execution remain unavailable in preview. |
+| Vite and server preview runtime | Not implemented | Requires a dedicated isolated runtime and an authenticated preview origin before serving active code. |
+| Isolated state and candidate checks | Implemented and tested for one runner profile | Exact Git revision, lease, bounded archive, offline npm installation, stage results, elapsed time, retries, and cancellation. Per-test counts and raw repository logs are not collected. |
+| Alignment and integration | Implemented and tested | Real conflict stages, notes with authors, advisory maintainer feedback pinned to the candidate, separate review and approval, and stale-input checks. |
+| Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
+| AI providers | Not implemented | Core workflows require no provider or model token. |
 
-## Run and verify
+## Run the application
 
-Use Node.js 24 and Git. Run `npm ci`, then `npm run dev`. GitHub snapshot import needs Linux and `prlimit`. See [README.md](README.md) for the application build, [the runner guide](runner/README.md) for operator setup, and [the operations guide](OPERATIONS.md) for member enrollment, backup and restore.
+Use the Node version from `.nvmrc` and Git. Public remote import also needs Linux `prlimit`. Run `npm ci` and `npm run dev`, then open `http://localhost:3000`. The API listens on loopback at port 3001. SQLite files and managed repositories are created automatically under the data directory. No separate database or collaboration service is needed. Use an absolute `DUALSTATE_DATA` path to start with a clean fixture. In development, `DUALSTATE_PORT` and `DUALSTATE_WEB_PORT` can move both services together.
 
-The release verification includes lint, strict TypeScript, 27 Vitest tests, both production builds, and 10 Chromium Playwright tests. Browser coverage includes phone-width layout, accessibility smoke scans, rebase conflict resolution, role-based editing, and the required-check approval gate. The production dependency audit reported zero known vulnerabilities at the time it ran.
+Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environment to enable named members. Open **Settings → Workspace access** and enter the token. Use an authenticated TLS endpoint for other people. Docker Compose publishes the packaged app locally as documented in [README.md](README.md). See [OPERATIONS.md](OPERATIONS.md) for running and restoring the service, and [the runner guide](runner/README.md) for a dedicated check host.
 
-The gVisor fixture checks exercised a passing check, a test failure, a 150-second timeout, active cancellation and an offline dependency restored from a curated npm cache. The packaged Docker drill built a candidate, required its checks, approved it as a named maintainer, backed up the stopped app, restored to a new path, and edited the restored Git worktree. This also exercised the older Git bundled in the container.
+## Exercise the two-person workflow
 
-The Cloud network blocked downloads for Firefox verification. Chromium was verified locally. The Playwright workflow accepts Chromium, Firefox, or WebKit for a manual CI run. A manual assistive-technology pass remains open.
+1. As owner, choose **Home → New project** and create a TypeScript example. Open **Project tools → Independent States** and create a shared state and a separate experimental state. For a preview example, choose the **HTML website** starter or import the public `https://gitlab.com/pages/plain-html` branch `main`.
+2. Select the project. Open **Settings → Invite collaborators**, create an Editor invitation, and pass the code privately to the second developer. They can accept it under **Home → Join project** in another browser profile and copy their issued access token to a private password manager. A Maintainer grant is required to approve when using a named member credential.
+3. Both people open the same state and file in Code Studio and choose **Shared editing**. Type at overlapping locations. Remote text and cursors settle after synchronization. To exercise recovery, interrupt the connection for one profile, edit, then reconnect. The browser suite also verifies recovery through a reload.
+4. Choose **Commit shared draft** when the draft is ready. This creates a state commit. Changes in Local draft remain separate and follow diff, analyze, and save. An external edit to the same committed file is detected on shared publication. Preserve the shared text locally and reconcile before attempting another publication.
+5. On another state edit a consumer of the shared file. Visit **Impact Analysis** to inspect a completed report, or choose **Run Analysis** to queue the selected revision. Workspace and Code Studio show qualified downstream notices when a current sibling report identifies an affected open or changed file.
+6. In Code Studio use **Preview app** for an HTML project. Enter `public/index.html` for the public GitLab fixture, or use `index.html` for the starter. Compare against stable or another state. Choose **Run tests** to see isolated check availability and queue a revision on a configured runner.
+7. Open **Integration**, select states or files, and build a candidate. Review the patch and supported analysis. The Alignment Room records notes and advisory maintainer feedback. After resolving Git conflicts, open the fresh candidate and recheck it. **Approve and update stable** advances managed stable only if authorization, inputs, and configured validation still pass.
 
-## Performance baseline
+## Verification and performance
 
-These were local synthetic measurements using Node v24.22.3 on the Cloud machine. Times include Git snapshot reads, worker startup, and compiler diagnostics. The fanout fixture reached every downstream module. Each row has one cold measurement and the median of three warm measurements.
+Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm run test:e2e`. Use `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium` if system Chromium is installed. GitHub Actions supports Chromium, Firefox, and WebKit through its manual browser input.
 
-| Scenario | Before cold | After cold | Before warm median | After warm median |
-| --- | ---: | ---: | ---: | ---: |
-| 500 modules, 499 affected | 1,286 ms | 1,032 ms | 564 ms | 471 ms |
-| 1,500 modules, 1,499 affected | 1,943 ms | 858 ms | 757 ms | 626 ms |
-| Catalog of 8 projects and 64 changed states | 276 ms | 124 ms | 225 ms | 12 ms |
+The V2 local verification passed lint, strict TypeScript, both production builds, 35 Vitest tests, and 21 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, folder import, real revision diffs, historical file restoration, source selection and ZIP import, narrow-screen onboarding and catalog layout, review-link recovery, phone-width branding and approval, and sandboxed state and candidate previews.
 
-Use `node scripts/benchmark.ts 1500 4` and `node scripts/catalog-benchmark.ts` to repeat the fixtures. Individual samples varied with load. These results do not establish a production latency objective. Vite still reports a large, lazy-loaded Monaco chunk of about 583 kB gzip.
+The packaged release drill exercised real gVisor state and candidate checks, named approval, offline backup, relocated restore, and a Git worktree edit after restoring. The local development services started together and imported the public GitLab fixture through the real API. Its committed `public/index.html` rendered through the preview runtime.
 
-## Where to work next
+The synthetic SQLite collaboration fixture applied 250 single-client edits and measured server-side merge, persistence and response serialization. On Node 24.22.3 the 50 KB file recorded 1.46 ms p50 and 5.66 ms p95. The 200 KB file recorded 3.11 ms p50 and 10.05 ms p95. Both returned a 31-byte raw Yjs delta on the final edit before base64 and HTTP overhead. The benchmark excludes network and browser rendering. Run `node scripts/collaboration-benchmark.ts 50000 250` to repeat it. The original analysis and catalog fixtures remain in `scripts/benchmark.ts` and `scripts/catalog-benchmark.ts`.
 
-- `apps/api/src/workspace.ts` owns Git isolation, approval, and rebase replay. `access.ts` owns credentials and scopes. Approval intent survives a retry around the Git ref update.
-- `apps/api/src/checks.ts`, `check-archive.ts`, and `runner/worker.mjs` define the queue, immutable export, and execution boundary. Git snapshots remain on the API. Project scripts run only in the isolated check image.
-- `apps/api/src/impact.ts` and `module-resolution.ts` implement the deterministic analysis. The frontend consumes shared report types and renders them in Impact Intelligence, Code Studio and Integration Sandbox.
-- `apps/api/src/backup.ts` and `maintenance.ts` define the offline backup contract. The packaged API image includes the backup CLI.
+## Operating boundaries and next work
 
-Deploy and verify the runner on a dedicated host for the first real project profile. Key remaining work includes SSO and account lifecycle, tamper-resistant audit retention, tenant disk quotas, real-project load testing, Firefox/WebKit verification, external package analysis, and additional runner profiles. See [ROADMAP.md](ROADMAP.md) and [SECURITY.md](SECURITY.md).
+- Shared editing supports committed regular LF text files up to 256 KiB. State files are scoped by project, branch and path. Server snapshots and browser outboxes survive restarts. Presence expires after 30 seconds. The API has one process, bounded documents and presence, and authenticated short polling with state-vector deltas. Multi-node transport and CRDT history compaction are open.
+- Static preview renders a constrained set of HTML elements, committed local CSS and bounded PNG, JPEG and WebP files from the same Git revision, with an opaque sandbox, scripts disabled, and browser network restrictions. App servers, Vite execution, JavaScript interaction, video, audio, SVG and hot module replacement require their own runtime work.
+- The check profile requires `package-lock.json` and defined typecheck, build, and test scripts. Repository scripts run exclusively in the isolated check image. The report represents script exit outcomes. It does not collect per-test counts or capture raw project output.
+- Named account authorization, the Git approval record, and local backups are appropriate for a trusted pilot. A public deployment needs stronger identity lifecycle, per-tenant resource isolation, durable audit retention, monitoring, and real-project load testing.
+- Run manual screen-reader and cross-device usability checks on a real team workflow.
+
+[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)

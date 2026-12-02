@@ -43,7 +43,8 @@ export interface Integration {
   tests: 'unavailable';
   approved: boolean;
   approval?: IntegrationApproval;
-  notes: { text: string; at: string }[];
+  reviews?: IntegrationReview[];
+  notes: { text: string; at: string; actor?: IntegrationApproval['actor'] }[];
 }
 export type FileOperation =
   | { operation: 'delete'; path: string; revision: string }
@@ -80,6 +81,7 @@ export interface CandidateCheck {
   status: 'queued' | 'running' | 'passed' | 'failed' | 'error' | 'cancelled';
   outcome: CandidateCheckOutcome | null;
   requestedAt: string;
+  startedAt?: string | null;
   finishedAt: string | null;
 }
 export interface CandidateCheckStatus {
@@ -117,4 +119,81 @@ export interface OperationsStatus {
   candidateChecks: Record<string, number>;
   checkProfileConfigured: boolean;
   runnerLastSeen: string | null;
+}
+
+export interface SharedCursor { anchor: string; head: string }
+export interface WorkspacePresence {
+  client: string;
+  actor: { id: string; name: string };
+  state?: string;
+  path?: string;
+  cursor?: SharedCursor;
+}
+export interface SharedDocument {
+  version: number;
+  update: string | null;
+  sharedChanges: boolean;
+  people: WorkspacePresence[];
+}
+
+export interface ApplicationPreview {
+  revision: string;
+  entry: string;
+  document: string;
+  runtime: 'static-html';
+  limitations: string[];
+}
+
+export interface ImpactNotice {
+  state: string;
+  stateName: string;
+  revision: string;
+  files: string[];
+}
+
+export type ActivityAction = 'state_created' | 'file_saved' | 'file_changed' | 'analysis_queued' |
+  'candidate_built' | 'checks_queued' | 'checks_finished' | 'candidate_approved' | 'resolution_discussed';
+export interface ProjectActivity {
+  id: number;
+  at: string;
+  actor: string;
+  action: ActivityAction;
+  state?: string;
+  path?: string;
+  revision?: string;
+  report?: string;
+}
+
+export interface ProjectInvitation {
+  id: string;
+  name: string;
+  role: ProjectRole;
+  expiresAt: string;
+}
+export interface AcceptedInvitation {
+  project: string;
+  token?: string;
+}
+
+export interface StateComparisonSide {
+  head: string;
+  changed: number;
+  symbols: number | null;
+  diagnostics: number | null;
+  check: CandidateCheck['status'] | null;
+}
+export interface StateComparison {
+  base: string;
+  changes: Change[];
+  overlap: string[];
+  left: StateComparisonSide;
+  right: StateComparisonSide;
+  file?: { path: string; left: string | null; right: string | null };
+}
+
+export interface IntegrationReview {
+  actor: IntegrationApproval['actor'];
+  at: string;
+  revision: string;
+  decision: 'looks_good' | 'needs_changes';
 }

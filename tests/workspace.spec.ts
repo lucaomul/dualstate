@@ -3,9 +3,9 @@ import { test, expect } from '@playwright/test';
 
 test('create two states, review an edit, and approve a candidate', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Add project' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('Release workspace');
-  await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
+  await page.getByLabel('Starter files').selectOption({ label: 'TypeScript example' });
   await page.getByRole('button', { name: 'Create project' }).click();
   for (const [name, owner] of [['State A', 'Avery'], ['State B', 'Blair']]) {
     const form = page.getByRole('heading', { name: 'Create isolated state' }).locator('../..');
@@ -16,7 +16,8 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   }
   await page.getByRole('heading', { name: 'State A' }).locator('../..').getByRole('button', { name: 'Open Code Studio' }).click();
   await expect(page.getByRole('code').filter({ hasText: 'src/contract.ts' })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Source editor' })).toBeVisible();
+  await expect(page.locator('.monaco-editor')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Source editor' })).toBeAttached();
   await page.getByRole('button', { name: 'Paste / replace' }).click();
   await page.getByLabel('Replacement source').fill('export interface Session { userId: string; createdAt?: string }\n');
   await page.getByRole('button', { name: 'Stage replacement draft' }).click();
@@ -27,7 +28,7 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await expect(page.getByText('1 changed symbols · 1 affected modules · 0 compiler diagnostics')).toBeVisible();
   await page.getByRole('button', { name: 'Accept & save' }).click();
   await expect(page.getByRole('button', { name: 'Analyze draft' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByText('Edit src/contract.ts', { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 1168, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1168);
@@ -56,6 +57,7 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await page.getByRole('button', { name: 'Approve and update stable' }).click();
   await approval.getByRole('button', { name: 'Approve candidate' }).click();
   await expect(page.getByText('Integrated', { exact: true })).toBeVisible();
+  await page.getByText('Project tools', { exact: true }).click();
   await page.getByRole('button', { name: 'Independent States', exact: true }).click();
   const statePanel = page.getByRole('heading', { name: 'State B' }).locator('../..');
   await statePanel.getByRole('button', { name: 'Archive state' }).click();
@@ -73,22 +75,22 @@ test('theme persists and workspace navigation fits a phone', async ({ page }) =>
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
-  await page.getByRole('button', { name: 'Neon Developer' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
+  await page.getByRole('button', { name: 'Executive Monochrome Light' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.reload();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.getByRole('button', { name: 'Open navigation' }).click();
-  await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Live Workspace' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open navigation' })).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('rename and delete a file after impact review', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Sources & Imports' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('File lifecycle');
-  await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
+  await page.getByLabel('Starter files').selectOption({ label: 'TypeScript example' });
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByLabel('State name').fill('Refactor');
   await page.getByLabel('Owner').fill('Avery');
@@ -111,7 +113,7 @@ test('rename and delete a file after impact review', async ({ page }) => {
 
 test('keeps unsaved new-file drafts across a reload', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Sources & Imports' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('Durable drafts');
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByLabel('State name').fill('Draft state');
@@ -152,7 +154,7 @@ test('replays a text conflict in isolation before asking for approval', async ({
   expect((await request.post(url + '/integrations', { data: { states } })).ok()).toBe(true);
   await page.goto('/');
   await page.getByLabel('Project', { exact: true }).selectOption({ label: 'Resolver sandbox' });
-  await page.getByRole('button', { name: 'Integration Sandbox', exact: true }).click();
+  await page.getByRole('button', { name: 'Integration', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Build resolved candidate' })).toBeDisabled();
   await page.getByRole('button', { name: 'Edit merged text' }).click();
   await page.getByRole('textbox', { name: 'Resolution for example.ts' }).fill('export const value = 4;\n');
@@ -207,6 +209,12 @@ test('workspace and keyboard search pass the accessibility smoke scan', async ({
   await expect(page.getByRole('dialog', { name: 'Quick switch' })).toBeVisible();
   result = await scan();
   expect(result.violations).toEqual([]);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Executive Monochrome Light', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await expect(page.getByText('Accessible state', { exact: true })).toBeVisible();
+  expect((await scan()).violations).toEqual([]);
 });
 
 test('resolves a rebase conflict and opens a separate state', async ({ page }) => {
@@ -238,4 +246,49 @@ test('resolves a rebase conflict and opens a separate state', async ({ page }) =
   expect(current.stable).toBe(candidate.candidate);
   const copied = current.states.find((state: { name: string }) => state.name === 'Feature · rebased');
   expect((await (await request.get(url + '/states/' + copied.id + '/file?path=example.ts')).json()).content).toContain('= 4;');
+});
+
+test('compares isolated revisions and opens a real file diff', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: {
+    name: 'Compare feature revisions', files: [{ path: 'example.ts', content: 'export const original = 1;\n' }],
+  } })).json();
+  const url = '/api/projects/' + project.id;
+  for (const [name, content] of [['Starting point', 'Left'], ['Other approach', 'Right']]) {
+    const state = await (await page.request.post(url + '/states', { data: { name, owner: 'Jo' } })).json();
+    expect((await page.request.put(url + '/states/' + state.id + '/file', { data: {
+      path: 'example.ts', content: 'export const original = "' + content + '";\n', revision: state.head,
+    } })).ok()).toBe(true);
+  }
+  await page.goto('/#states?project=' + project.id);
+  const comparison = page.getByRole('heading', { name: 'Compare states' }).locator('../..');
+  await expect(comparison.getByText(/^Common base /)).toBeVisible();
+  await expect(comparison.getByText(/1 file changed in both states/)).toBeVisible();
+  await comparison.getByLabel('Compare file').selectOption({ label: 'example.ts' });
+  await expect(comparison.locator('.monaco-diff-editor')).toBeVisible();
+  await expect(comparison.locator('.monaco-diff-editor')).toContainText('Right');
+  await expect(comparison.locator('.monaco-diff-editor')).toContainText('Left');
+});
+
+test('restores a historical file through draft review without rewinding the state', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: {
+    name: 'File history', files: [{ path: 'example.ts', content: 'export const original = 1;\n' }],
+  } })).json();
+  const base = '/api/projects/' + project.id;
+  const state = await (await page.request.post(base + '/states', { data: { name: 'Changes', owner: 'Jo' } })).json();
+  const file = base + '/states/' + state.id + '/file';
+  const saved = await (await page.request.put(file, { data: {
+    path: 'example.ts', revision: state.head, content: 'export const original = 2;\n',
+  } })).json();
+  await page.goto('/#code?project=' + project.id + '&state=' + state.id + '&file=example.ts');
+  const historyButton = page.getByRole('button', { name: 'Restore previous version' });
+  await historyButton.click();
+  await expect(historyButton).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('combobox', { name: 'File revision', exact: true }).selectOption({ value: state.head });
+  await page.getByRole('button', { name: 'Stage selected version' }).click();
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  expect((await (await page.request.get(file + '?path=example.ts')).json()).revision).toBe(saved.revision);
+  await page.getByRole('button', { name: 'Analyze draft' }).click();
+  await page.getByRole('button', { name: 'Accept & save' }).click();
+  await expect.poll(async () => (await (await page.request.get(file + '?path=example.ts')).json()).content).toBe('export const original = 1;\n');
+  expect((await (await page.request.get(file + '?path=example.ts')).json()).revision).not.toBe(state.head);
 });

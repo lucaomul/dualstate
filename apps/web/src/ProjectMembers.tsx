@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import type { ProjectRole, WorkspaceMember } from '../../../packages/shared/src/index';
+import { roleNames } from './ProjectInvitations';
 import { api } from './api';
 
 const roles: ProjectRole[] = ['reader', 'contributor', 'maintainer'];
@@ -36,10 +37,10 @@ export function ProjectMembers({ project }: { project: { id: string; name: strin
   }
 
   return <div className="members-panel">
-    <p>Assignments for <strong>{project.name}</strong>. Maintainers can approve candidates. Contributors can work on states and prepare candidates. Readers can inspect project activity and source.</p>
+    <p>Assignments for <strong>{project.name}</strong>. Maintainers can approve candidates. Editors can work on states and prepare candidates. Viewers can inspect project activity and source.</p>
     <form className="actions" onSubmit={add}>
       <label>Member name<input name="name" required maxLength={80} /></label>
-      <label>Project role<select name="role" defaultValue="reader">{roles.map(role => <option key={role}>{role}</option>)}</select></label>
+      <label>Project role<select name="role" defaultValue="reader">{roles.map(role => <option key={role} value={role}>{roleNames[role]}</option>)}</select></label>
       <button className="primary" disabled={busy}>Add member</button>
     </form>
     {issued && <div className="issued-token">
@@ -54,7 +55,7 @@ export function ProjectMembers({ project }: { project: { id: string; name: strin
       <label>Role for {member.name}<select disabled={busy} value={member.role ?? ''} onChange={event => {
         const role = event.target.value as ProjectRole | '';
         void perform(async () => { await api(endpoint + '/' + member.id, 'PATCH', { role: role || null }); });
-      }}><option value="">No project access</option>{roles.map(role => <option key={role}>{role}</option>)}</select></label>
+      }}><option value="">No project access</option>{roles.map(role => <option key={role} value={role}>{roleNames[role]}</option>)}</select></label>
       <button disabled={busy} onClick={() => {
         if (!window.confirm('Replace the token for ' + member.name + '? Their current token will stop working.')) return;
         void perform(async () => {

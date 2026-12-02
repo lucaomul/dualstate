@@ -1,13 +1,20 @@
 import { InputError, MAX_FILES, sourcePath } from './git.ts';
 
 export function remoteSource(url: string, branch: string) {
-  // Accept one exact public hostname and canonicalize the path before invoking Git.
-  const match = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9_.-]{1,100})$/i.exec(url);
-  if (!match || match[2] === '.' || match[2] === '..') throw new InputError('Enter an HTTPS GitHub repository URL without credentials or URL parameters');
-  const repository = match[2].replace(/\.git$/i, '');
-  if (!repository || repository === '.' || repository === '..') throw new InputError('Invalid GitHub repository name');
+  // Canonicalize bounded public provider paths before invoking Git.
+  const match = /^https:\/\/(github\.com|gitlab\.com)\/([a-z0-9_./-]{3,220})$/i.exec(url);
+  if (!match) throw new InputError('Enter an HTTPS GitHub or GitLab repository URL without credentials or URL parameters');
+  const host = match[1].toLowerCase();
+  const segments = match[2].split('/');
+  const repository = segments.pop()!.replace(/\.git$/i, '');
+  const validNamespace = host === 'github.com'
+    ? segments.length === 1 && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(segments[0])
+    : segments.length > 0 && segments.length <= 12 && segments.every(segment => /^[a-z0-9][a-z0-9_.-]{0,62}$/i.test(segment));
+  if (!validNamespace || !/^[a-z0-9_.-]{1,100}$/i.test(repository) || /^\.+$/.test(repository)) {
+    throw new InputError('Invalid repository name or namespace');
+  }
   if (!/^[\w][\w./-]{0,119}$/.test(branch)) throw new InputError('Invalid source branch');
-  return { url: 'https://github.com/' + match[1] + '/' + repository + '.git', branch };
+  return { url: 'https://' + host + '/' + [...segments, repository].join('/') + '.git', branch };
 }
 
 export function validateRemoteTree(entries: { path: string; mode: string; size: number }[]) {

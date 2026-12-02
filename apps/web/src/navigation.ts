@@ -1,4 +1,7 @@
 export const pages = {
+  Home: 'home',
+  Activity: 'activity',
+  'Join project': 'join',
   'Live Workspace': 'workspace',
   'Project Overview': 'project',
   'Code Studio': 'code',
@@ -11,13 +14,19 @@ export const pages = {
 } as const;
 
 export type Page = keyof typeof pages;
-export interface Location { page: Page; project?: string; state?: string; file?: string }
+export const sourceModes = ['create', 'git', 'folder', 'archive'] as const;
+export type SourceMode = typeof sourceModes[number];
+export interface Location {
+  page: Page; project?: string; state?: string; file?: string; shared?: boolean; preview?: boolean; testing?: boolean;
+  source?: SourceMode; report?: string;
+}
 
 export function readLocation(): Location {
   const [section, search] = window.location.hash.slice(1).split('?');
-  const page = (Object.keys(pages) as Page[]).find(page => pages[page] === section) ?? 'Live Workspace';
+  const page = (Object.keys(pages) as Page[]).find(page => pages[page] === section) ?? 'Home';
   const params = new URLSearchParams(search);
-  return { page, project: params.get('project') ?? undefined, state: params.get('state') ?? undefined, file: params.get('file') ?? undefined };
+  const source = sourceModes.find(mode => mode === params.get('source'));
+  return { page, source, report: params.get('report') ?? undefined, project: params.get('project') ?? undefined, state: params.get('state') ?? undefined, file: params.get('file') ?? undefined, shared: params.get('view') === 'shared', preview: params.get('view') === 'preview', testing: params.get('view') === 'tests' };
 }
 
 export function href(location: Location) {
@@ -25,5 +34,10 @@ export function href(location: Location) {
   if (location.project) params.set('project', location.project);
   if (location.state) params.set('state', location.state);
   if (location.file) params.set('file', location.file);
+  if (location.shared) params.set('view', 'shared');
+  if (location.preview) params.set('view', 'preview');
+  if (location.testing) params.set('view', 'tests');
+  if (location.source && location.source !== 'create') params.set('source', location.source);
+  if (location.report) params.set('report', location.report);
   return '#' + pages[location.page] + (params.size ? '?' + params : '');
 }

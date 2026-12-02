@@ -13,6 +13,7 @@ interface CheckRow {
   outcome: CandidateCheckOutcome | null;
   created: number;
   finished: number | null;
+  started: number | null;
   attempt: number;
   lease: string | null;
   expires: number | null;
@@ -22,9 +23,16 @@ interface CheckRow {
 const leaseMs = 5 * 60_000;
 const maxAttempts = 2;
 
+export function stateCheckTarget(state: string, revision: string) { return 'state:' + state + ':' + revision; }
+
+export function checkTarget(value: string) {
+  const match = /^state:([0-9a-f-]{36}):([0-9a-f]{40})$/.exec(value);
+  return match ? { state: match[1], revision: match[2] } : null;
+}
+
 function publicCheck(row: CheckRow): CandidateCheck {
   return { id: row.id, revision: row.revision, profile: row.profile, status: row.status, outcome: row.outcome,
-    requestedAt: new Date(row.created).toISOString(), finishedAt: row.finished === null ? null : new Date(row.finished).toISOString() };
+    requestedAt: new Date(row.created).toISOString(), startedAt: row.started === null ? null : new Date(row.started).toISOString(), finishedAt: row.finished === null ? null : new Date(row.finished).toISOString() };
 }
 
 export class CandidateChecks {
@@ -44,11 +52,14 @@ export class CandidateChecks {
       CREATE TABLE IF NOT EXISTS candidate_checks(
         id TEXT PRIMARY KEY, project TEXT NOT NULL, report TEXT NOT NULL, revision TEXT NOT NULL,
         profile TEXT NOT NULL, status TEXT NOT NULL, outcome TEXT, created INTEGER NOT NULL,
-        finished INTEGER, attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, checksum TEXT,
+        finished INTEGER, started INTEGER, attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, checksum TEXT,
         UNIQUE (project, report, profile)
       );
       CREATE INDEX IF NOT EXISTS checks_dispatch ON candidate_checks(profile, status, created);
     `);
+    if (!this.db.prepare("PRAGMA table_info(candidate_checks)").all().some(column => column.name === 'started')) {
+      this.db.exec('ALTER TABLE candidate_checks ADD COLUMN started INTEGER');
+    }
   }
 
   counts() {
@@ -76,20 +87,20 @@ export class CandidateChecks {
       .get(project, report, profile) as unknown as CheckRow | undefined;
   }
 
-  status(project: string, report: string): CandidateCheckStatus {
+  status(project: string, report: string, isState = false): CandidateCheckStatus {
     this.reclaim();
     const row = this.profile ? this.find(project, report, this.profile) : undefined;
-    return { configured: Boolean(this.profile), required: this.required, runnerLastSeen: this.lastSeen(), check: row ? publicCheck(row) : null };
+    return { configured: Boolean(this.profile), required: !isState && this.required, runnerLastSeen: this.lastSeen(), check: row ? publicCheck(row) : null };
   }
 
-  enqueue(project: string, report: string, revision: string) {
+  enqueue(project: string, report: string, revision: string, rerun = false) {
     const profile = this.requireProfile();
     this.reclaim();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const existing = this.find(project, report, profile);
       if (existing && existing.revision !== revision) throw new InputError('Candidate revision changed', 409);
-      if (existing && (existing.status === 'queued' || existing.status === 'running' || existing.status === 'passed')) {
+      if (existing && (existing.status === 'queued' || existing.status === 'running' || (!rerun && existing.status === 'passed'))) {
         this.db.exec('COMMIT');
         return publicCheck(existing);
       }
@@ -98,8 +109,13 @@ export class CandidateChecks {
       const id = randomUUID();
       this.db.prepare(`INSERT INTO candidate_checks (id,project,report,revision,profile,status,created)
         VALUES (?,?,?,?,?,'queued',?) ON CONFLICT(project,report,profile) DO UPDATE SET
-        id=excluded.id,status='queued',outcome=NULL,created=excluded.created,finished=NULL,attempt=0,lease=NULL,expires=NULL,checksum=NULL`)
+        id=excluded.id,status='queued',outcome=NULL,created=excluded.created,finished=NULL,started=NULL,attempt=0,lease=NULL,expires=NULL,checksum=NULL`)
         .run(id, project, report, revision, profile, this.now());
+      const state = checkTarget(report);
+      if (state) this.db.prepare(`DELETE FROM candidate_checks WHERE project=? AND report LIKE ?
+        AND status NOT IN ('queued','running') AND id NOT IN (SELECT id FROM candidate_checks
+          WHERE project=? AND report LIKE ? ORDER BY created DESC LIMIT 25)`)
+        .run(project, 'state:' + state.state + ':%', project, 'state:' + state.state + ':%');
       const row = this.find(project, report, profile)!;
       this.db.exec('COMMIT');
       return publicCheck(row);
@@ -126,10 +142,10 @@ export class CandidateChecks {
     this.lastActivity = this.now();
     this.reclaim();
     const lease = randomUUID();
-    const row = this.db.prepare(`UPDATE candidate_checks SET status='running', attempt=attempt+1, lease=?, expires=?, checksum=NULL
+    const row = this.db.prepare(`UPDATE candidate_checks SET status='running', attempt=attempt+1, lease=?, expires=?, started=?, checksum=NULL
       WHERE id=(SELECT id FROM candidate_checks WHERE profile=? AND status='queued' ORDER BY created LIMIT 1)
       AND (SELECT count(*) FROM candidate_checks WHERE profile=? AND status='running')<2 RETURNING *`)
-      .get(lease, this.now() + leaseMs, profile, profile) as unknown as CheckRow | undefined;
+      .get(lease, this.now() + leaseMs, this.now(), profile, profile) as unknown as CheckRow | undefined;
     return row ? { id: row.id, revision: row.revision, profile: row.profile, lease } : null;
   }
 

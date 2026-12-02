@@ -17,6 +17,16 @@ it('accepts canonical GitHub URLs and rejects unsupported transport and reposito
   expect(() => remoteSource('https://github.com/a/b', '--program')).toThrow();
 });
 
+it('allows bounded GitLab subgroups while rejecting alternate origins and traversal', () => {
+  expect(remoteSource('https://gitlab.com/group/subgroup/tool.git', 'main')).toEqual({
+    url: 'https://gitlab.com/group/subgroup/tool.git', branch: 'main',
+  });
+  for (const url of ['https://gitlab.com/group/../tool', 'https://gitlab.com/group//tool', 'https://gitlab.com/group/-/tool',
+    'https://gitlab.com.example/group/tool', 'https://gitlab.com/group/tool#readme', 'https://gitlab.com:443/group/tool']) {
+    expect(() => remoteSource(url, 'main')).toThrow();
+  }
+});
+
 it('checks tree size, modes, and portable path collisions', () => {
   expect(() => validateRemoteTree([{ path: 'example.ts', mode: '100644', size: 12 }])).not.toThrow();
   expect(() => validateRemoteTree([{ path: 'link', mode: '120000', size: 12 }])).toThrow('regular files');
@@ -37,11 +47,19 @@ it('preserves imported commit provenance and rejects unsafe trees before creatin
   try {
     await git(upstream, 'init', '--initial-branch=foundation');
     await writeFile(join(upstream, 'foo.ts'), 'export const count = 1;\n');
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
+    await writeFile(join(upstream, 'logo.png'), image);
+    await writeFile(join(upstream, 'index.html'), '<img src="logo.png" alt="Revision preview">');
+
     await git(upstream, 'add', '.');
     await git(upstream, 'commit', '-m', 'Initial source');
     const sha = (await git(upstream, 'rev-parse', 'HEAD')).trim();
     const project = await workspace.importGit('Imported', 'https://github.com/example/repo', 'foundation');
     expect(project.stable).toBe(sha);
+    const rendered = await workspace.applicationPreview(project.id, { state: 'stable' }, 'index.html');
+    expect(rendered.revision).toBe(sha);
+    expect(rendered.document).toContain('data:image/png;base64,' + image.toString('base64'));
+
     expect(project.origin).toEqual({ url: 'https://github.com/example/repo.git', branch: 'foundation', revision: sha });
     const state = await workspace.createState(project.id, 'Editing', 'Tester');
     expect(await workspace.file(project.id, state.id, 'foo.ts')).toMatchObject({ revision: sha, content: 'export const count = 1;\n' });

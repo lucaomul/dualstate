@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import '@xyflow/react/dist/style.css';
 import type { Impact } from '../../../packages/shared/src/index';
 
-export default function Graph({ impact, open, compact = false }: { impact: Impact; open?: (path: string) => void; compact?: boolean }) {
+export default function Graph({ impact, open, compact = false, theme = 'dark' }: { impact: Impact; open?: (path: string) => void; compact?: boolean; theme?: string }) {
   const [selected, setSelected] = useState('');
   const [showDependencies, setShowDependencies] = useState(true);
   const { nodes, edges } = useMemo(() => {
@@ -45,7 +45,7 @@ export default function Graph({ impact, open, compact = false }: { impact: Impac
         onChange={event => setShowDependencies(event.target.checked)} /> Show direct dependencies</label>
     </div>}
     <div className="graph" aria-label="Dependency graph">
-      <ReactFlow key={nodes.map(node => node.id).join('|')} colorMode="dark" nodes={nodes.map(node => ({ ...node, selected: node.id === selected }))} edges={edges}
+      <ReactFlow key={nodes.map(node => node.id).join('|')} colorMode={theme === 'light' ? 'light' : 'dark'} nodes={nodes.map(node => ({ ...node, selected: node.id === selected }))} edges={edges}
         fitView fitViewOptions={{ maxZoom: 1.15, padding: 0.14 }} minZoom={0.1} nodesDraggable={false} nodesConnectable={false}
         onNodeClick={(_event, node) => setSelected(node.id)}
         onNodeDoubleClick={(_event, node) => { if (impact.modules.some(module => module.path === node.id)) open?.(node.id); }}
