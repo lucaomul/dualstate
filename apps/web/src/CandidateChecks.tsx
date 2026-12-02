@@ -12,11 +12,14 @@ const outcomeText: Record<CandidateCheckOutcome, string> = {
   runner_error: 'The runner could not complete the check.',
 };
 
+const stages = [['dependency_install', 'Offline dependencies'], ['typecheck', 'Type check'], ['build', 'Build'], ['test', 'Tests']] as const;
+
 export function CandidateChecks({ data, loading, error, disabled, cancelDisabled, run, cancel, state = false }: {
   data?: CandidateCheckStatus; loading: boolean; error?: string; disabled: boolean; cancelDisabled: boolean; run: () => void; cancel: () => void; state?: boolean;
 }) {
   const check = data?.check;
   const ongoing = check?.status === 'queued' || check?.status === 'running';
+  const failureStage = stages.findIndex(([outcome]) => check?.outcome === outcome);
   const target = state ? 'state revision' : 'candidate';
   const status = check?.status === 'passed' ? 'Passed' : check?.status === 'failed' ? 'Failed' :
     check?.status === 'error' ? 'Runner error' : check?.status === 'cancelled' ? 'Cancelled' : check?.status === 'queued' ? 'Queued' :
@@ -44,10 +47,14 @@ export function CandidateChecks({ data, loading, error, disabled, cancelDisabled
               ? 'Retry isolated checks' : check?.status === 'passed' ? 'Rerun isolated checks' : 'Run isolated checks'}
           </button>}
       </div>}
+      {check?.outcome && <details className="check-stages"><summary>Check stages</summary><ul className="file-list">
+        {stages.map(([id, label], index) => <li key={id}>{label} · {check.outcome === 'passed' || (failureStage >= 0 && index < failureStage)
+          ? 'Passed' : failureStage === index ? 'Failed' : failureStage >= 0 ? 'Not reached' : 'Unavailable'}</li>)}
+      </ul></details>}
       {data.configured && data.runnerLastSeen && <small>Last runner activity <time dateTime={data.runnerLastSeen}>
         {new Date(data.runnerLastSeen).toLocaleTimeString()}</time></small>}
       {check && <small>Checked revision <code>{check.revision.slice(0, 8)}</code>{check.finishedAt &&
-        <> · <time dateTime={check.finishedAt}>{new Date(check.finishedAt).toLocaleString()}</time> · {Math.ceil((Date.parse(check.finishedAt) - Date.parse(check.requestedAt)) / 1_000)} s including queue</>}</small>}
+        <> · <time dateTime={check.finishedAt}>{new Date(check.finishedAt).toLocaleString()}</time>{check.startedAt && <> · {Math.ceil((Date.parse(check.finishedAt) - Date.parse(check.startedAt)) / 1_000)} s after lease</>}</>}</small>}
     </>}
   </section>;
 }

@@ -23,6 +23,8 @@ export class SharedSession {
   private timer?: ReturnType<typeof setTimeout>;
   private closed = false;
   private synchronizing = false;
+  private flushing = false;
+  private retryDelay = 1_200;
   private version = 0;
   private report: SharedDocument | undefined;
 
@@ -88,26 +90,33 @@ export class SharedSession {
     this.synchronizing = true;
     const sent = this.pending;
     if (sent) this.pending = undefined;
+    this.flushing = Boolean(sent);
     try {
-      const query = '?path=' + encodeURIComponent(this.path) + '&known=' + this.version;
+      const cursor = encode(Y.encodeStateVector(this.baseline));
+      const vector = cursor.length <= 4096 ? cursor : undefined;
+      const query = new URLSearchParams({ path: this.path, known: String(this.version) });
+      if (vector) query.set('vector', vector);
       const room = this.writable
         ? await api<SharedDocument>(this.url, 'PUT', { client: tabId(), path: this.path, known: this.version,
-            update: sent && encode(sent), cursor: this.cursor })
-        : await api<SharedDocument>(this.url + query);
+            update: sent && encode(sent), cursor: this.cursor, vector })
+        : await api<SharedDocument>(this.url + '?' + query);
       if (this.closed) return;
       this.accept(room);
+      this.retryDelay = 1_200;
       this.notify(room, this.pending ? 'Saving shared draft…' : 'Shared draft saved');
     } catch (issue) {
+      this.retryDelay = Math.min(this.retryDelay * 2, 8_000);
       if (sent) this.pending = this.pending ? Y.mergeUpdates([sent, this.pending]) : sent;
       if (!this.closed) this.notify(this.report, issue instanceof Error ? issue.message + ' · Retrying…' : 'Connection interrupted · Retrying…');
     } finally {
       this.synchronizing = false;
-      this.schedule(1_200);
+      this.flushing = false;
+      this.schedule(this.retryDelay);
     }
   }
 
   async publish() {
-    if (!this.report || this.pending || this.synchronizing) throw new Error('Wait for the shared draft to finish syncing.');
+    if (!this.report || this.pending || this.flushing) throw new Error('Wait for the shared draft to finish syncing.');
     await api(this.url + '/publish', 'POST', { path: this.path, version: this.version });
     this.schedule(0);
   }
@@ -115,7 +124,7 @@ export class SharedSession {
   close() {
     this.closed = true;
     clearTimeout(this.timer);
-    void this.persistence?.destroy();
+    void this.persistence?.destroy().catch(() => undefined);
     this.undo.destroy();
     this.doc.destroy();
     this.baseline.destroy();

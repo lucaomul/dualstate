@@ -5,7 +5,7 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await page.goto('/');
   await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('Release workspace');
-  await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
+  await page.getByLabel('Starter files').selectOption({ label: 'TypeScript example' });
   await page.getByRole('button', { name: 'Create project' }).click();
   for (const [name, owner] of [['State A', 'Avery'], ['State B', 'Blair']]) {
     const form = page.getByRole('heading', { name: 'Create isolated state' }).locator('../..');
@@ -89,7 +89,7 @@ test('rename and delete a file after impact review', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('File lifecycle');
-  await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
+  await page.getByLabel('Starter files').selectOption({ label: 'TypeScript example' });
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByLabel('State name').fill('Refactor');
   await page.getByLabel('Owner').fill('Avery');
@@ -239,4 +239,25 @@ test('resolves a rebase conflict and opens a separate state', async ({ page }) =
   expect(current.stable).toBe(candidate.candidate);
   const copied = current.states.find((state: { name: string }) => state.name === 'Feature · rebased');
   expect((await (await request.get(url + '/states/' + copied.id + '/file?path=example.ts')).json()).content).toContain('= 4;');
+});
+
+test('compares isolated revisions and opens a real file diff', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: {
+    name: 'Compare feature revisions', files: [{ path: 'example.ts', content: 'export const original = 1;\n' }],
+  } })).json();
+  const url = '/api/projects/' + project.id;
+  for (const [name, content] of [['Starting point', 'Left'], ['Other approach', 'Right']]) {
+    const state = await (await page.request.post(url + '/states', { data: { name, owner: 'Jo' } })).json();
+    expect((await page.request.put(url + '/states/' + state.id + '/file', { data: {
+      path: 'example.ts', content: 'export const original = "' + content + '";\n', revision: state.head,
+    } })).ok()).toBe(true);
+  }
+  await page.goto('/#states?project=' + project.id);
+  const comparison = page.getByRole('heading', { name: 'Compare states' }).locator('../..');
+  await expect(comparison.getByText(/^Common base /)).toBeVisible();
+  await expect(comparison.getByText(/1 file changed in both states/)).toBeVisible();
+  await comparison.getByLabel('Compare file').selectOption({ label: 'example.ts' });
+  await expect(comparison.locator('.monaco-diff-editor')).toBeVisible();
+  await expect(comparison.locator('.monaco-diff-editor')).toContainText('Right');
+  await expect(comparison.locator('.monaco-diff-editor')).toContainText('Left');
 });

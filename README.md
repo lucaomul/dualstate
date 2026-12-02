@@ -4,18 +4,18 @@ DualState gives a project multiple independent Git-backed development states. Re
 
 ## Local development
 
-Use Node.js 24 and Git. GitHub snapshot import additionally requires Linux and `prlimit` from util-linux. The repository pins Node in `.nvmrc`.
+Use Node.js 24 and Git. Public Git snapshot import additionally requires Linux and `prlimit` from util-linux. The repository pins Node in `.nvmrc`.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open [the workspace](http://localhost:3000). Create a project from **Home** or open **Project tools → Sources & Imports** to upload a ZIP or import a branch by HTTPS GitHub URL. The read-only Git import preserves the source commit SHA and starts managed stable at that commit. The TypeScript starter ships a contract and a consumer.
+Open [the workspace](http://localhost:3000). Create a project from **Home** or open **Project tools → Sources & Imports** to upload a ZIP or import a public branch by HTTPS GitHub or GitLab URL. The read-only Git import preserves the source commit SHA and starts managed stable at that commit. The TypeScript starter ships a contract and a consumer.
 
 Create a development state, open a file from it in **Code Studio**, and choose **Local draft** or **Shared editing**. Local drafts support paste comparison, revision-checked saves, and deterministic analysis before saving. Shared edits sync and autosave for the selected project, state and file. **Commit shared draft** writes the converged text to that state's Git history. Check **Preview app** for committed HTML and CSS and **Run tests** for isolated checks if a runner is configured.
 
-Configure an administrator token to use distinct user accounts. The project member panel under **Settings** issues scoped credentials. Open another browser profile and apply a member credential there to test shared editing and presence. See [the handoff](HANDOFF.md) for a walkthrough.
+Configure an administrator token to use distinct user accounts. The invitation panel under **Settings** issues expiring codes. Redeem them through **Home → Join project**. Open another browser profile and apply a member credential there to test shared editing and presence. See [the handoff](HANDOFF.md) for a walkthrough.
 
 ### Review and navigation
 

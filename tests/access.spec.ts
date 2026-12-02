@@ -26,7 +26,7 @@ test('admin enrolls a reader, and switching tokens changes the visible permissio
     expect(issued).toMatch(/^ds_/);
     await page.getByLabel('Access token', { exact: true }).fill(issued);
     await page.getByRole('button', { name: 'Apply token' }).click();
-    await expect(page.getByText('Nina · reader', { exact: true })).toBeVisible();
+    await expect(page.getByText('Nina · Viewer', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Project members' })).toHaveCount(0);
     await page.getByText('Project tools', { exact: true }).click();
     await page.getByRole('button', { name: 'Independent States', exact: true }).click();
@@ -82,6 +82,39 @@ test('required isolated checks gate approval and show the reported outcome', asy
     await expect(page.getByText('Workspace administrator', { exact: true })).toBeVisible();
   } finally {
     await page.goto('about:blank');
+    await api.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('owner creates a redeem-once invite and a second browser joins the project', async ({ browser }) => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-invite-browser-'));
+  const token = 'browser-fixture-invitation-administrator';
+  const api = await createApi({ root, token, webRoot: resolve('apps/web/dist') });
+  const owner = await browser.newContext();
+  const invited = await browser.newContext();
+  try {
+    const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+    const project = await (await owner.request.post(origin + '/api/projects', {
+      headers: { authorization: 'Bearer ' + token }, data: { name: 'Team project' },
+    })).json();
+    await owner.addInitScript(value => sessionStorage.setItem('dualstate-token', value), token);
+    const settings = await owner.newPage();
+    await settings.goto(origin + '/#settings?project=' + project.id);
+    await settings.getByLabel('Collaborator name').fill('Casey');
+    await settings.getByRole('button', { name: 'Create invitation' }).click();
+    const code = await settings.getByLabel('Invitation code', { exact: true }).inputValue();
+    const home = await invited.newPage();
+    await home.goto(origin);
+    await home.getByRole('button', { name: 'Join project' }).click();
+    await home.getByLabel('Invitation code').fill(code);
+    await home.getByRole('button', { name: 'Accept invitation' }).click();
+    await expect(home.getByLabel('Your workspace access token')).toHaveValue(/^ds_/);
+    await home.getByRole('button', { name: 'Open joined project' }).click();
+    await expect(home.getByRole('combobox', { name: 'Project', exact: true }).locator('option:checked')).toHaveText('Team project');
+    await expect(home.getByRole('heading', { name: 'Live Workspace' })).toBeVisible();
+  } finally {
+    await Promise.all([owner.close(), invited.close()]);
     await api.close();
     await rm(root, { force: true, recursive: true });
   }

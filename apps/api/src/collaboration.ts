@@ -17,10 +17,12 @@ function checkSource(text: string) {
 
 export class Collaboration {
   private db: DatabaseSync;
+  private now: () => number;
   private active = new Map<string, Map<string, PresenceEntry>>();
   private publishing = new Set<string>();
 
-  constructor(file: string, private now = Date.now) {
+  constructor(file: string, now = Date.now) {
+    this.now = now;
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS shared_documents (
@@ -37,12 +39,24 @@ export class Collaboration {
       .get(project, state, path) as Room | undefined;
   }
 
-  view(key: RoomKey, known?: number): SharedDocument {
-    const room = this.read(key);
-    if (!room) throw new InputError('This file has no shared draft yet', 404);
+  view(key: RoomKey, known?: number, vector?: string): SharedDocument {
+    const row = this.db.prepare('SELECT version,text<>published AS changed FROM shared_documents WHERE project=? AND state=? AND path=?')
+      .get(key.project, key.state, key.path);
+    if (!row) throw new InputError('This file has no shared draft yet', 404);
+    const version = Number(row.version);
+    const snapshot = known === version ? undefined : this.db.prepare('SELECT snapshot FROM shared_documents WHERE project=? AND state=? AND path=?')
+      .get(key.project, key.state, key.path)?.snapshot as Uint8Array | undefined;
+    let update = snapshot ? Buffer.from(snapshot).toString('base64') : null;
+    if (snapshot && vector) {
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, snapshot);
+        update = Buffer.from(Y.encodeStateAsUpdate(doc, Buffer.from(vector, 'base64'))).toString('base64');
+      } catch { throw new InputError('Invalid shared draft state vector', 400); }
+      finally { doc.destroy(); }
+    }
     return {
-      version: room.version, sharedChanges: room.text !== room.published,
-      update: known === room.version ? null : Buffer.from(room.snapshot).toString('base64'),
+      version, update, sharedChanges: Boolean(row.changed),
       people: this.people(key.project).filter(person => person.state === key.state && person.path === key.path),
     };
   }
@@ -62,7 +76,7 @@ export class Collaboration {
     return this.view(key);
   }
 
-  sync(key: RoomKey, incoming: string, known: number) {
+  sync(key: RoomKey, incoming: string, known: number, vector?: string) {
     const room = this.read(key);
     if (!room) throw new InputError('Open the shared draft first', 404);
     const update = Buffer.from(incoming, 'base64');
@@ -87,7 +101,7 @@ export class Collaboration {
           .run(snapshot, text, key.project, key.state, key.path);
       }
     } finally { doc.destroy(); }
-    return this.view(key, known);
+    return this.view(key, known, vector);
   }
 
   async publish(key: RoomKey, version: number, current: () => Promise<{ content: string; revision: string }>,

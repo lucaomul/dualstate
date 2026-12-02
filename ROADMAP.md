@@ -1,15 +1,14 @@
 # Roadmap
 
-| Phase | Working now | Remaining |
+| Area | V2 milestone | Remaining |
 |---|---|---|
-| A · Foundation | Typed monorepo, Fastify, React, two persistent themes, SQLite, Compose, role-scoped member tokens, request limiting, operations status, verified backup/restore and CI checks | SSO and account lifecycle, tenant quotas, external monitoring and PostgreSQL if operationally justified |
-| B · Code workspace | Project creation, bounded GitHub snapshot import with commit provenance, UTF-8 ZIP and individual uploads, Monaco, staged replacements, draft diff, Git diff, local durable drafts, revision-checked saves, renames and deletions | Cross-device drafts, Git hosts beyond GitHub, and remote refresh |
-| C · Parallel states | Up to 12 isolated worktrees, state creation and rename, reversible archives, Git history, comparisons, live update events, and detached rebase previews with conflict resolution and clean copies | Richer attribution for state edits and collaboration |
-| D · Impact intelligence | JS/TS AST relationships, removed exports, transitive consumers, test-path discovery, selected compiler diagnostics, upstream/downstream graph, direct tsconfig aliases, batched Git reads, and durable, cancellable analysis jobs | Incremental compiler snapshots, config inheritance, external package resolution, richer export/member resolution, and finer-grained progress |
-| E · Integration | Detached merge preview, Git conflicts with stored base/candidate/incoming text, alignment notes, guided stage selection and file removal, inline text resolution, merge ordering, per-file patches, isolated checks with an optional approval requirement, and attributed stale-safe approvals | More check profiles, independent test attestation and tamper-resistant audit retention |
-| F · Product polish | Touch navigation, keyboard quick switch, reloadable routes, graph and patch inspection, lazy editor, and Chromium accessibility smoke coverage and synthetic profiling to 1,500 modules | Firefox/WebKit and manual assistive-technology validation, real-project load testing |
-| G · Extensions | Safe source archive import and a language adapter interface | Remote Git sync, additional languages, optional credential-scoped AI adapters |
+| Product and identity | Executive Monochrome Dark and Light, simpler navigation, responsive project workflow, keyboard quick switch and editor layout controls | Add the original approved wordmark file. Validate with users and assistive technology on desktop and phones. |
+| Projects and imports | Local creation, HTML and TS starters, ZIP and file uploads, bounded GitHub and GitLab snapshots | Secure private remote access, remote sync and large project ingestion. |
+| Collaboration | Expiring single-use invites, scoped roles, presence, persistent shared Yjs editing, reconnect recovery and revision-scoped Git commits | Account lifecycle and SSO, CRDT history compaction, multi-instance transport, richer assignment and review workflows. |
+| Impact | Deterministic JS/TS reports, dependency graphs, debounced committed analysis, cross-state notices and revision comparison | Incremental compiler snapshots, package/config inheritance, richer call-site and contract analysis, real-repository scale measurements. |
+| Preview | Static HTML/CSS for committed states and integration candidates, comparison and expanded preview | Isolated active Vite and server runtime, a dedicated preview origin, network policies, live runtime errors and hot reload. |
+| Testing and integration | Isolated checks for states and candidates, revision-bound stage outcomes, real conflict resolution, attributed advisory review and stale-safe approval | Additional check profiles, structured per-test evidence, independent attestation and tamper-resistant retention. |
+| Operations | Scoped authentication, audit-like activity, bounded services, container deployment, health metrics and offline backup/restore | Hosted pilot, quotas, monitoring, recovery drills and PostgreSQL if multi-instance operation calls for it. |
+| Optional extensions | Deterministic product works without AI | Additional language adapters and credential-scoped optional AI extensions. |
 
-## Next milestone
-
-Deploy a dedicated runner for the first real project profile, rehearse operations in the target environment, and verify Firefox, Safari and assistive technology flows. Follow [SECURITY.md](SECURITY.md) for the controls required before hosted collaboration or execution of repository code.
+The next release gate is an end-to-end pilot with two developers, a real repository, a dedicated runner host, and a browser-accessible private deployment. See [HANDOFF.md](HANDOFF.md) for the setup and current test evidence.

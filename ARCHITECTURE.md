@@ -23,3 +23,17 @@ The administrator token controls the workspace catalog and membership. Named mem
 ## Boundaries for future work
 
 Keep Git/ref operations in `workspace.ts`, tool invocation and path rules in `git.ts`, and compiler logic in `impact.ts`. Preserve the snapshot-only interface when adding a language adapter. Keep additional execution profiles behind the runner boundary and validate every deployed profile’s isolation and inputs. SQLite can be replaced when a multi-user deployment has a concrete need for a server database and shared job coordination.
+
+## V2 collaboration and activity
+
+`collaboration.ts` stores a bounded Yjs text snapshot and its last Git-published text in `collaboration.sqlite`. A document key is scoped to project, state and path. Each named browser sends text updates and relative cursor coordinates through authenticated HTTP. State vectors let active sessions fetch bounded incremental updates. Inactive peers expire from an in-memory roster. IndexedDB stores an identity-scoped browser replica and recovers updates after an interrupted connection. The shared editor uses Monaco's model edits and a client-local Yjs undo manager. A separate commit endpoint checks the document version, checks for edits to the Git file outside the draft, and invokes the ordinary revision-checked workspace save.
+
+`project-activity.ts` stores a bounded project timeline with actors and revision references. Git commits schedule a short, per-state debounce into the existing durable analysis queue. The cross-state notice endpoint intersects current sibling reports with changed or open paths and returns potential downstream impact. Reports stay pinned to the exact analyzed revision. Main navigation and focused Code Studio views reuse the same Git and approval services.
+
+Invitations live in the membership database. The administrator issues hashed, expiring, single-use codes. Redeeming and creating or granting membership occur in the same SQLite transaction. Existing bearer tokens and project role checks remain compatible. Advisory feedback on a candidate is independent of its explicit approval.
+
+## V2 application preview
+
+`application-preview.ts` implements the static HTML runtime. The workspace selects committed Git blobs by an authorized state or immutable candidate, then passes an HTML entry and a bounded local CSS loader to the renderer. The SPA shows constrained output in a sandboxed iframe with a restrictive document policy. It offers an entry selector, side-by-side comparison and an expanded dialog. State revision changes trigger a fresh preview query. The API never executes project code for previews. Active Vite and server-rendered outputs require a separate isolated worker and a dedicated serving origin.
+
+State checks use the existing gVisor queue with a state-and-revision target. The runner receives the same bounded archive and lease as candidate checks. Advancing a development state changes the result lookup key. Candidate approval only consults the candidate's own check result.

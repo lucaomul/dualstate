@@ -29,3 +29,11 @@ Readers can inspect granted projects. Contributors can propose and edit changes,
 The API limits requests to 600 per source IP per minute by default and sends `Retry-After` on 429. Set `DUALSTATE_REQUESTS_PER_MINUTE` to fit the deployment. The API uses the socket peer IP by default, so traffic behind one proxy shares that budget. Use trusted ingress controls for per-client and per-tenant limits. Set a filesystem quota on the data volume if capacity must be enforced.
 
 These controls cover a trusted workspace. Public or multi-tenant deployment still requires identity lifecycle management, tamper-resistant retention, rate limits and data quotas, monitoring, and an independent infrastructure review.
+
+## V2 collaboration and previews
+
+Collaboration runs inside the existing API. Keep the whole data directory in the same backup boundary. V2 stores shared drafts in `collaboration.sqlite` and the bounded activity feed in `timeline.sqlite`. Invitation records live in `access.sqlite`. Browser outboxes reside in each profile and are not part of a server backup. Active presence is recreated by clients after restart.
+
+Treat project invitations as private credentials. An owner creates them under Settings, and a collaborator redeems them through Home. Revoke a pending code if it is shared with the wrong person. Remove the project grant or rotate the issued member credential to revoke access after redemption.
+
+Static HTML previews require no runtime service. In Code Studio, the Tests view can use the same configured runner as Integration. Candidate approval continues to consult the exact candidate's validation record.

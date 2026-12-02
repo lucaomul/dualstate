@@ -6,7 +6,7 @@ import { api } from './api';
 const labels: Record<ActivityAction, string> = {
   state_created: 'created a development state', file_saved: 'committed a file', file_changed: 'renamed or removed a file',
   analysis_queued: 'requested impact analysis', candidate_built: 'prepared an integration candidate',
-  checks_queued: 'requested isolated checks', candidate_approved: 'approved an integration', resolution_discussed: 'left a resolution note',
+  checks_queued: 'requested isolated checks', checks_finished: 'reported an isolated check outcome', candidate_approved: 'approved an integration', resolution_discussed: 'left a resolution note',
 };
 
 export function ActivityTimeline({ project, states, compact = false }: { project: string; states: State[]; compact?: boolean }) {

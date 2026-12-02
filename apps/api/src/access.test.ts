@@ -47,6 +47,14 @@ it('enforces member roles, rotates credentials and attributes immutable approval
       path: 'example.ts', revision: state.head, content: 'export const ready = true;\n',
     });
     const candidate = await ok<Integration>('POST', url + '/integrations', contributor.token, { states: [state.id] });
+    const review = url + '/integrations/' + candidate.id + '/review';
+    const feedback = { candidate: candidate.candidate, decision: 'looks_good' };
+    expect((await call('POST', review, contributor.token, feedback)).statusCode).toBe(403);
+    const reviewed = await ok<Integration>('POST', review, maintainer.token, feedback);
+    expect(reviewed.reviews).toMatchObject([
+      { actor: { id: maintainer.member.id, name: 'Morgan' }, revision: candidate.candidate, decision: 'looks_good' },
+    ]);
+    expect((await ok<Project>('GET', url, reader.token)).stable).toBe(candidate.stable);
     const endpoint = url + '/integrations/' + candidate.id + '/approve';
     expect((await call('POST', endpoint, contributor.token, { candidate: candidate.candidate })).statusCode).toBe(403);
     const approved = await ok<Integration>('POST', endpoint, maintainer.token, { candidate: candidate.candidate });
@@ -91,4 +99,38 @@ it('reports protected operational counters and bounds requests per IP without li
     await api.close();
     await rm(root, { force: true, recursive: true });
   }
+});
+
+it('redeems one invitation atomically, enforces scope, and invalidates revoked codes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-invitations-'));
+  const admin = 'fixture-invitation-administrator-45';
+  const api = await createApi({ root, token: admin });
+  try {
+    const make = async (name: string) => (await api.inject({
+      method: 'POST', url: '/api/projects', headers: { authorization: 'Bearer ' + admin }, payload: { name },
+    })).json<{ id: string }>();
+    const allowed = await make('Invitation project');
+    const hidden = await make('Another project');
+    const invitations = '/api/projects/' + allowed.id + '/invitations';
+    const adminHeaders = { authorization: 'Bearer ' + admin };
+    const issue = async (name: string) => (await api.inject({
+      method: 'POST', url: invitations, headers: adminHeaders, payload: { name, role: 'contributor' },
+    })).json<{ invitation: { id: string }; code: string }>();
+    const issued = await issue('Jo');
+    const accept = (code: string) => api.inject({ method: 'POST', url: '/api/access/invitations/accept', payload: { code } });
+    const results = await Promise.all([accept(issued.code), accept(issued.code)]);
+    expect(results.map(response => response.statusCode).sort()).toEqual([200, 404]);
+    const accepted = results.find(response => response.statusCode === 200)!.json<{ project: string; token: string }>();
+    expect(accepted.project).toBe(allowed.id);
+    const headers = { authorization: 'Bearer ' + accepted.token };
+    expect((await api.inject({ url: '/api/projects/' + allowed.id, headers })).statusCode).toBe(200);
+    expect((await api.inject({ url: '/api/projects/' + hidden.id, headers })).statusCode).toBe(404);
+    expect((await api.inject({ url: invitations, headers })).statusCode).toBe(403);
+    const revoked = await issue('Sam');
+    const pending = (await api.inject({ url: invitations, headers: adminHeaders })).json();
+    expect(pending).toEqual([expect.objectContaining({ id: revoked.invitation.id })]);
+    expect(pending[0]).not.toHaveProperty('code');
+    expect((await api.inject({ method: 'DELETE', url: invitations + '/' + revoked.invitation.id, headers: adminHeaders })).statusCode).toBe(200);
+    expect((await accept(revoked.code)).statusCode).toBe(404);
+  } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
 });

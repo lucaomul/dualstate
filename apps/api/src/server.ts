@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import type { FastifyRequest } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import serveStatic from '@fastify/static';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -6,7 +7,7 @@ import { mkdir, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import type { ActivityAction, ImpactNotice, OperationsStatus, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import type { ActivityAction, ImpactNotice, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
 import { Workspace } from './workspace.ts';
 import { adminActor, rolePower, WorkspaceMembers } from './access.ts';
 import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
@@ -28,6 +29,8 @@ const projectParams = z.object({ project: id });
 const stateParams = projectParams.extend({ state: id });
 const fileParams = projectParams.extend({ state: z.union([id, z.literal('stable')]) });
 const sharedRoute = '/api/projects/:project/states/:state/collaboration/document';
+const acceptInvitationRoute = '/api/access/invitations/accept';
+const invitationRoute = '/api/projects/:project/invitations';
 const presenceRoute = '/api/projects/:project/collaboration/presence';
 const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const cursor = z.object({ anchor: z.string().max(128).regex(base64), head: z.string().max(128).regex(base64) });
@@ -46,6 +49,7 @@ const activityRoutes = new Map<string, ActivityAction>([
   ['POST ' + integrationsRoute + '/:report/approve', 'candidate_approved'],
   ['POST ' + integrationsRoute + '/:report/notes', 'resolution_discussed'],
 ]);
+const stateVector = z.string().max(4096).regex(base64).optional();
 const documentVersion = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const reportParams = projectParams.extend({ report: id });
 const fileOperation = z.discriminatedUnion('operation', [
@@ -137,6 +141,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (options.runner && timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + options.runner.token))) {
       throw new InputError('Runner credentials are restricted to check routes', 403);
     }
+    if (request.method === 'POST' && request.routeOptions.url === acceptInvitationRoute) {
+      if (!options.token) throw new InputError('Workspace membership requires a configured administrator token', 409);
+      return;
+    }
     if (!options.token || timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + options.token))) {
       request.access = { actor: adminActor, admin: true, membershipEnabled: Boolean(options.token), roles: {} };
       return;
@@ -150,7 +158,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const role = project ? request.access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
     const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute ? 'reader'
-      : route === '/api/projects/:project/integrations/:report/approve' ? 'maintainer' : 'contributor';
+      : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review') ? 'maintainer' : 'contributor';
     if (rolePower[role] < rolePower[minimum]) throw new InputError('Your project role cannot perform this action', 403);
   });
   function scheduleAnalysis(project: string, state: string) {
@@ -242,6 +250,31 @@ export async function createApi(options: { root: string; token?: string; webRoot
     workspace.requireProjectAccess(project);
     return members.setRole(project, member, z.object({ role: projectRole.nullable() }).parse(request.body).role);
   });
+  api.get(invitationRoute, request => {
+    requireAdmin(request.access, Boolean(options.token));
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    return members.invites(project);
+  });
+  api.post(invitationRoute, request => {
+    requireAdmin(request.access, Boolean(options.token));
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    const input = z.object({ name, role: projectRole }).parse(request.body);
+    return members.invite(project, input.name, input.role);
+  });
+  api.delete(invitationRoute + '/:invite', request => {
+    requireAdmin(request.access, Boolean(options.token));
+    const { project, invite } = projectParams.extend({ invite: id }).parse(request.params);
+    workspace.requireProjectAccess(project);
+    return members.revokeInvite(project, invite);
+  });
+  api.post(acceptInvitationRoute, { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, request => {
+    const { code } = z.object({ code: z.string().regex(/^dsi_[A-Za-z0-9_-]{43}$/) }).parse(request.body);
+    const result = members.acceptInvite(code, members.authenticate(request.headers.authorization));
+    events.publish({ project: result.project });
+    return result;
+  });
   api.post('/api/access/members/:member/rotate', request => {
     requireAdmin(request.access, Boolean(options.token));
     return members.rotate(z.object({ member: id }).parse(request.params).member);
@@ -297,10 +330,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
     }).parse(request.query);
     return workspace.history(project, state, offset, limit);
   });
-  api.get('/api/projects/:project/compare', request => {
+  api.get('/api/projects/:project/compare', async (request): Promise<StateComparison> => {
     const { project } = projectParams.parse(request.params);
-    const { left, right } = z.object({ left: id, right: id }).parse(request.query);
-    return workspace.compare(project, left, right);
+    const { left, right, path: entry } = z.object({ left: id, right: id, path: path.optional() }).parse(request.query);
+    const report = await workspace.compare(project, left, right, entry);
+    function summary(state: string, side: typeof report.left) {
+      const latest = jobs.latest(project, state, side.head)?.report;
+      const check = checks.status(project, stateCheckTarget(state, side.head), true).check;
+      return { ...side, symbols: latest?.symbols.length ?? null, diagnostics: latest?.diagnostics.length ?? null, check: check?.status ?? null };
+    }
+    return { ...report, left: summary(left, report.left), right: summary(right, report.right) };
   });
   api.get('/api/projects/:project/activity', request => {
     const { project } = projectParams.parse(request.params);
@@ -341,8 +380,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.get(sharedRoute, request => {
     const ids = stateParams.parse(request.params);
     workspace.requireStateAccess(ids.project, ids.state);
-    const query = z.object({ path, known: z.coerce.number().int().min(0).optional() }).parse(request.query);
-    return collaboration.view({ ...ids, path: sourcePath(query.path) }, query.known);
+    const query = z.object({ path, known: z.coerce.number().int().min(0).optional(), vector: stateVector }).parse(request.query);
+    return collaboration.view({ ...ids, path: sourcePath(query.path) }, query.known, query.vector);
   });
   api.post(sharedRoute, async request => {
     const ids = stateParams.parse(request.params);
@@ -355,10 +394,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const ids = stateParams.parse(request.params);
     workspace.requireStateAccess(ids.project, ids.state, true);
     const body = z.object({ path, known: documentVersion, client: id,
-      update: z.string().max(768 * 1024).regex(base64).optional(), cursor: cursor.optional() }).parse(request.body);
+      update: z.string().max(768 * 1024).regex(base64).optional(), cursor: cursor.optional(), vector: stateVector }).parse(request.body);
     const key = { ...ids, path: sourcePath(body.path) };
     collaboration.heartbeat(key.project, { client: body.client, state: key.state, path: key.path, cursor: body.cursor, actor: request.access!.actor });
-    return body.update ? collaboration.sync(key, body.update, body.known) : collaboration.view(key, body.known);
+    return body.update ? collaboration.sync(key, body.update, body.known, body.vector) : collaboration.view(key, body.known, body.vector);
   });
   api.post(sharedRoute + '/publish', request => {
     const ids = stateParams.parse(request.params);
@@ -524,18 +563,35 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const lease = id.parse(request.headers['x-dualstate-lease']);
     const payload = z.object({ revision, checksum: z.string().regex(/^[0-9a-f]{64}$/).nullable(), outcome: checkOutcome }).strict()
       .parse(request.body);
-    return checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome);
+    const row = checks.leased(job, lease);
+    const result = checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome);
+    const target = checkTarget(row.report);
+    events.publish({ project: row.project });
+    try {
+      timeline.add({ project: row.project, actor: 'Isolated runner', action: 'checks_finished',
+        state: target?.state, report: target ? undefined : row.report, revision: row.revision });
+    } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }
+    return result;
+  });
+  function requireCurrentMaintainer(request: FastifyRequest, project: string) {
+    if (request.access?.admin) return;
+    const member = members.authenticate(request.headers.authorization);
+    if (!member || members.session(member).roles[project] !== 'maintainer') {
+      throw new InputError('Maintainer approval access is no longer active', 403);
+    }
+  }
+
+  api.post(integrationsRoute + '/:report/review', request => {
+    const { project, report } = reportParams.parse(request.params);
+    const body = z.object({ candidate: revision, decision: z.enum(['looks_good', 'needs_changes']) }).parse(request.body);
+    return workspace.reviewIntegration(project, report, body.candidate, body.decision, request.access!.actor,
+      () => requireCurrentMaintainer(request, project));
   });
   api.post('/api/projects/:project/integrations/:report/approve', request => {
     const { project, report } = reportParams.parse(request.params);
     const { candidate } = z.object({ candidate: revision }).parse(request.body);
     return workspace.approve(project, report, candidate, request.access!.actor, () => {
-      if (!request.access?.admin) {
-        const member = members.authenticate(request.headers.authorization);
-        if (!member || members.session(member).roles[project] !== 'maintainer') {
-          throw new InputError('Maintainer approval access is no longer active', 403);
-        }
-      }
+      requireCurrentMaintainer(request, project);
       checks.assertPassed(project, report, candidate);
     });
   });

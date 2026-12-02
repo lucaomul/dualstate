@@ -3,7 +3,7 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, IntegrationApproval, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, IntegrationApproval, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
@@ -202,7 +202,7 @@ export class Workspace {
         try { await git(repo, 'check-ref-format', 'refs/heads/' + source.branch); }
         catch { throw new InputError('Invalid source branch'); }
         try { await this.fetchSource(repo, source.url, source.branch); }
-        catch { throw new InputError('GitHub import failed. Check that the branch and repository are accessible and within import limits.', 422); }
+        catch { throw new InputError('Git import failed. Check that the public branch is accessible and within import limits.', 422); }
         const revision = await this.head(repo, 'refs/heads/main^{commit}');
         validateRemoteTree(await tree(repo, revision));
         this.db.exec('BEGIN');
@@ -385,12 +385,33 @@ export class Workspace {
     return { commits: commits.slice(0, limit), next: commits.length > limit ? offset + limit : null };
   }
 
-  async compare(project: string, left: string, right: string) {
-    const a = await this.stateInfo(project, this.stateRow(project, left));
-    const b = await this.stateInfo(project, this.stateRow(project, right));
+  async compare(project: string, left: string, right: string, path?: string) {
+    this.requireStateAccess(project, left);
+    this.requireStateAccess(project, right);
+    const [a, b] = await Promise.all([this.revision(project, left), this.revision(project, right)]);
     const repo = this.repo(project);
-    const base = (await git(repo, 'merge-base', a.head, b.head)).trim();
-    return { base, changes: await delta(repo, a.head, b.head) };
+    const base = (await git(repo, 'merge-base', a, b)).trim();
+    const [changes, leftChanges, rightChanges] = await Promise.all([
+      delta(repo, a, b), delta(repo, base, a), delta(repo, base, b),
+    ]);
+    const leftPaths = new Set(leftChanges.map(change => change.path));
+    const overlap = rightChanges.filter(change => leftPaths.has(change.path)).map(change => change.path);
+    let file: { path: string; left: string | null; right: string | null } | undefined;
+    if (path) {
+      sourcePath(path);
+      const [old, current] = await Promise.all([this.comparisonFile(repo, a, path), this.comparisonFile(repo, b, path)]);
+      file = { path, left: old, right: current };
+    }
+    return { base, changes, overlap, left: { head: a, changed: leftChanges.length }, right: { head: b, changed: rightChanges.length }, file };
+  }
+
+  private async comparisonFile(repo: string, revision: string, path: string) {
+    const file = (await tree(repo, revision)).find(item => item.path === path);
+    if (!file) return null;
+    if (!['100644', '100755'].includes(file.mode) || file.size > MAX_FILE) throw new InputError('One version exceeds the inline text comparison limit', 415);
+    const text = await git(repo, 'cat-file', 'blob', file.oid);
+    if (text.includes('\0') || text.includes('\uFFFD')) throw new InputError('Binary or non-UTF-8 versions cannot be compared inline', 415);
+    return text;
   }
 
   private async revision(project: string, id: string) {
@@ -874,6 +895,24 @@ export class Workspace {
     if (report.notes.length >= 100) throw new InputError('This integration has reached the note limit');
     report.notes.push({ text: content, at: new Date().toISOString(), actor });
     return this.update(project, report);
+  }
+
+  async reviewIntegration(project: string, id: string, revision: string, decision: IntegrationReview['decision'],
+    actor: IntegrationReview['actor'], authorize: () => void) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      if (report.approved || report.candidate !== revision || report.conflicts.length ||
+          await this.head(this.repo(project), 'main') !== report.stable) {
+        throw new InputError('Review the current clean integration candidate', 409);
+      }
+      await this.requireCurrentInputs(project, report);
+      authorize();
+      const current = this.integration(project, id);
+      const reviews = (current.reviews ?? []).filter(item => item.actor.id !== actor.id);
+      if (reviews.length >= 100) throw new InputError('This integration has reached the reviewer limit', 429);
+      current.reviews = [...reviews, { at: new Date().toISOString(), revision, decision, actor }];
+      return this.update(project, current);
+    });
   }
 
   async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], requireChecks?: () => void) {

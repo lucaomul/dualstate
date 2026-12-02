@@ -17,6 +17,16 @@ it('accepts canonical GitHub URLs and rejects unsupported transport and reposito
   expect(() => remoteSource('https://github.com/a/b', '--program')).toThrow();
 });
 
+it('allows bounded GitLab subgroups while rejecting alternate origins and traversal', () => {
+  expect(remoteSource('https://gitlab.com/group/subgroup/tool.git', 'main')).toEqual({
+    url: 'https://gitlab.com/group/subgroup/tool.git', branch: 'main',
+  });
+  for (const url of ['https://gitlab.com/group/../tool', 'https://gitlab.com/group//tool', 'https://gitlab.com/group/-/tool',
+    'https://gitlab.com.example/group/tool', 'https://gitlab.com/group/tool#readme', 'https://gitlab.com:443/group/tool']) {
+    expect(() => remoteSource(url, 'main')).toThrow();
+  }
+});
+
 it('checks tree size, modes, and portable path collisions', () => {
   expect(() => validateRemoteTree([{ path: 'example.ts', mode: '100644', size: 12 }])).not.toThrow();
   expect(() => validateRemoteTree([{ path: 'link', mode: '120000', size: 12 }])).toThrow('regular files');

@@ -38,8 +38,13 @@ test('named collaborators merge offline edits, see selections, and commit explic
     await q.keyboard.insertText('/* from Lee */ ');
     await expect(p.locator('.view-lines')).toContainText('from Jo');
     await expect(q.locator('.view-lines')).toContainText('from Lee');
+    await expect(q.getByText(/Retrying…/)).toBeVisible();
+    await q.reload();
+    await expect(q.locator('.view-lines')).toContainText('from Lee');
     await q.unrouteAll({ behavior: 'wait' });
     await Promise.all([expect(p.locator('.view-lines')).toContainText('from Lee'), expect(q.locator('.view-lines')).toContainText('from Jo')]);
+    await surface(q).focus();
+    await q.keyboard.press('Control+End');
     await expect(p.locator('.shared-cursor').first()).toBeVisible();
     const endpoint = base + '/states/' + state.id + '/file?path=example.ts';
     expect((await (await a.request.get(endpoint, { headers: authorization })).json()).revision).toBe(state.head);

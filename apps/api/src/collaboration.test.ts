@@ -116,3 +116,22 @@ it('debounces saved Git revisions into analysis and shows scoped downstream noti
     expect(timeline.filter((item: { action: string }) => item.action === 'state_created')).toHaveLength(2);
   } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
 }, 18_000);
+
+it('sends a bounded incremental update for a client with an older state vector', () => {
+  const collab = new Collaboration(':memory:');
+  const writer = new Y.Doc();
+  const observer = new Y.Doc();
+  const key = { project: 'project', state: 'state', path: 'file.ts' };
+  try {
+    const room = collab.open(key, 'a'.repeat(50_000));
+    for (const doc of [writer, observer]) Y.applyUpdate(doc, Buffer.from(room.update!, 'base64'));
+    const vector = Y.encodeStateVector(observer);
+    writer.getText('source').insert(10, 'new');
+    const revision = collab.sync(key, Buffer.from(Y.encodeStateAsUpdate(writer, vector)).toString('base64'), room.version);
+    const patch = collab.view(key, room.version, Buffer.from(vector).toString('base64'));
+    expect(patch.update!.length).toBeLessThan(128);
+    Y.applyUpdate(observer, Buffer.from(patch.update!, 'base64'));
+    expect(observer.getText('source').toString()).toBe(writer.getText('source').toString());
+    expect(collab.view(key, revision.version).update).toBeNull();
+  } finally { writer.destroy(); observer.destroy(); collab.close(); }
+});
