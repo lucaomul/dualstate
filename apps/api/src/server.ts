@@ -97,6 +97,15 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const body = z.object({ archived: z.boolean(), revision }).parse(request.body);
     return workspace.archive(project, state, body.archived, body.revision);
   });
+  api.post('/api/projects/:project/states/:state/rebase', request => {
+    const { project, state } = stateParams.parse(request.params);
+    return workspace.previewRebase(project, state);
+  });
+  api.post('/api/projects/:project/states/:state/rebase/copy', request => {
+    const { project, state } = stateParams.parse(request.params);
+    const { preview, name, owner } = stateDetails.extend({ preview: id }).parse(request.body);
+    return workspace.copyRebase(project, state, preview, name, owner);
+  });
   api.get('/api/projects/:project/states/:state/history', request => {
     const { project, state } = stateParams.parse(request.params);
     const { offset, limit } = z.object({
@@ -163,9 +172,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text);
   });
+  api.get('/api/projects/:project/integrations/:report/diff', request => {
+    const { project, report } = reportParams.parse(request.params);
+    return workspace.candidatePatch(project, report, z.object({ path }).parse(request.query).path);
+  });
   api.post('/api/projects/:project/integrations/:report/resolve', request => {
     const { project, report } = reportParams.parse(request.params);
-    const { edits } = z.object({ edits: z.array(z.object({ path, content })).min(1).max(12) }).parse(request.body);
+    const { edits } = z.object({ edits: z.array(z.union([
+      z.object({ path, content }).strict(),
+      z.object({ path, use: z.enum(['candidate', 'incoming', 'delete']) }).strict(),
+    ])).min(1).max(12) }).parse(request.body);
     return workspace.resolveIntegration(project, report, edits);
   });
   api.post('/api/projects/:project/integrations/:report/approve', request => {

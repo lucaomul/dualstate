@@ -3,7 +3,7 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, Project, ProjectOrigin, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
 import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, sourcePath, tree } from './git.ts';
 
@@ -42,6 +42,10 @@ export class Workspace {
       CREATE TABLE IF NOT EXISTS states(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, owner TEXT NOT NULL, base TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS states_project ON states(project);
       CREATE TABLE IF NOT EXISTS state_archives(id TEXT PRIMARY KEY REFERENCES states(id));
+
+      CREATE TABLE IF NOT EXISTS state_rebases(
+        state TEXT PRIMARY KEY REFERENCES states(id), report TEXT NOT NULL, copy TEXT REFERENCES states(id)
+      );
       CREATE TABLE IF NOT EXISTS integrations(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), report TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS integrations_project ON integrations(project);
     `);
@@ -164,17 +168,89 @@ export class Workspace {
     });
   }
 
+  private async createWorktreeState(project: string, name: string, owner: string, base: string, head = base, copiedFrom?: string) {
+    const count = this.db.prepare('SELECT count(*) AS count FROM states WHERE project=?').get(project);
+    if (Number(count?.count) >= 12) throw new InputError('This project has reached the state limit');
+    const repo = this.repo(project);
+    const row = { id: randomUUID(), name, owner, base };
+    const folder = this.work(project, row.id);
+    await mkdir(join(this.root, project, 'work'), { recursive: true });
+    await git(repo, 'worktree', 'add', '-b', branch(row.id), folder, head);
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('INSERT INTO states VALUES (?,?,?,?,?)').run(row.id, project, name, owner, base);
+      if (copiedFrom) this.db.prepare('UPDATE state_rebases SET copy=? WHERE state=?').run(row.id, copiedFrom);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      await git(repo, 'worktree', 'remove', '--force', folder);
+      await git(repo, 'branch', '-D', branch(row.id));
+      throw error;
+    }
+    return this.stateInfo(project, row);
+  }
+
   async createState(project: string, name: string, owner: string) {
     this.requireProject(project);
+    return this.mutation(project, async () =>
+      this.createWorktreeState(project, name, owner, await this.head(this.repo(project), 'main')));
+  }
+
+  private storedRebase(source: string) {
+    const row = this.db.prepare('SELECT report,copy FROM state_rebases WHERE state=?').get(source);
+    return row ? { report: JSON.parse(String(row.report)) as RebasePreview, copy: row.copy as string | null } : undefined;
+  }
+
+  async previewRebase(project: string, id: string): Promise<RebasePreview> {
+    const source = this.stateRow(project, id);
     return this.mutation(project, async () => {
-      const count = this.db.prepare('SELECT count(*) AS count FROM states WHERE project=?').get(project);
-      if (Number(count?.count) >= 12) throw new InputError('This project has reached the state limit');
+      this.requireActive(id);
       const repo = this.repo(project);
-      const row = { id: randomUUID(), name, owner, base: await this.head(repo, 'main') };
-      await mkdir(join(this.root, project, 'work'), { recursive: true });
-      await git(repo, 'worktree', 'add', '-b', branch(row.id), this.work(project, row.id), row.base);
-      this.db.prepare('INSERT INTO states VALUES (?,?,?,?,?)').run(row.id, project, name, owner, row.base);
-      return this.stateInfo(project, row);
+      const stable = await this.head(repo, 'main');
+      if (source.base === stable) throw new InputError('This state already uses the current stable base', 409);
+      const head = await this.revision(project, id);
+      const existing = this.storedRebase(id);
+      if (existing?.report.stable === stable && existing.report.head === head) return existing.report;
+      const report: RebasePreview = { id: randomUUID(), source: id, base: source.base, head, stable,
+        candidate: null, conflicts: [], details: [], changes: [] };
+      const folder = this.work(project, report.id);
+      await git(repo, 'worktree', 'add', '--detach', folder, head);
+      try {
+        try {
+          await git(folder, 'rebase', '--onto', stable, source.base);
+          report.candidate = await this.head(folder, 'HEAD');
+          report.changes = await delta(repo, stable, report.candidate);
+        } catch (issue) {
+          report.conflicts = (await git(folder, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean);
+          if (!report.conflicts.length) throw issue;
+          report.details = await this.conflictDetails(folder, report.conflicts);
+        }
+        const ref = 'refs/dualstate/rebases/' + id;
+        if (report.candidate) await git(repo, 'update-ref', ref, report.candidate);
+        else await git(repo, 'update-ref', '-d', ref);
+      } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
+      this.db.prepare('INSERT OR REPLACE INTO state_rebases VALUES (?,?,NULL)').run(id, JSON.stringify(report));
+      return report;
+    });
+  }
+
+  async copyRebase(project: string, id: string, preview: string, name: string, owner: string) {
+    this.stateRow(project, id);
+    return this.mutation(project, async () => {
+      this.requireActive(id);
+      const stored = this.storedRebase(id);
+      if (!stored || stored.report.id !== preview || !stored.report.candidate) {
+        throw new InputError('Build a clean rebase preview first', 409);
+      }
+      const { report } = stored;
+      if (stored.copy) return this.stateInfo(project, this.stateRow(project, stored.copy));
+      const repo = this.repo(project);
+      if (await this.head(repo, 'main') !== report.stable || await this.revision(project, id) !== report.head) {
+        throw new InputError('Stable or the source state advanced. Build a fresh rebase preview.', 409);
+      }
+      const candidate = await this.head(repo, 'refs/dualstate/rebases/' + id);
+      if (candidate !== report.candidate) throw new InputError('Build a fresh rebase preview', 409);
+      return this.createWorktreeState(project, name, owner, report.stable, candidate, id);
     });
   }
 
@@ -478,6 +554,18 @@ export class Workspace {
     return [...details.values()];
   }
 
+  private async applyResolution(folder: string, edit: ConflictResolution) {
+    if ('content' in edit) {
+      await this.write(folder, edit.path, edit.content);
+    } else if (edit.use === 'delete') {
+      await git(folder, 'rm', '--force', '--', edit.path);
+      return;
+    } else {
+      await git(folder, 'checkout', edit.use === 'candidate' ? '--ours' : '--theirs', '--', edit.path);
+    }
+    await git(folder, 'add', '-f', '--', edit.path);
+  }
+
   async preview(project: string, ids: string[], selected: Record<string, string[]> = {}) {
     this.requireProject(project);
     return this.mutation(project, async () => {
@@ -522,8 +610,7 @@ export class Workspace {
           if (edits.length !== conflicts.length || edits.some(edit => !conflicts.includes(edit.path))) {
             throw new InputError('The conflict set changed during replay. Create a fresh preview.', 409);
           }
-          for (const edit of edits) await this.write(folder, edit.path, edit.content);
-          await git(folder, 'add', '-f', '--', ...edits.map(edit => edit.path));
+          for (const edit of edits) await this.applyResolution(folder, edit);
           await git(folder, 'commit', '-m', 'Resolve integration conflicts');
         }
       }
@@ -538,18 +625,44 @@ export class Workspace {
     return publicIntegration(report);
   }
 
+  async candidatePatch(project: string, id: string, path: string) {
+    sourcePath(path);
+    const report = this.integration(project, id);
+    if (!report.candidate) throw new InputError('Build a clean candidate before reviewing its patch', 409);
+    try {
+      const diff = await git(this.repo(project), 'diff', '--no-ext-diff', '--no-textconv',
+        report.stable, report.candidate, '--', path);
+      if (Buffer.byteLength(diff) > 512 * 1024) throw new InputError('Diff exceeds the inline review limit', 413);
+      return { diff };
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        throw new InputError('Diff exceeds the inline review limit', 413);
+      }
+      throw error;
+    }
+  }
+
   async resolveIntegration(project: string, id: string, edits: ConflictResolution[]) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
-      if (!report.conflictedState || !report.conflictDetails || report.conflictDetails.length !== report.conflicts.length ||
-          report.conflictDetails.some(detail => !detail.versions.some(version => version.side === 'incoming' && version.content !== null) ||
-            !detail.versions.some(version => version.side === 'candidate' && version.content !== null))) {
-        throw new InputError('Inline resolution requires bounded text on both sides of each conflict', 409);
+      if (!report.conflictedState || !report.conflictDetails || report.conflictDetails.length !== report.conflicts.length) {
+        throw new InputError('Build a preview with at most 12 conflicts before attempting inline resolution', 409);
       }
-      if (edits.length !== report.conflicts.length || new Set(edits.map(edit => sourcePath(edit.path))).size !== edits.length ||
-          edits.some(edit => !report.conflicts.includes(edit.path) ||
-            Buffer.byteLength(edit.content) > MAX_FILE || edit.content.includes('\0'))) {
-        throw new InputError('Provide valid text for every conflicting path');
+      const details = new Map(report.conflictDetails.map(detail => [detail.path, detail]));
+      if (edits.length !== report.conflicts.length || new Set(edits.map(edit => sourcePath(edit.path))).size !== edits.length) {
+        throw new InputError('Provide one resolution for every conflicting path');
+      }
+      for (const edit of edits) {
+        const detail = details.get(edit.path);
+        if (!detail) throw new InputError('Only conflicting paths can be resolved');
+        if ('content' in edit) {
+          if (!detail.versions.some(version => version.content !== null) ||
+              Buffer.byteLength(edit.content) > MAX_FILE || edit.content.includes('\0')) {
+            throw new InputError('Manual resolution is available for bounded UTF-8 text conflicts');
+          }
+        } else if (edit.use !== 'delete' && !detail.versions.some(version => version.side === edit.use)) {
+          throw new InputError('The selected version is absent. Choose remove file to resolve to a deletion.');
+        }
       }
       if (await this.head(this.repo(project), 'main') !== report.stable) {
         throw new InputError('Stable advanced. Create a fresh preview.', 409);

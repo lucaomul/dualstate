@@ -1,12 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApi } from './server.ts';
-import { sourcePath } from './git.ts';
+import { git, sourcePath } from './git.ts';
 import { analyze } from './impact.ts';
 import { readZip } from './archive.ts';
-import type { Impact, Integration, Project, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { Impact, Integration, Project, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 
 let root: string;
 let api: Awaited<ReturnType<typeof createApi>>;
@@ -93,6 +93,83 @@ describe('Git-backed workflow', () => {
     expect((await ok<SourceFile>('GET', url + '/states/stable/file?path=src/contract.ts')).content).toContain('= 4;');
     expect((await req('POST', endpoints + '/resolve', resolve('src/contract.ts'))).statusCode).toBe(409);
   }, 20_000);
+
+  it('keeps a binary Git stage and resolves a delete/modify conflict without decoding the blob', async () => {
+    const { project, url, a, b } = await fixture();
+    const name = 'asset.bin';
+    const aPrefix = url + '/states/' + a.id;
+    const bPrefix = url + '/states/' + b.id;
+    const first = Buffer.from([0, 0xFE, 1]);
+    const second = Buffer.from([0, 0xFF, 2]);
+    for (const [state, bytes] of [[a, first], [b, second]] as const) {
+      const folder = join(root, project.id, 'work', state.id);
+      await writeFile(join(folder, name), bytes);
+      await git(folder, 'add', '--', name);
+      await git(folder, 'commit', '-m', 'Add binary asset');
+    }
+    const preview = await ok<Integration>('POST', url + '/integrations', { states: [a.id, b.id] });
+    expect(preview.conflictDetails?.[0].versions).toEqual([
+      { side: 'candidate', content: null }, { side: 'incoming', content: null },
+    ]);
+    const result = await ok<Integration>('POST', url + '/integrations/' + preview.id + '/resolve', { edits: [{ path: name, use: 'incoming' }] });
+    await ok('POST', url + '/integrations/' + result.id + '/approve', { candidate: result.candidate });
+    const repo = join(root, project.id, 'git');
+    const readOid = async (rev: string, file: string) => (await git(repo, 'rev-parse', rev + ':' + file)).trim();
+    expect(await readOid('main', name)).toBe(await readOid('state/' + b.id, name));
+    expect((await ok<{ diff: string }>('GET', url + '/integrations/' + result.id + '/diff?path=asset.bin')).diff).toMatch(/Binary files/);
+
+    const tracked = 'obsolete.txt';
+    const stable = await ok<Project>('GET', url);
+    const setup = await ok<State>('POST', url + '/states', { name: 'Introduce file', owner: 'Tester' });
+    await ok('PUT', url + '/states/' + setup.id + '/file', { path: tracked, content: 'original\n', revision: stable.stable });
+    const seed = await ok<Integration>('POST', url + '/integrations', { states: [setup.id] });
+    await ok('POST', url + '/integrations/' + seed.id + '/approve', { candidate: seed.candidate });
+    const deleting = await ok<State>('POST', url + '/states', { name: 'Delete file', owner: 'Tester' });
+    const editing = await ok<State>('POST', url + '/states', { name: 'Edit file', owner: 'Tester' });
+    await ok('POST', url + '/states/' + deleting.id + '/file-operation', { operation: 'delete', path: tracked, revision: deleting.head, preview: false });
+    await ok('PUT', url + '/states/' + editing.id + '/file', { path: tracked, content: 'edited\n', revision: editing.head });
+    const conflict = await ok<Integration>('POST', url + '/integrations', { states: [deleting.id, editing.id] });
+    expect(conflict.conflictDetails?.[0].versions.map(version => version.side)).toEqual(['base', 'incoming']);
+    expect((await req('POST', url + '/integrations/' + conflict.id + '/resolve', { edits: [{ path: tracked, use: 'candidate' }] })).statusCode).toBe(400);
+    const deletion = await ok<Integration>('POST', url + '/integrations/' + conflict.id + '/resolve', { edits: [{ path: tracked, use: 'delete' }] });
+    expect((await ok<string[]>('GET', url + '/states/stable/files')).includes(tracked)).toBe(true);
+    await ok('POST', url + '/integrations/' + deletion.id + '/approve', { candidate: deletion.candidate });
+    expect(await ok<string[]>('GET', url + '/states/stable/files')).not.toContain(tracked);
+    expect(await ok<string[]>('GET', aPrefix + '/files')).toContain(name);
+    expect(await ok<string[]>('GET', bPrefix + '/files')).toContain(name);
+  }, 30_000);
+
+  it('rebases a detached preview, reports conflicts, and creates a copy without moving source or stable', async () => {
+    const { project, url, a, b } = await fixture();
+    const update = await ok<State>('POST', url + '/states', { name: 'Stable update', owner: 'Maintainer' });
+    const endpoints = (state: State) => url + '/states/' + state.id;
+    const save = (state: State, path: string, content: string, revision = state.head) =>
+      ok<SourceFile>('PUT', endpoints(state) + '/file', { path, content, revision });
+    expect((await req('POST', endpoints(a) + '/rebase')).statusCode).toBe(409);
+    const originalA = await save(a, 'src/feature.ts', 'export const feature = true;\n');
+    const originalB = await save(b, 'src/contract.ts', 'export const limit: number = 3;\n');
+    await save(update, 'src/contract.ts', 'export const limit: number = 2;\n');
+    const integration = await ok<Integration>('POST', url + '/integrations', { states: [update.id] });
+    await ok('POST', url + '/integrations/' + integration.id + '/approve', { candidate: integration.candidate });
+    const conflicted = await ok<RebasePreview>('POST', endpoints(b) + '/rebase');
+    expect(conflicted).toMatchObject({ candidate: null, conflicts: ['src/contract.ts'], head: originalB.revision });
+    expect(conflicted.details[0].versions).toHaveLength(3);
+
+    const stale = await ok<RebasePreview>('POST', endpoints(a) + '/rebase');
+    const updated = await save(a, 'src/feature.ts', 'export const feature = false;\n', originalA.revision);
+    const createCopy = (preview: string) => ({ preview, name: 'Feature on stable', owner: a.owner });
+    expect((await req('POST', endpoints(a) + '/rebase/copy', createCopy(stale.id))).statusCode).toBe(409);
+    const preview = await ok<RebasePreview>('POST', endpoints(a) + '/rebase');
+    expect(preview.changes).toEqual([{ path: 'src/feature.ts', status: 'A' }]);
+    expect(preview.stable).toBe(integration.candidate);
+    const copy = await ok<State>('POST', endpoints(a) + '/rebase/copy', createCopy(preview.id));
+    expect(copy).toMatchObject({ base: preview.stable, head: preview.candidate, changes: preview.changes });
+    expect((await ok<State>('POST', endpoints(a) + '/rebase/copy', createCopy(preview.id))).id).toBe(copy.id);
+    const after = await ok<Project>('GET', url);
+    expect(after.stable).toBe(integration.candidate);
+    expect(after.states.find(state => state.id === a.id)).toMatchObject({ base: project.stable, head: updated.revision });
+    expect((await ok<SourceFile>('GET', endpoints(copy) + '/file?path=src/contract.ts')).content).toContain('= 2;');
+  }, 30_000);
 
   it('rejects stale approvals and integrates only the freshly approved candidate', async () => {
     const { project, url, a, b } = await fixture();

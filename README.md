@@ -13,6 +13,14 @@ npm run dev
 
 Open [the workspace](http://localhost:3000). Create a project in **Sources & Imports**, upload a ZIP, or import a branch by HTTPS GitHub URL. The read-only Git import preserves the source commit SHA and starts managed stable at that commit. Select the optional TypeScript example to start with a contract and a consumer. Create two states, then open a file from one state in **Code Studio**. **Analyze draft** compares the staged change with the state's base. **Accept & save** commits the draft on that state alone. The **Rename or delete** action also previews impact before committing a file operation. Drafts are stored in the current browser and can be discarded in Code Studio. **Integration Sandbox** previews selected states or files against stable. **Alignment Room** shows bounded base, candidate and incoming text for merge conflicts and records proposed resolutions. For supported text conflicts, enter the resolved source in **Integration Sandbox** to build a fresh candidate. Approval updates the managed local `main` ref if the reviewed revisions remain current and supported static checks pass.
 
+### Review and navigation
+
+- Press **Ctrl+K** or **Cmd+K** to open pages and look up files on the selected state. Code Studio links can be reloaded and shared with users who already have workspace access.
+- Select an impact node to inspect its dependencies and consumers. Open the source from the inspector when you want to switch to Code Studio.
+- Press **Ctrl+S** or **Cmd+S** inside the editor to analyze an unreviewed draft. After review, the same shortcut saves the draft to its state.
+- Reorder the states in Integration Sandbox to control merge order. Review the candidate’s per-file Git diff before opening approval. For conflicted files, choose a Git stage, remove the file, or enter replacement text when a bounded text version is available.
+- If stable has advanced, preview a rebase from **Independent States**. A clean replay can be opened as a new state that preserves the source state and stable.
+
 ```sh
 npm run lint
 npm run typecheck

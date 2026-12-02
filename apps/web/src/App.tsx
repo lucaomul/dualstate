@@ -1,8 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowRight, Box, Braces, CheckCircle2, Circle, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, Play, Plus, Settings, Users } from 'lucide-react';
+import { Activity, ArrowDown, ArrowRight, ArrowUp, Box, Braces, CheckCircle2, Circle, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, Menu, PanelLeft, Play, Plus, Search, Settings, Users, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { AnalysisJob, Change, FileOperation, Impact, Integration, Project, SourceFile, State, StateHistory } from '../../../packages/shared/src/index';
+import { CommandMenu } from './CommandMenu';
+import type { Command } from './CommandMenu';
+import { ConflictReview } from './ConflictReview';
+import { RebasePanel } from './RebasePanel';
+import { ConfirmDialog } from './ConfirmDialog';
+import { href, readLocation } from './navigation';
+import type { Location, Page } from './navigation';
 import { api, subscribeToWorkspace } from './api';
 import { readDrafts, writeDraft } from './drafts';
 import type { EditorDraft } from './drafts';
@@ -14,7 +21,6 @@ const nav = [
   ['Impact Intelligence', Layers3], ['Independent States', GitBranch], ['Alignment Room', Users],
   ['Integration Sandbox', Box], ['Sources & Imports', Database], ['Settings', Settings],
 ] as const;
-type Page = typeof nav[number][0];
 const short = (sha?: string) => sha?.slice(0, 8) ?? '—';
 const stateUrl = (p: string, s: string) => '/projects/' + p + '/states/' + s;
 
@@ -33,10 +39,38 @@ function Changes({ changes, open }: { changes: Change[]; open?: (path: string) =
 
 export function App() {
   const client = useQueryClient();
-  const [page, setPage] = useState<Page>('Live Workspace');
-  const [projectId, setProjectId] = useState('');
-  const [stateId, setStateId] = useState('');
-  const [selectedFile, setSelectedFile] = useState('');
+  const [location, setLocation] = useState(readLocation);
+  const { page, project: projectId, state: stateId = '', file: selectedFile = '' } = location;
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [approvalId, setApprovalId] = useState('');
+  const [connection, setConnection] = useState<'connecting' | 'live' | 'polling'>('connecting');
+  const [tokenEpoch, setTokenEpoch] = useState(0);
+  useEffect(() => {
+    const sync = () => { setLocation(readLocation()); setMobileNav(false); };
+    window.addEventListener('popstate', sync);
+    window.addEventListener('hashchange', sync);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNav(false);
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault(); setQuickOpen(current => !current);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('popstate', sync);
+      window.removeEventListener('hashchange', sync);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  function navigate(next: Location) {
+    const link = href(next);
+    if (link !== window.location.hash) history.pushState(null, '', link);
+    setLocation(next);
+    setMobileNav(false);
+    setError('');
+  }
   const [theme, setTheme] = useState(localStorage.getItem('dualstate-theme') === 'neon' ? 'neon' : 'executive');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -45,15 +79,26 @@ export function App() {
   const [selectedPaths, setSelectedPaths] = useState<Record<string, string[]>>({});
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('dualstate-theme', theme); }, [theme]);
   const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects'), refetchInterval: 15_000 });
-  const project = projects.data?.find(row => row.id === projectId) ?? projects.data?.[0];
+  const project = projectId ? projects.data?.find(row => row.id === projectId) : projects.data?.[0];
   const liveStates = project?.states.filter(row => !row.archived) ?? [];
-  const state = project?.states.find(row => row.id === stateId && (page === 'Code Studio' || !row.archived)) ?? liveStates[0];
+  const integrationOrder = selectedStates.filter(id => liveStates.some(row => row.id === id));
+  const requestedState = project?.states.find(row => row.id === stateId);
+  const state = page === 'Code Studio' && stateId ? requestedState
+    : requestedState && !requestedState.archived ? requestedState : liveStates[0];
   const base = project ? '/projects/' + project.id : '';
   const integrations = useQuery({
     queryKey: ['integrations', project?.id], queryFn: () => api<Integration[]>(base + '/integrations'),
     enabled: Boolean(project), refetchInterval: 15_000,
   });
   const integration = integrations.data?.find(row => row.id === integrationId) ?? integrations.data?.[0];
+  const stale = Boolean(integration && !integration.approved && (project?.stable !== integration.stable ||
+    integration.states.some(input => !liveStates.some(row => row.id === input.id && row.head === input.head))));
+  const canApprove = Boolean(integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
+    !integration.approved && !stale);
+  const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
+  const quickFiles = useQuery({ queryKey: ['quick-files', project?.id, quickBranch, state?.head, project?.stable],
+    enabled: quickOpen && Boolean(project), queryFn: () => api<string[]>(stateUrl(project!.id, quickBranch) + '/files'),
+    staleTime: 30_000 });
   const jobKey = ['analysis', project?.id, state?.id, state?.head];
   const job = useQuery({ queryKey: jobKey,
     queryFn: () => api<AnalysisJob | null>(stateUrl(project!.id, state!.id) + '/analysis-jobs/latest'),
@@ -66,7 +111,7 @@ export function App() {
   useEffect(() => subscribeToWorkspace(() => {
     void client.invalidateQueries({ queryKey: ['projects'] });
     void client.invalidateQueries({ queryKey: ['integrations'] });
-  }), [client]);
+  }, setConnection), [client, tokenEpoch]);
 
   async function action(label: string, work: () => Promise<unknown>) {
     setError(''); setBusy(label);
@@ -74,8 +119,10 @@ export function App() {
     finally { setBusy(''); }
   }
 
-  function go(next: Page) { setError(''); setPage(next); }
-  function openFile(id: string, path: string) { setStateId(id); setSelectedFile(path); go('Code Studio'); }
+  function go(next: Page) { navigate({ page: next, project: project?.id, state: stateId || state?.id }); }
+  function openFile(id: string, path: string) { navigate({ page: 'Code Studio', project: project?.id, state: id, file: path || undefined }); }
+  function setStateId(id: string) { navigate({ page, project: project?.id, state: id }); }
+  function setSelectedFile(path: string) { navigate({ ...location, project: project?.id, state: stateId || state?.id || 'stable', file: path || undefined }); }
   function analyzeState() {
     if (!project || !state) return;
     void action('Queuing analysis…', async () => {
@@ -85,7 +132,8 @@ export function App() {
   }
 
   function selectProject(id: string) {
-    setProjectId(id); setStateId(''); setSelectedFile(''); setSelectedStates([]); setSelectedPaths({}); setIntegrationId('');
+    navigate({ page, project: id });
+    setSelectedStates([]); setSelectedPaths({}); setIntegrationId(''); setApprovalId('');
   }
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
@@ -101,7 +149,7 @@ export function App() {
             { path: 'src/contract.ts', content: 'export interface Session { userId: string }\n' },
             { path: 'src/user.ts', content: "import type { Session } from './contract';\nexport const identity = (session: Session) => session.userId;\n" },
           ] : [] });
-      await refresh(); selectProject(created.id); go('Independent States'); form.reset();
+      await refresh(); navigate({ page: 'Independent States', project: created.id }); form.reset();
     });
   }
 
@@ -111,7 +159,7 @@ export function App() {
     const values = Object.fromEntries(new FormData(form));
     await action('Importing GitHub snapshot…', async () => {
       const created = await api<Project>('/import/git', 'POST', values);
-      await refresh(); selectProject(created.id); go('Project Overview'); form.reset();
+      await refresh(); navigate({ page: 'Project Overview', project: created.id }); form.reset();
     });
   }
 
@@ -128,27 +176,56 @@ export function App() {
   function createIntegration() {
     void action('Building candidate…', async () => {
       const created = await api<Integration>(base + '/integrations', 'POST', {
-        states: selectedStates, selected: Object.fromEntries(Object.entries(selectedPaths).filter(([id]) => selectedStates.includes(id))),
+        states: integrationOrder, selected: Object.fromEntries(Object.entries(selectedPaths).filter(([id]) => integrationOrder.includes(id))),
       });
       await refresh(); setIntegrationId(created.id);
     });
   }
 
+  function moveState(id: string, delta: number) {
+    const order = [...integrationOrder];
+    const index = order.indexOf(id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= order.length) return;
+    [order[index], order[target]] = [order[target], order[index]];
+    setSelectedStates(order);
+  }
+
+  const commands: Command[] = quickOpen ? [
+    ...nav.map(([title, Icon]) => ({ id: title, label: title, group: 'Navigate', icon: <Icon size={16} />, run: () => go(title) })),
+    ...(state && !busy && !activeJob ? [{ id: 'run-analysis', label: 'Run analysis for ' + state.name, group: 'Action',
+      icon: <Play size={16} />, run: analyzeState }] : []),
+    ...(quickFiles.data ?? []).map(path => ({ id: 'file:' + path, label: path, group: 'Source file', icon: <FileCode2 size={16} />,
+      run: () => openFile(quickBranch, path) })),
+  ] : [];
+
   return <div className="shell">
+    <a className="skip-link" href="#main-content" onClick={event => {
+      event.preventDefault(); document.getElementById('main-content')?.focus();
+    }}>Skip to workspace</a>
     <header className="top">
-      <a className="brand" href="#" onClick={event => { event.preventDefault(); go('Live Workspace'); }}><span className="logo" />DualState</a>
+      <a className="brand" href={href({ page: 'Live Workspace', project: project?.id })} onClick={event => { event.preventDefault(); go('Live Workspace'); }}><span className="logo" />DualState</a>
       <label className="project-select">Project<select aria-label="Project" value={project?.id ?? ''} disabled={!projects.data?.length} onChange={event => selectProject(event.target.value)}>
         {!projects.data?.length && <option value="">No project</option>}{projects.data?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
       </select></label>
       <div className="stable"><GitBranch size={16} /><span><small>Stable branch</small>main</span></div>
-      <div className="top-right"><span className="status"><i />{project ? 'Workspace connected' : 'Workspace'}</span><button aria-label="Settings" className="icon" onClick={() => go('Settings')}><Settings size={19} /></button></div>
+      <div className="top-right">
+        <button className="quick-launch" aria-keyshortcuts="Control+k Meta+k" onClick={() => setQuickOpen(true)}>
+          <Search size={16} /><span>Quick switch</span><kbd aria-hidden="true">Ctrl K</kbd>
+        </button>
+        <span className="status" data-connection={connection}><i />{connection === 'live' ? 'Live updates' : connection === 'polling' ? 'Refreshing periodically' : 'Connecting'}</span>
+        <button aria-label="Settings" className="icon header-settings" onClick={() => go('Settings')}><Settings size={18} /></button>
+        <button className="icon mobile-toggle" aria-label={mobileNav ? 'Close navigation' : 'Open navigation'} aria-expanded={mobileNav}
+          aria-controls="workspace-menu" onClick={() => setMobileNav(!mobileNav)}>{mobileNav ? <X size={20} /> : <Menu size={20} />}</button>
+      </div>
     </header>
-    <aside className="sidebar"><nav aria-label="Workspace">{nav.map(([title, Icon]) =>
+    {mobileNav && <button className="nav-scrim" aria-label="Dismiss navigation" tabIndex={-1} onClick={() => setMobileNav(false)} />}
+    <aside className={'sidebar' + (mobileNav ? ' is-open' : '')}><nav aria-label="Workspace" id="workspace-menu">{nav.map(([title, Icon]) =>
       <button key={title} aria-current={page === title ? 'page' : undefined} onClick={() => go(title)}><Icon size={17} />{title}</button>)}</nav>
       <div className="sidebar-footer"><strong>DualState</strong><span>Multiple truths.<br />One controlled integration.</span></div>
     </aside>
-    <main>
-      <div className="page-header"><div><h1>{page}</h1>{page === 'Live Workspace' && <p>Parallel development, impact analysis, and controlled integration.</p>}</div>
+    <main id="main-content" tabIndex={-1}>
+      <div className="page-header"><div>{page === 'Live Workspace' && state && <div className="page-context"><GitBranch size={13} /><span>Selected state {state.name} · {short(state.head)}</span></div>}<h1>{page}</h1>{page === 'Live Workspace' && <p>Parallel development, impact analysis, and controlled integration.</p>}</div>
         {page === 'Live Workspace' && <div className="actions">
           <button disabled={!state || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button>
           <button onClick={() => go('Alignment Room')}><Users size={15} /> Open Alignment Room</button>
@@ -168,11 +245,14 @@ export function App() {
       </>}
       {projects.error && page !== 'Settings' && <Notice error>{projects.error.message} <button onClick={() => go('Settings')}>Access settings</button></Notice>}
       {projects.isPending && <Notice>Loading workspace…</Notice>}
+      {projectId && projects.isSuccess && !project && <Notice error>The linked project is unavailable. Select another project from the workspace header.</Notice>}
+      {page === 'Code Studio' && project && stateId && stateId !== 'stable' && !state &&
+        <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
       {page === 'Settings' ? <div className="stack">
         <Panel title="Appearance"><div className="actions"><button aria-pressed={theme === 'executive'} onClick={() => setTheme('executive')}>Executive Monochrome</button><button aria-pressed={theme === 'neon'} onClick={() => setTheme('neon')}>Neon Developer</button></div></Panel>
         <Panel title="Workspace access"><form className="actions" onSubmit={event => {
           event.preventDefault(); const data = new FormData(event.currentTarget);
-          sessionStorage.setItem('dualstate-token', String(data.get('token'))); void refresh(); event.currentTarget.reset();
+          sessionStorage.setItem('dualstate-token', String(data.get('token'))); setTokenEpoch(value => value + 1); void refresh(); event.currentTarget.reset();
         }}><label>Access token<input name="token" type="password" autoComplete="off" /></label><button>Apply token</button></form></Panel>
         <Panel title="Analysis capabilities"><p>JavaScript and TypeScript source analysis. Repository commands and automated tests require an isolated runner and are unavailable.</p></Panel>
       </div> : page === 'Sources & Imports' ? <div className="stack"><Panel title="New project"><form className="form" onSubmit={createProject}>
@@ -189,23 +269,40 @@ export function App() {
       <p className="muted">Imports one accessible GitHub branch at its current commit. Symlinks and submodules are excluded.</p>
     </form></Panel></div> : !project ? !projects.isPending && <Panel title="Start a workspace"><p>Create a project or import a source archive to begin.</p><button className="primary" onClick={() => go('Sources & Imports')}><Plus size={16} /> Add project</button></Panel>
       : page === 'Live Workspace' ? <>
+        {liveStates.length > 1 && <div className="mobile-state-picker" role="group" aria-label="Active development state">
+          {liveStates.map((row, index) => <button key={row.id} className={'state-choice accent-' + index % 2}
+            aria-pressed={row.id === state?.id} onClick={() => setStateId(row.id)}>
+            <GitBranch size={14} />{row.name}<span>{row.changes.length}</span>
+          </button>)}
+        </div>}
         <div className="workspace-grid">
           <StateCard projectId={project.id} state={liveStates[0]} index={0} selected={state?.id === liveStates[0]?.id} select={setStateId} open={openFile} create={() => go('Independent States')} />
           <div className="workspace-center"><h2 className="motto">Multiple truths, <span>one controlled integration.</span></h2>
             <div className="connector" aria-hidden="true"><span /><div><GitMerge size={24} /></div><span /></div>
             <Panel title="Integration Intelligence" extra={<span className={'badge ' + (integration?.conflicts.length || impact?.diagnostics.length ? 'warning' : '')}>
-              {integration?.conflicts.length || impact?.diagnostics.length ? 'Review required' : integration?.approved ? 'Integrated' : impact ? 'Analysis available' : 'Awaiting analysis'}
+              {stale ? 'Preview is stale' : integration?.conflicts.length || impact?.diagnostics.length ? 'Review required' : integration?.approved ? 'Integrated' : impact ? 'Analysis available' : 'Awaiting analysis'}
             </span>}><p>{integration?.conflicts.length ? 'Git reported conflicts in the latest selected candidate.' :
               impact ? 'Review the selected state’s changes and downstream modules.' : 'Select a state and run analysis to inspect its code changes.'}</p>
               <div className="metrics"><Metric label="Conflicts" value={integration?.conflicts.length} /><Metric label="Affected modules" value={impact?.affected.length} /><Metric label="Diagnostics" value={impact?.diagnostics.length} /></div>
               <div className="actions"><button onClick={() => go('Impact Intelligence')}><GitCompare size={15} /> Review Impact</button><button onClick={() => go('Integration Sandbox')}>View candidate <ArrowRight size={14} /></button></div>
             </Panel>
-            <Panel title="Impact Map">{impact && state ? <Suspense fallback={<p>Loading graph…</p>}><Graph impact={impact} open={path => openFile(state.id, path)} /></Suspense> : <p className="muted">Run analysis to map changed files and their consumers.</p>}</Panel>
+            <Panel title="Impact Map">{impact && state ? <Suspense fallback={<p>Loading graph…</p>}><Graph impact={impact} open={path => openFile(state.id, path)} compact /></Suspense> : <p className="muted">Run analysis to map changed files and their consumers.</p>}</Panel>
           </div>
           <StateCard projectId={project.id} state={liveStates[1]} index={1} selected={state?.id === liveStates[1]?.id} select={setStateId} open={openFile} create={() => go('Independent States')} />
+          {liveStates.length > 2 && <div className="extra-states" data-visible={liveStates.slice(2).some(row => row.id === state?.id)}>
+            {liveStates.slice(2).map((row, i) => <StateCard key={row.id} projectId={project.id} state={row} index={i + 2}
+              selected={state?.id === row.id} select={setStateId} open={openFile} create={() => go('Independent States')} />)}
+          </div>}
         </div>
-        {liveStates.length > 2 && <div className="extra-states">{liveStates.slice(2).map((row, i) => <StateCard key={row.id} projectId={project.id} state={row} index={i + 2} selected={state?.id === row.id} select={setStateId} open={openFile} create={() => go('Independent States')} />)}</div>}
-        <div className="readiness"><strong><CheckCircle2 size={21} /> Integration Readiness</strong><span><Circle size={13} /> {impact ? 'Analysis available' : 'Analysis pending'}</span><span><Circle size={13} /> {integration?.conflicts.length ? 'Alignment required' : 'Review candidate'}</span><span><Circle size={13} /> {integration?.approved ? 'Integrated' : 'Integration pending'}</span></div>
+        <div className="readiness" aria-label="Integration readiness">
+          <strong><GitMerge size={20} /> Integration readiness</strong>
+          <button onClick={() => go('Impact Intelligence')}>{impact ? <CheckCircle2 size={16} className="ready" /> : <Circle size={15} />}
+            <span>Impact analysis<small>{activeJob ? 'Running' : impact ? 'Report available' : 'Awaiting analysis'}</small></span><ArrowRight size={14} /></button>
+          <button onClick={() => go('Alignment Room')}><Users size={16} className={integration?.conflicts.length ? 'caution' : ''} />
+            <span>Alignment<small>{integration?.conflicts.length ? 'Conflicts to review' : 'Open resolution notes'}</small></span><ArrowRight size={14} /></button>
+          <button onClick={() => go('Integration Sandbox')}><GitBranch size={16} className={integration?.approved ? 'ready' : ''} />
+            <span>Stable integration<small>{stale ? 'Preview is stale' : integration?.approved ? 'Integrated' : canApprove ? 'Awaiting approval' : 'Review candidate'}</small></span><ArrowRight size={14} /></button>
+        </div>
       </> : page === 'Project Overview' ? <div className="stack">
         <Panel title={project.name} extra={<span className="badge">Local Git repository</span>}><p><GitBranch size={16} /> Stable <code>main · {short(project.stable)}</code></p><p>{project.states.length} independent states</p>
           {project.origin && <p>Source <a className="link" href={project.origin.url} target="_blank" rel="noreferrer">{project.origin.url}</a>
@@ -225,24 +322,34 @@ export function App() {
               if (!row.archived) setSelectedStates(current => current.filter(id => id !== row.id));
               await refresh();
             })}>{row.archived ? 'Restore state' : 'Archive state'}</button></form>
+          {!row.archived && row.base !== project.stable && <RebasePanel key={[row.head, project.stable].join(':')}
+            endpoint={stateUrl(project.id, row.id)} state={row} stable={project.stable} copied={async created => {
+              await refresh(); openFile(created.id, '');
+            }} />}
           <CommitHistory project={project.id} state={row} />
         </Panel>)}
         {project.states.length > 1 && <Compare key={project.id} project={project} />}
       </div> : page === 'Code Studio' ? <div className="stack">
-        <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={id => { setSelectedFile(''); setStateId(id); }} stable /></Panel>
+        <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
-          state={stateId === 'stable' ? undefined : state} selected={selectedFile} select={setSelectedFile} refresh={refresh} />
+          state={stateId === 'stable' ? undefined : state} selected={state || stateId === 'stable' ? selectedFile : ''} select={setSelectedFile} refresh={refresh} />
       </div> : page === 'Impact Intelligence' ? <div className="stack">
         <Panel title="Analyze a state"><div className="actions"><StateSelector project={{ ...project, states: liveStates }} value={state?.id ?? ''} select={setStateId} /><button className="primary" disabled={!state || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button></div></Panel>
         {impact && state && <ImpactView impact={impact} open={path => openFile(state.id, path)} />}
       </div> : <div className="stack">
         {page === 'Integration Sandbox' && <Panel title="New integration candidate">
           <div className="integration-selection">{liveStates.map(row => {
-            const active = selectedStates.includes(row.id);
+            const order = integrationOrder.indexOf(row.id);
+            const active = order >= 0;
             const paths = selectedPaths[row.id];
             return <div key={row.id} className="state-detail">
-              <label className="checkbox"><input type="checkbox" checked={active} onChange={event =>
-                setSelectedStates(current => event.target.checked ? [...current, row.id] : current.filter(id => id !== row.id))} />{row.name} <code>{short(row.head)}</code></label>
+              <div className="selection-row"><label className="checkbox"><input type="checkbox" checked={active} onChange={event =>
+                setSelectedStates(event.target.checked ? [...integrationOrder, row.id] : integrationOrder.filter(id => id !== row.id))} />{row.name} <code>{short(row.head)}</code></label>
+                {active && <div className="selection-order"><span className="badge" aria-label="Merge position">{order + 1}</span>
+                  <button className="icon" aria-label={'Move ' + row.name + ' earlier'} disabled={order === 0} onClick={() => moveState(row.id, -1)}><ArrowUp size={13} /></button>
+                  <button className="icon" aria-label={'Move ' + row.name + ' later'} disabled={order + 1 === integrationOrder.length} onClick={() => moveState(row.id, 1)}><ArrowDown size={13} /></button>
+                </div>}
+              </div>
               {active && row.changes.length > 0 && <details><summary>Files to include</summary>
                 <label className="checkbox"><input type="checkbox" checked={!paths} onChange={event => {
                   const checked = event.target.checked;
@@ -262,7 +369,7 @@ export function App() {
               </details>}
             </div>;
           })}</div>
-          <button className="primary" disabled={!selectedStates.length || !!busy || selectedStates.some(id =>
+          <button className="primary" disabled={!integrationOrder.length || !!busy || integrationOrder.some(id =>
             selectedPaths[id] && (selectedPaths[id].length === 0 || selectedPaths[id].length > 100))}
             onClick={createIntegration}><GitMerge size={16} /> Preview integration</button>
         </Panel>}
@@ -279,27 +386,17 @@ export function App() {
           {integration.states.some(row => row.paths) && <ul className="file-list">{integration.states.filter(row => row.paths).flatMap(row =>
             row.paths!.map(path => <li key={row.id + path}><code>{path}</code> · {short(row.head)}</li>))}</ul>}
           {integration.conflicts.length > 0 && <Changes changes={integration.conflicts.map(path => ({ path, status: 'U' }))} />}
-          {integration.conflictDetails?.map(detail => <details className="conflict" key={detail.path}><summary>Compare conflict versions · {detail.path}</summary>
+          {page === 'Alignment Room' && integration.conflictDetails?.map(detail => <details className="conflict" key={detail.path}><summary>Compare conflict versions · {detail.path}</summary>
             <div className="details-grid">{detail.versions.map(version => <div key={version.side}><h3>{version.side}</h3>
               <pre className="patch">{version.content ?? 'Text unavailable for this blob.'}</pre></div>)}</div>
           </details>)}
           {page === 'Integration Sandbox' && integration.conflictedState && integration.conflictDetails?.length === integration.conflicts.length &&
-            integration.conflictDetails.every(detail => detail.versions.some(version => version.side === 'incoming' && version.content !== null) &&
-              detail.versions.some(version => version.side === 'candidate' && version.content !== null)) &&
-            <form key={integration.id} className="form conflict" onSubmit={event => {
-              event.preventDefault();
-              const data = new FormData(event.currentTarget);
-              const edits = integration.conflicts.map(path => ({ path, content: String(data.get(path) ?? '') }));
+            <ConflictReview key={integration.id} report={integration} disabled={!!busy || stale} submit={edits => {
               void action('Replaying resolved candidate…', async () => {
                 const result = await api<Integration>(base + '/integrations/' + integration.id + '/resolve', 'POST', { edits });
                 await refresh(); setIntegrationId(result.id);
               });
-            }}>
-              {integration.conflictDetails.map(detail => <label key={detail.path}>Resolution for {detail.path}
-                <textarea name={detail.path} rows={5} spellCheck={false} defaultValue={detail.versions.find(version => version.side === 'candidate')?.content ?? ''} />
-              </label>)}
-              <button type="submit" className="primary" disabled={!!busy}>Build resolved candidate</button>
-            </form>}
+            }} />}
           {integration.previousReport && <button className="link" onClick={() => setIntegrationId(integration.previousReport!)}>Open previous report</button>}
           <p className="muted">Automated tests: unavailable. Repository commands are never executed by this server.</p>
           {page === 'Alignment Room' ? <>
@@ -308,16 +405,49 @@ export function App() {
               event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form));
               void action('Saving note…', async () => { await api(base + '/integrations/' + integration.id + '/notes', 'POST', data); await refresh(); form.reset(); });
             }}><label>Proposed resolution<textarea name="text" required maxLength={2_000} /></label><button disabled={!!busy}>Record resolution</button></form>
-          </> : <button className="primary" disabled={!!busy || integration.approved || !integration.candidate || !!integration.impact?.diagnostics.length}
-            onClick={() => {
-              if (!window.confirm('Advance stable main to candidate ' + short(integration.candidate ?? '') + '?')) return;
-              void action('Approving candidate…', async () => { await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate }); await refresh(); });
-            }}><CheckCircle2 size={16} /> Approve and update stable</button>}
+          </> : <div className="approval-actions">
+            {stale && <Notice error>Candidate inputs changed. Build a fresh preview before continuing.</Notice>}
+            {!!integration.impact?.diagnostics.length && <Notice error>Resolve the new compiler diagnostics before approving this candidate.</Notice>}
+            <button className="primary" disabled={!!busy || !canApprove} onClick={() => setApprovalId(integration.id)}>
+              <CheckCircle2 size={16} /> Approve and update stable
+            </button>
+          </div>}
+
         </Panel>}
-        {page === 'Integration Sandbox' && integration?.impact && <ImpactView impact={integration.impact} />}
+        {page === 'Integration Sandbox' && integration?.impact && <>
+          <CandidatePatch key={integration.id} endpoint={base + '/integrations/' + integration.id} changed={integration.impact.changed} />
+          <ImpactView impact={integration.impact} />
+        </>}
       </div>}
     </main>
+    {quickOpen && <CommandMenu commands={commands} close={() => setQuickOpen(false)} />}
+    {approvalId && integration?.id === approvalId && <ConfirmDialog title="Advance stable to this candidate?"
+      close={() => setApprovalId('')} confirmDisabled={!canApprove} confirm={() => {
+        setApprovalId('');
+        if (!canApprove) return;
+        void action('Approving candidate…', async () => {
+          await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate });
+          await refresh();
+        });
+      }}>
+      <p><code>main</code> will move from <code>{short(project?.stable)}</code> to <code>{short(integration.candidate ?? undefined)}</code>.</p>
+      <p>{stale ? 'This candidate is stale. Cancel and build a new preview.' : 'Supported static checks passed. Repository tests are unavailable.'}</p>
+    </ConfirmDialog>}
   </div>;
+}
+
+function CandidatePatch({ endpoint, changed }: { endpoint: string; changed: string[] }) {
+  const [path, setPath] = useState('');
+  const query = useQuery({ queryKey: ['candidate-patch', endpoint, path], enabled: Boolean(path),
+    queryFn: () => api<{ diff: string }>(endpoint + '/diff?path=' + encodeURIComponent(path)), staleTime: Infinity });
+  return <Panel title="Candidate changes" extra={<span className="badge">{changed.length} files</span>}>
+    {changed.length ? <label>Review file<select value={path} onChange={event => setPath(event.target.value)}>
+      <option value="">Select a file to review</option>{changed.map(file => <option key={file} value={file}>{file}</option>)}
+    </select></label> : <p className="muted">The candidate has no file changes.</p>}
+    {path && query.isPending && <Notice>Loading patch…</Notice>}
+    {query.error && <Notice error>{query.error.message}</Notice>}
+    {query.data && <pre className="patch candidate-patch" aria-label="Candidate Git diff" tabIndex={0}>{query.data.diff || 'No text patch.'}</pre>}
+  </Panel>;
 }
 
 function Metric({ label, value }: { label: string; value?: number }) {
@@ -326,7 +456,7 @@ function Metric({ label, value }: { label: string; value?: number }) {
 function StateCard({ projectId, state, index, selected, select, open, create }: {
   projectId: string; state?: State; index: number; selected: boolean; select: (id: string) => void; open: (id: string, path: string) => void; create: () => void;
 }) {
-  return <section className={'state-card accent-' + index % 2}>
+  return <section className={'state-card accent-' + index % 2} data-mobile-active={state ? selected : index === 0}>
     <header><span className="state-name">{state?.name ?? ('State ' + String.fromCharCode(65 + index))}</span>{state && <button aria-pressed={selected} onClick={() => select(state.id)}>{selected ? 'Selected' : 'Select'}</button>}</header>
     {state ? <>
       <div className="state-branch"><GitBranch size={17} /><code title={state.branch}>{state.branch}</code></div>
@@ -381,7 +511,7 @@ function Compare({ project }: { project: Project }) {
 
 function ImpactView({ impact, open }: { impact: Impact; open?: (path: string) => void }) {
   return <div className="stack">
-    <Panel title="Impact Map"><Suspense fallback={<p>Loading graph…</p>}><Graph impact={impact} open={open ?? (() => undefined)} /></Suspense>
+    <Panel title="Impact Map"><Suspense fallback={<p>Loading graph…</p>}><Graph impact={impact} open={open} /></Suspense>
       <p className="muted">Showing up to 60 files. The map includes changes, downstream consumers by distance, and direct dependencies of changed files.</p></Panel>
     <div className="details-grid">
       <Panel title="Compiler diagnostics">{impact.diagnostics.length ? <ul>{impact.diagnostics.map((item, index) => <li key={index}><code>{item.path}:{item.line} · TS{item.code}</code><p>{item.message}</p></li>)}</ul> : <p className="muted">No newly detected diagnostics in supported checks.</p>}</Panel>
@@ -408,6 +538,8 @@ function Studio({ project, state, selected, select, refresh }: {
   const [tabs, setTabs] = useState<string[]>([]);
   const [query, setQuery] = useState('');
   const [filePage, setFilePage] = useState(0);
+  const [explorerOpen, setExplorerOpen] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const drafts = useRef(new Map<string, EditorDraft>());
   const [newPath, setNewPath] = useState('');
   const [newFiles, setNewFiles] = useState<SourceFile[]>([]);
@@ -443,39 +575,57 @@ function Studio({ project, state, selected, select, refresh }: {
       persist(path, { original: '', text: content, revision: head, newFile: true });
       setNewFiles(current => [...current, { path, content, revision: head }]);
     }
-    select(path); setNewPath('');
+    openTab(path); setNewPath('');
   }
   function removeDraftTab(path: string) {
     persist(path);
     setNewFiles(current => current.filter(file => file.path !== path));
     setTabs(current => current.filter(tab => tab !== path));
   }
+  function openTab(path: string) { select(path); setExplorerOpen(false); }
+  function closeTab(path: string) {
+    const index = tabs.indexOf(path);
+    const remaining = tabs.filter(tab => tab !== path);
+    if (!remaining.length) return;
+    setTabs(remaining);
+    if (path === active) openTab(remaining[Math.max(0, index - 1)]);
+  }
   if (!draftsReady) return <Notice>Loading local drafts…</Notice>;
   const filtered = [...new Set([...(files.data ?? []), ...newFiles.map(file => file.path)])].filter(path => path.toLowerCase().includes(query.toLowerCase()));
-  return <div className="studio">
-    <Panel title="Files">{draftStorageError && <Notice error>Browser draft storage is unavailable. Drafts will be kept while Code Studio is open.</Notice>}<input aria-label="Filter files" placeholder="Filter files" value={query} onChange={event => { setQuery(event.target.value); setFilePage(0); }} />
+  return <div className={'studio' + (explorerOpen ? ' explorer-open' : '')}>
+    <button className="explorer-toggle" aria-expanded={explorerOpen} aria-controls="studio-files" onClick={() => setExplorerOpen(!explorerOpen)}>
+      <PanelLeft size={17} /> {explorerOpen ? 'Hide files' : 'Browse files'}
+    </button>
+    <div id="studio-files" className="studio-files"><Panel title="Files">{draftStorageError && <Notice error>Browser draft storage is unavailable. Drafts will be kept while Code Studio is open.</Notice>}<input aria-label="Filter files" placeholder="Filter files" value={query} onChange={event => { setQuery(event.target.value); setFilePage(0); }} />
       {files.error && <Notice error>{files.error.message}</Notice>}
       <ul className="file-list">{filtered.slice(filePage * 100, filePage * 100 + 100).map(path =>
-        <li key={path}><button className="link" aria-current={active === path ? 'true' : undefined} onClick={() => select(path)}><FileCode2 size={15} /> {path}</button></li>)}</ul>
+        <li key={path}><button className="link" aria-current={active === path ? 'true' : undefined} onClick={() => openTab(path)}><FileCode2 size={15} /> {path}</button></li>)}</ul>
+      {!filtered.length && !files.isPending && <p className="muted">{query ? 'No matching files.' : 'No files in this state.'}</p>}
       {filtered.length > 100 && <div className="actions"><button disabled={filePage === 0} onClick={() => setFilePage(filePage - 1)}>Previous</button><button disabled={(filePage + 1) * 100 >= filtered.length} onClick={() => setFilePage(filePage + 1)}>Next</button></div>}
+      {uploadError && <Notice error>{uploadError}</Notice>}
       {editable && <><form className="form" onSubmit={event => { event.preventDefault(); add(newPath); }}><label>New file path<input value={newPath} onChange={event => setNewPath(event.target.value)} required placeholder="src/module.ts" /></label><button><Plus size={15} /> New file</button></form>
         <label className="upload">Upload source file<input type="file" onChange={async event => {
           const file = event.target.files?.[0];
+          event.target.value = '';
+          setUploadError('');
           if (file) {
-            if (file.size > 256 * 1024) { window.alert('Source file exceeds 256 KiB.'); return; }
+            if (file.size > 256 * 1024) { setUploadError('Source file exceeds 256 KiB.'); return; }
             try {
               const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
               if (text.includes('\0')) throw new Error('Binary input');
               if (files.data?.includes(file.name) || newFiles.some(row => row.path === file.name)) {
-                window.alert('A file with this name exists. Use Paste / replace to propose a replacement.'); return;
+                setUploadError('A file with this name exists. Use Paste / replace to propose a replacement.'); return;
               }
               add(file.name, text);
-            } catch { window.alert('Only UTF-8 text files can be uploaded.'); }
+            } catch { setUploadError('Only UTF-8 text files can be uploaded.'); }
           }
         }} /></label></>}
-    </Panel>
+    </Panel></div>
     <section className="panel editor-panel">
-      <div className="tabs" aria-label="Open files">{tabs.map(path => <button key={path} aria-pressed={active === path} onClick={() => select(path)}>{path.split('/').at(-1)}</button>)}</div>
+      <div className="tabs" aria-label="Open files">{tabs.map(path => <div className="file-tab" key={path} data-current={active === path}>
+        <button aria-pressed={active === path} title={path} onClick={() => openTab(path)}>{path.split('/').at(-1)}</button>
+        {tabs.length > 1 && <button className="icon" aria-label={'Close tab for ' + path} onClick={() => closeTab(path)}><X size={13} /></button>}
+      </div>)}</div>
       {source.error && !isNew && <Notice error>{source.error.message}</Notice>}
       {active ? (isNew || source.data) ? <FileDraft key={active} source={(isNew || source.data)!} url={url} editable={editable} isNew={!!isNew} draft={drafts.current.get(active)} persist={persist} head={head}
         transformed={async path => {
@@ -531,9 +681,29 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
     setText(value); setReview(null);
     persist(source.path, newFile || value !== original ? { original, text: value, revision, newFile } : undefined);
   }
-  return <>
+  const dirty = newFile || text !== original;
+  const canAnalyze = editable && dirty && !busy && head === revision;
+  const canSave = canAnalyze && Boolean(review);
+  const reviewDraft = () => void run(async () => setReview(await api<Impact>(url + '/impact', 'POST', body)));
+  const saveDraft = () => void run(async () => {
+    const result = await api<SourceFile>(url + '/file', 'PUT', body);
+    setCreated(true); setRevision(result.revision); setOriginal(result.content); setReview(null); setPatch(null);
+    persist(source.path); await saved(result);
+  });
+
+  return <div className="draft-surface" onKeyDownCapture={event => {
+    if (!editable || !(event.ctrlKey || event.metaKey)) return;
+    if (event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (canSave) saveDraft();
+      else if (canAnalyze) reviewDraft();
+    }
+  }}>
+    <div className="editor-file-header"><code>{source.path}</code><span className="badge" role="status">
+      {!editable ? 'Read-only' : busy ? 'Working…' : review ? 'Draft reviewed' : dirty ? 'Draft pending review' : 'Committed'}
+    </span></div>
     <div className="editor-actions actions">
-      <code>{source.path}</code><button aria-pressed={compare} onClick={() => setCompare(!compare)}>Draft diff</button>
+      <button aria-pressed={compare} onClick={() => setCompare(!compare)}>Draft diff</button>
       {editable && <>{!newFile && <button disabled={busy || text !== original || head !== revision} onClick={() => setOperation(operation ? null : 'rename')}>Rename or delete</button>}
       <button disabled={busy} onClick={() => void run(async () => {
         setPatch(patch === null ? (await api<{ diff: string }>(url + '/diff?path=' + encodeURIComponent(source.path))).diff : null);
@@ -546,13 +716,8 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
           setReview(null); setPaste(false); persist(source.path);
         }
       }}>Discard draft</button>}
-      <button disabled={busy || (!newFile && text === original)} onClick={() => void run(async () => {
-        setReview(await api<Impact>(url + '/impact', 'POST', body));
-      })}>Analyze draft</button>
-      <button className="primary" disabled={busy || head !== revision || !review || (!newFile && text === original)} onClick={() => void run(async () => {
-        const result = await api<SourceFile>(url + '/file', 'PUT', body);
-        setCreated(true); setRevision(result.revision); setOriginal(result.content); setReview(null); setPatch(null); persist(source.path); await saved(result);
-      })}>Accept &amp; save</button></>}
+      <button disabled={!canAnalyze} onClick={reviewDraft}>Analyze draft</button>
+      <button className="primary" aria-keyshortcuts="Control+s Meta+s" disabled={!canSave} onClick={saveDraft}>Accept &amp; save</button></>}
     </div>
     {error && <Notice error>{error}</Notice>}
     {editable && head !== revision && (newFile || text !== original) && <Notice error>
@@ -573,7 +738,7 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
       {review.diagnostics.map((item, index) => <p key={index}><code>{item.path}:{item.line}</code> {item.message}</p>)}
       {review.unsupported.includes(source.path) && <p className="muted">Semantic analysis is unavailable for this file type.</p>}
     </div>}
-  </>;
+  </div>;
 }
 
 function FileOperations({ initial, source, url, transformed }: {

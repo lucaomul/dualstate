@@ -11,8 +11,9 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   return result;
 }
 
-export function subscribeToWorkspace(onChange: () => void) {
+export function subscribeToWorkspace(onChange: () => void, status: (state: 'connecting' | 'live' | 'polling') => void) {
   const lifetime = new AbortController();
+  status('connecting');
   let retry: ReturnType<typeof setTimeout>;
   async function connect() {
     try {
@@ -22,6 +23,7 @@ export function subscribeToWorkspace(onChange: () => void) {
         signal: lifetime.signal,
       });
       if (!response.ok || !response.body) return;
+      status('live');
       onChange();
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending = '';
@@ -36,7 +38,10 @@ export function subscribeToWorkspace(onChange: () => void) {
     } catch {
       // Periodic queries cover proxies and browsers where streaming is unavailable.
     } finally {
-      if (!lifetime.signal.aborted) retry = setTimeout(() => void connect(), 5_000);
+      if (!lifetime.signal.aborted) {
+        status('polling');
+        retry = setTimeout(() => void connect(), 5_000);
+      }
     }
   }
   void connect();

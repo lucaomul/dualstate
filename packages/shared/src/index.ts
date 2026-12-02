@@ -27,7 +27,9 @@ export interface ConflictDetail {
   path: string;
   versions: { side: 'base' | 'candidate' | 'incoming'; content: string | null }[];
 }
-export interface ConflictResolution { path: string; content: string }
+export type ConflictResolution =
+  | { path: string; content: string }
+  | { path: string; use: 'candidate' | 'incoming' | 'delete' };
 export interface Integration {
   id: string;
   stable: string;
@@ -54,4 +56,15 @@ export interface AnalysisJob {
   status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled';
   report: Impact | null;
   message: string | null;
+}
+export interface RebasePreview {
+  id: string;
+  source: string;
+  base: string;
+  head: string;
+  stable: string;
+  candidate: string | null;
+  conflicts: string[];
+  details: ConflictDetail[];
+  changes: Change[];
 }

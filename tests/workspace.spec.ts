@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 
 test('create two states, review an edit, and approve a candidate', async ({ page }) => {
@@ -32,14 +33,28 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1168);
   await page.getByRole('button', { name: 'Run Analysis' }).click();
   await expect(page.getByText('Analysis available').first()).toBeVisible();
-  await expect(page.locator('.react-flow__node').filter({ hasText: 'user.ts' })).toBeVisible();
+  const node = page.locator('.react-flow__node').filter({ hasText: 'user.ts' });
+  await expect(node).toBeVisible();
+  await node.click();
+  await expect(page.getByRole('button', { name: 'Open source' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Live Workspace' })).toBeVisible();
   await page.getByRole('button', { name: 'Create Integration' }).click();
   await page.getByRole('checkbox', { name: /State A/ }).check();
   await page.getByRole('checkbox', { name: /State B/ }).check();
+  await page.getByRole('button', { name: 'Move State B earlier' }).click();
+  await expect(page.getByRole('button', { name: 'Move State B earlier' })).toBeDisabled();
   await page.getByRole('button', { name: 'Preview integration' }).click();
   await expect(page.getByText('Pending approval')).toBeVisible();
-  page.once('dialog', dialog => dialog.accept());
+  await page.getByLabel('Review file').selectOption({ label: 'src/contract.ts' });
+  await expect(page.getByLabel('Candidate Git diff')).toContainText('createdAt?: string');
   await page.getByRole('button', { name: 'Approve and update stable' }).click();
+  const approval = page.getByRole('dialog', { name: 'Advance stable to this candidate?' });
+  await expect(approval.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(approval).toHaveCount(0);
+  await expect(page.getByText('Pending approval')).toBeVisible();
+  await page.getByRole('button', { name: 'Approve and update stable' }).click();
+  await approval.getByRole('button', { name: 'Approve candidate' }).click();
   await expect(page.getByText('Integrated', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Independent States', exact: true }).click();
   const statePanel = page.getByRole('heading', { name: 'State B' }).locator('../..');
@@ -47,6 +62,11 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await expect(statePanel.getByRole('button', { name: 'Restore state' })).toBeVisible();
   await statePanel.getByRole('button', { name: 'Restore state' }).click();
   await expect(statePanel.getByRole('button', { name: 'Archive state' })).toBeVisible();
+  await statePanel.getByRole('button', { name: 'Preview rebase' }).click();
+  await statePanel.getByRole('textbox', { name: 'Rebased state name' }).fill('State B on stable');
+  await statePanel.getByRole('button', { name: 'Create rebased copy' }).click();
+  await expect(page.getByRole('heading', { name: 'Code Studio' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Development state' }).locator('option:checked')).toHaveText('State B on stable');
 });
 
 test('theme persists and workspace navigation fits a phone', async ({ page }) => {
@@ -58,6 +78,10 @@ test('theme persists and workspace navigation fits a phone', async ({ page }) =>
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Live Workspace' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open navigation' })).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('rename and delete a file after impact review', async ({ page }) => {
@@ -129,9 +153,58 @@ test('replays a text conflict in isolation before asking for approval', async ({
   await page.goto('/');
   await page.getByLabel('Project', { exact: true }).selectOption({ label: 'Resolver sandbox' });
   await page.getByRole('button', { name: 'Integration Sandbox', exact: true }).click();
-  await page.getByLabel('Resolution for example.ts').fill('export const value = 4;\n');
+  await expect(page.getByRole('button', { name: 'Build resolved candidate' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Edit merged text' }).click();
+  await page.getByRole('textbox', { name: 'Resolution for example.ts' }).fill('export const value = 4;\n');
   await page.getByRole('button', { name: 'Build resolved candidate' }).click();
   await expect(page.getByText('Pending approval', { exact: true })).toBeVisible();
   expect((await (await request.get(url)).json()).stable).toBe(project.stable);
   await expect(page.getByRole('button', { name: 'Approve and update stable' })).toBeEnabled();
+});
+
+test('quick switch opens files using the keyboard and keeps the link reloadable', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: {
+    name: 'Keyboard workspace', files: [{ path: 'src/keyboard.ts', content: 'export const keyboard = true;\n' }],
+  } })).json();
+  const state = await (await page.request.post('/api/projects/' + project.id + '/states', { data: { name: 'Feature', owner: 'Tester' } })).json();
+  await page.goto('/#workspace?project=' + project.id);
+  await expect(page.getByText('Live updates')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('combobox', { name: 'Search pages and files' });
+  await expect(search).toBeFocused();
+  await search.fill('keyboard.ts');
+  await expect(page.getByRole('option', { name: /src\/keyboard.ts/ })).toBeVisible();
+  await search.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Code Studio' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(state.id));
+  await page.reload();
+  await expect(page.getByRole('code').filter({ hasText: 'src/keyboard.ts' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Browse files' }).click();
+  await expect(page.getByRole('textbox', { name: 'Filter files' })).toBeVisible();
+  await page.getByRole('button', { name: 'Hide files' }).click();
+  await expect(page.getByRole('textbox', { name: 'Filter files' })).toBeHidden();
+  await page.getByRole('button', { name: 'Paste / replace' }).click();
+  await page.getByLabel('Replacement source').fill('export const keyboard = false;\n');
+  await page.getByRole('button', { name: 'Stage replacement draft' }).click();
+  await page.getByRole('textbox', { name: 'Source editor' }).focus();
+  await page.keyboard.press('Control+s');
+  await expect(page.getByText('Draft reviewed')).toBeVisible();
+  expect((await (await page.request.get('/api/projects/' + project.id)).json()).states[0].head).toBe(state.head);
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Live Workspace' })).toBeVisible();
+});
+
+test('workspace and keyboard search pass the accessibility smoke scan', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: { name: 'Accessible workspace' } })).json();
+  await page.request.post('/api/projects/' + project.id + '/states', { data: { name: 'Accessible state', owner: 'Tester' } });
+  await page.goto('/#workspace?project=' + project.id);
+  await expect(page.getByText('Accessible state', { exact: true })).toBeVisible();
+  const scan = () => new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  let result = await scan();
+  expect(result.violations).toEqual([]);
+  await page.getByRole('button', { name: 'Quick switch' }).click();
+  await expect(page.getByRole('dialog', { name: 'Quick switch' })).toBeVisible();
+  result = await scan();
+  expect(result.violations).toEqual([]);
 });
