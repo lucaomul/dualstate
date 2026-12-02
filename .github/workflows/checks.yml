@@ -28,4 +28,4 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps "$DUALSTATE_E2E_BROWSER"
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --reporter=dot,github
