@@ -19,6 +19,10 @@ const projectParams = z.object({ project: id });
 const stateParams = projectParams.extend({ state: id });
 const fileParams = projectParams.extend({ state: z.union([id, z.literal('stable')]) });
 const reportParams = projectParams.extend({ report: id });
+const fileOperation = z.discriminatedUnion('operation', [
+  z.object({ operation: z.literal('delete'), path, revision, preview: z.boolean() }),
+  z.object({ operation: z.literal('rename'), path, to: path, revision, preview: z.boolean() }),
+]);
 const stateDetails = z.object({ name, owner: name });
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
@@ -86,6 +90,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, state } = stateParams.parse(request.params);
     const { path, content, revision } = draft.parse(request.body);
     return workspace.save(project, state, path, content, revision);
+  });
+  api.post('/api/projects/:project/states/:state/file-operation', request => {
+    const { project, state } = stateParams.parse(request.params);
+    const operation = fileOperation.parse(request.body);
+    return workspace.transform(project, state, operation, operation.preview);
   });
   api.get('/api/projects/:project/states/:state/diff', async request => {
     const { project, state } = stateParams.parse(request.params);

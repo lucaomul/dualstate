@@ -3,7 +3,7 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { Impact, Integration, Project, SourceFile, State } from '../../../packages/shared/src/index.ts';
+import type { FileOperation, Impact, Integration, Project, SourceFile, State } from '../../../packages/shared/src/index.ts';
 import { delta, git, InputError, MAX_FILE, MAX_FILES, sourcePath, tree } from './git.ts';
 
 interface StateRow { id: string; name: string; owner: string; base: string }
@@ -203,6 +203,46 @@ export class Workspace {
     });
   }
 
+  async transform(project: string, id: string, operation: FileOperation, preview: boolean) {
+    const state = this.stateRow(project, id);
+    const repo = this.repo(project);
+    const path = sourcePath(operation.path);
+    const to = operation.operation === 'rename' ? sourcePath(operation.to) : undefined;
+    const run = async () => {
+      const current = await this.revision(project, id);
+      if (current !== operation.revision) throw new InputError('State has changed. Reload before continuing.', 409);
+      const entries = await tree(repo, current);
+      const entry = entries.find(row => row.path === path && ['100644', '100755'].includes(row.mode));
+      if (!entry || entry.size > MAX_FILE) throw new InputError('Editable source file not found', 404);
+      if (to && entries.some(row => {
+        const existing = row.path.toLowerCase();
+        const target = to.toLowerCase();
+        return existing === target || existing.startsWith(target + '/') || target.startsWith(existing + '/');
+      })) throw new InputError('Destination conflicts with an existing path', 409);
+      const content = await git(repo, 'cat-file', 'blob', entry.oid);
+      if (content.includes('\0') || content.includes('\uFFFD')) throw new InputError('Only UTF-8 text files can be changed', 415);
+      if (preview) return this.report(repo, state.base, current, [
+        { path, content: null }, ...(to ? [{ path: to, content }] : []),
+      ]);
+
+      const folder = this.work(project, id);
+      try {
+        if (to) await this.write(folder, to, content);
+        await rm(join(folder, path));
+        const affected = to ? [path, to] : [path];
+        await git(folder, 'add', '-f', '-A', '--', ...affected);
+        if (to && entry.mode === '100755') await git(folder, 'update-index', '--chmod=+x', '--', to);
+        await git(folder, 'commit', '-m', to ? 'Rename ' + path + ' to ' + to : 'Delete ' + path);
+      } catch (error) {
+        await git(folder, 'reset', '--hard', current);
+        if (to) await rm(join(folder, to), { force: true });
+        throw error;
+      }
+      return { revision: await this.revision(project, id), path: to ?? null };
+    };
+    return preview ? run() : this.mutation(project, run);
+  }
+
   async diff(project: string, id: string, path?: string) {
     const state = this.stateRow(project, id);
     const args = path ? [sourcePath(path)] : [];
@@ -232,16 +272,17 @@ export class Workspace {
     return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
   }
 
-  private async report(repo: string, base: string, head: string, proposed?: { path: string; content: string }): Promise<Impact> {
+  private async report(repo: string, base: string, head: string, proposed: { path: string; content: string | null }[] = []): Promise<Impact> {
     if (this.analyses >= 2) throw new InputError('Analysis capacity is busy. Try again shortly.', 429);
     this.analyses++;
     try {
       const before = await this.snapshot(repo, base);
       const after = base === head ? new Map(before) : await this.snapshot(repo, head);
       const changed = (await delta(repo, base, head)).map(change => change.path);
-      if (proposed) {
-        if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(proposed.path)) after.set(proposed.path, proposed.content);
-        if (!changed.includes(proposed.path)) changed.push(proposed.path);
+      for (const edit of proposed) {
+        if (edit.content === null) after.delete(edit.path);
+        else if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(edit.path)) after.set(edit.path, edit.content);
+        if (!changed.includes(edit.path)) changed.push(edit.path);
       }
       return await new Promise<Impact>((resolve, reject) => {
         const worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url), {
@@ -268,7 +309,7 @@ export class Workspace {
       if (proposed.revision !== head) throw new InputError('State has changed. Reload before reviewing.', 409);
       if (Buffer.byteLength(proposed.content) > MAX_FILE || proposed.content.includes('\0')) throw new InputError('Invalid source content');
     }
-    return this.report(this.repo(project), state.base, head, proposed);
+    return this.report(this.repo(project), state.base, head, proposed ? [proposed] : []);
   }
 
   integrations(project: string): Integration[] {

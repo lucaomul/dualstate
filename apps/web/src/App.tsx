@@ -2,8 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ArrowRight, Box, Braces, CheckCircle2, Circle, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, Play, Plus, Settings, Users } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { Change, Impact, Integration, Project, SourceFile, State } from '../../../packages/shared/src/index';
+import type { Change, FileOperation, Impact, Integration, Project, SourceFile, State } from '../../../packages/shared/src/index';
 import { api } from './api';
+import { readDrafts, writeDraft } from './drafts';
+import type { EditorDraft } from './drafts';
 
 const Editor = lazy(() => import('./Editor'));
 const Graph = lazy(() => import('./Graph'));
@@ -288,8 +290,27 @@ function Studio({ project, state, selected, select, refresh }: {
   const drafts = useRef(new Map<string, EditorDraft>());
   const [newPath, setNewPath] = useState('');
   const [newFiles, setNewFiles] = useState<SourceFile[]>([]);
+  const [draftsReady, setDraftsReady] = useState(!state);
+  const [draftStorageError, setDraftStorageError] = useState(false);
+  useEffect(() => {
+    if (id === 'stable') return;
+    let mounted = true;
+    void readDrafts(url).then(rows => {
+      if (!mounted) return;
+      for (const row of rows) drafts.current.set(row.path, row);
+      setNewFiles(rows.filter(row => row.newFile).map(row => ({ path: row.path, revision: row.revision, content: row.text })));
+    }).catch(() => { if (mounted) setDraftStorageError(true); }).finally(() => { if (mounted) setDraftsReady(true); });
+    return () => { mounted = false; };
+  }, [id, url]);
+
+  function persist(path: string, draft?: EditorDraft) {
+    if (!draft && !drafts.current.has(path)) return;
+    if (draft) drafts.current.set(path, draft);
+    else drafts.current.delete(path);
+    void writeDraft(url, path, draft).catch(() => setDraftStorageError(true));
+  }
   const active = selected || tabs[0] || files.data?.[0] || '';
-  const isNew = newFiles.find(file => file.path === active);
+  const isNew = files.data?.includes(active) ? undefined : newFiles.find(file => file.path === active);
   const source = useQuery({
     queryKey: ['file', url, active, head], enabled: Boolean(active) && !isNew,
     queryFn: () => api<SourceFile>(url + '/file?path=' + encodeURIComponent(active)),
@@ -297,12 +318,21 @@ function Studio({ project, state, selected, select, refresh }: {
   useEffect(() => { if (active) setTabs(current => current.includes(active) ? current : [...current, active]); }, [active]);
   function add(path: string, content = '') {
     if (!path) return;
-    if (!files.data?.includes(path)) setNewFiles(current => current.some(file => file.path === path) ? current : [...current, { path, content, revision: head }]);
+    if (!files.data?.includes(path) && !drafts.current.has(path)) {
+      persist(path, { original: '', text: content, revision: head, newFile: true });
+      setNewFiles(current => [...current, { path, content, revision: head }]);
+    }
     select(path); setNewPath('');
   }
+  function removeDraftTab(path: string) {
+    persist(path);
+    setNewFiles(current => current.filter(file => file.path !== path));
+    setTabs(current => current.filter(tab => tab !== path));
+  }
+  if (!draftsReady) return <Notice>Loading local drafts…</Notice>;
   const filtered = [...new Set([...(files.data ?? []), ...newFiles.map(file => file.path)])].filter(path => path.toLowerCase().includes(query.toLowerCase()));
   return <div className="studio">
-    <Panel title="Files"><input aria-label="Filter files" placeholder="Filter files" value={query} onChange={event => { setQuery(event.target.value); setFilePage(0); }} />
+    <Panel title="Files">{draftStorageError && <Notice error>Browser draft storage is unavailable. Drafts will be kept while Code Studio is open.</Notice>}<input aria-label="Filter files" placeholder="Filter files" value={query} onChange={event => { setQuery(event.target.value); setFilePage(0); }} />
       {files.error && <Notice error>{files.error.message}</Notice>}
       <ul className="file-list">{filtered.slice(filePage * 100, filePage * 100 + 100).map(path =>
         <li key={path}><button className="link" aria-current={active === path ? 'true' : undefined} onClick={() => select(path)}><FileCode2 size={15} /> {path}</button></li>)}</ul>
@@ -326,7 +356,17 @@ function Studio({ project, state, selected, select, refresh }: {
     <section className="panel editor-panel">
       <div className="tabs" aria-label="Open files">{tabs.map(path => <button key={path} aria-pressed={active === path} onClick={() => select(path)}>{path.split('/').at(-1)}</button>)}</div>
       {source.error && !isNew && <Notice error>{source.error.message}</Notice>}
-      {active ? (isNew || source.data) ? <FileDraft key={active} source={(isNew || source.data)!} url={url} editable={!!state} isNew={!!isNew} drafts={drafts.current} head={head}
+      {active ? (isNew || source.data) ? <FileDraft key={active} source={(isNew || source.data)!} url={url} editable={!!state} isNew={!!isNew} draft={drafts.current.get(active)} persist={persist} head={head}
+        transformed={async path => {
+          removeDraftTab(active);
+          // Refresh before selecting a renamed destination or a replacement for a deleted file.
+          await refresh();
+          select(path ?? files.data?.find(file => file !== active) ?? '');
+        }}
+        discardNew={() => {
+          removeDraftTab(active);
+          select(files.data?.[0] ?? '');
+        }}
         saved={async file => {
           client.setQueryData(['file', url, file.path, file.revision], file);
           if (isNew) setNewFiles(current => current.filter(row => row.path !== file.path));
@@ -336,18 +376,20 @@ function Studio({ project, state, selected, select, refresh }: {
   </div>;
 }
 
-interface EditorDraft { original: string; text: string; revision: string }
-
-function FileDraft({ source, url, editable, isNew, saved, drafts, head }: {
+function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, transformed, discardNew }: {
   source: SourceFile; url: string; editable: boolean; isNew: boolean;
-  saved: (file: SourceFile) => Promise<void>; drafts: Map<string, EditorDraft>; head: string;
+  saved: (file: SourceFile) => Promise<void>; draft?: EditorDraft; head: string;
+  persist: (path: string, draft?: EditorDraft) => void;
+  transformed: (path: string | null) => Promise<void>;
+  discardNew: () => void;
 }) {
-  const prior = drafts.get(source.path);
+  const prior = draft;
   const [original, setOriginal] = useState(prior?.original ?? (isNew ? '' : source.content));
   const [text, setText] = useState(prior?.text ?? source.content);
   const [revision, setRevision] = useState(prior?.revision ?? source.revision);
   const [compare, setCompare] = useState(false);
   const [paste, setPaste] = useState(false);
+  const [operation, setOperation] = useState<'rename' | 'delete' | null>(null);
   const [patch, setPatch] = useState<string | null>(null);
   const [review, setReview] = useState<Impact | null>(null);
   const [error, setError] = useState('');
@@ -358,41 +400,52 @@ function FileDraft({ source, url, editable, isNew, saved, drafts, head }: {
     if (newFile || text !== original || source.revision === revision) return;
     setOriginal(source.content); setText(source.content); setRevision(source.revision); setReview(null);
   }, [source, text, original, revision, newFile]);
-  useEffect(() => {
-    if (editable && (newFile || text !== original)) drafts.set(source.path, { original, text, revision });
-    else drafts.delete(source.path);
-  }, [drafts, source.path, original, text, revision, editable, newFile]);
   const body = { path: source.path, content: text, revision };
   async function run(work: () => Promise<void>) {
     setBusy(true); setError('');
     try { await work(); } catch (issue) { setError(issue instanceof Error ? issue.message : 'Operation failed'); }
     finally { setBusy(false); }
   }
-  function edit(value: string) { setText(value); setReview(null); }
+  function edit(value: string) {
+    setText(value); setReview(null);
+    persist(source.path, newFile || value !== original ? { original, text: value, revision, newFile } : undefined);
+  }
   return <>
     <div className="editor-actions actions">
       <code>{source.path}</code><button aria-pressed={compare} onClick={() => setCompare(!compare)}>Draft diff</button>
-      {editable && <><button disabled={busy} onClick={() => void run(async () => {
+      {editable && <>{!newFile && <button disabled={busy || text !== original || head !== revision} onClick={() => setOperation(operation ? null : 'rename')}>Rename or delete</button>}
+      <button disabled={busy} onClick={() => void run(async () => {
         setPatch(patch === null ? (await api<{ diff: string }>(url + '/diff?path=' + encodeURIComponent(source.path))).diff : null);
       })}>Git diff</button><button disabled={busy} onClick={() => setPaste(!paste)}>Paste / replace</button>
+      {(newFile || text !== original) && <button disabled={busy} onClick={() => {
+        if (!window.confirm('Discard the local draft for ' + source.path + '?')) return;
+        if (newFile) discardNew();
+        else {
+          setOriginal(source.content); setText(source.content); setRevision(source.revision);
+          setReview(null); setPaste(false); persist(source.path);
+        }
+      }}>Discard draft</button>}
       <button disabled={busy || (!newFile && text === original)} onClick={() => void run(async () => {
         setReview(await api<Impact>(url + '/impact', 'POST', body));
       })}>Analyze draft</button>
       <button className="primary" disabled={busy || head !== revision || !review || (!newFile && text === original)} onClick={() => void run(async () => {
         const result = await api<SourceFile>(url + '/file', 'PUT', body);
-        setCreated(true); setRevision(result.revision); setOriginal(result.content); setReview(null); setPatch(null); await saved(result);
+        setCreated(true); setRevision(result.revision); setOriginal(result.content); setReview(null); setPatch(null); persist(source.path); await saved(result);
       })}>Accept &amp; save</button></>}
     </div>
     {error && <Notice error>{error}</Notice>}
     {editable && head !== revision && (newFile || text !== original) && <Notice error>
       State advanced while you were editing. Compare against the latest source and review the draft again.
       {' '}<button disabled={busy || (!newFile && source.revision !== head)} onClick={() => {
-        setOriginal(newFile ? '' : source.content); setRevision(head); setReview(null); setCompare(true);
+        const latest = newFile ? '' : source.content;
+        setOriginal(latest); setRevision(head); setReview(null); setCompare(true);
+        persist(source.path, newFile || text !== latest ? { original: latest, text, revision: head, newFile } : undefined);
       }}>Compare with latest</button>
     </Notice>}
     {paste && <form className="form paste" onSubmit={event => {
       event.preventDefault(); edit(String(new FormData(event.currentTarget).get('paste'))); setPaste(false);
     }}><label>Replacement source<textarea name="paste" rows={6} /></label><button disabled={busy}>Stage replacement draft</button></form>}
+    {operation && editable && !newFile && text === original && <FileOperations key={head} initial={operation} source={source} url={url} transformed={transformed} />}
     {patch !== null && <pre className="patch">{patch || 'No committed changes for this file.'}</pre>}
     <Suspense fallback={<p className="muted">Loading editor…</p>}><Editor path={url + '/' + source.path} value={text} original={original} compare={compare} readOnly={!editable || busy} onChange={edit} /></Suspense>
     {review && <div className="draft-review"><h3><Braces size={16} /> Draft analysis</h3><p>{review.symbols.length} changed symbols · {review.affected.length} affected modules · {review.diagnostics.length} compiler diagnostics</p>
@@ -400,4 +453,41 @@ function FileDraft({ source, url, editable, isNew, saved, drafts, head }: {
       {review.unsupported.includes(source.path) && <p className="muted">Semantic analysis is unavailable for this file type.</p>}
     </div>}
   </>;
+}
+
+function FileOperations({ initial, source, url, transformed }: {
+  initial: FileOperation['operation']; source: SourceFile; url: string; transformed: (path: string | null) => Promise<void>;
+}) {
+  const [kind, setKind] = useState(initial);
+  const [to, setTo] = useState('');
+  const [review, setReview] = useState<Impact | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const fields = { path: source.path, revision: source.revision };
+  const operation: FileOperation = kind === 'rename'
+    ? { ...fields, operation: kind, to } : { ...fields, operation: kind };
+  async function submit(preview: boolean) {
+    setBusy(true); setError('');
+    try {
+      if (preview) setReview(await api<Impact>(url + '/file-operation', 'POST', { ...operation, preview }));
+      else {
+        const result = await api<{ path: string | null }>(url + '/file-operation', 'POST', { ...operation, preview });
+        await transformed(result.path);
+      }
+    } catch (issue) { setError(issue instanceof Error ? issue.message : 'File operation failed'); }
+    finally { setBusy(false); }
+  }
+  return <form className="form paste" onSubmit={event => { event.preventDefault(); void submit(true); }}>
+    <label>File operation<select value={kind} disabled={busy} onChange={event => {
+      setKind(event.target.value === 'delete' ? 'delete' : 'rename'); setReview(null);
+    }}><option value="rename">Rename file</option><option value="delete">Delete file</option></select></label>
+    {kind === 'rename' && <label>Destination path<input required value={to} disabled={busy}
+      onChange={event => { setTo(event.target.value); setReview(null); }} /></label>}
+    <div className="actions"><button disabled={busy}>Analyze file operation</button>
+      <button type="button" className="primary" disabled={!review || busy} onClick={() => void submit(false)}>
+        {kind === 'rename' ? 'Commit rename' : 'Commit deletion'}</button></div>
+    {error && <Notice error>{error}</Notice>}
+    {review && <div role="status"><p>{review.affected.length} affected modules · {review.diagnostics.length} compiler diagnostics</p>
+      {review.diagnostics.map((item, index) => <p key={index}><code>{item.path}:{item.line}</code> {item.message}</p>)}</div>}
+  </form>;
 }

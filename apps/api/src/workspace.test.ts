@@ -99,6 +99,29 @@ describe('Git-backed workflow', () => {
     expect(await ok<string[]>('GET', url + '/states/stable/files')).toContain('src/b.ts');
   }, 20_000);
 
+  it('previews rename and deletion without mutating state, then commits explicit operations', async () => {
+    const { project, url, a, b } = await fixture();
+    const prefix = url + '/states/' + a.id;
+    const endpoint = prefix + '/file-operation';
+    const rename = { operation: 'rename', path: 'src/contract.ts', to: 'src/types/session.ts', revision: a.head };
+    const impact = await ok<Impact>('POST', endpoint, { ...rename, preview: true });
+    expect(impact.affected).toContainEqual({ path: 'src/consumer.ts', distance: 1 });
+    expect(impact.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 2307 })]));
+    expect((await ok<Project>('GET', url)).states[0].head).toBe(a.head);
+    expect((await req('POST', endpoint, { ...rename, to: 'src/consumer.ts', preview: false })).statusCode).toBe(409);
+    const renamed = await ok<{ path: string; revision: string }>('POST', endpoint, { ...rename, preview: false });
+    expect(renamed.path).toBe(rename.to);
+    expect((await req('POST', endpoint, { ...rename, preview: false })).statusCode).toBe(409);
+    const deletion = { operation: 'delete', path: rename.to, revision: renamed.revision };
+    const pending = await ok<Impact>('POST', endpoint, { ...deletion, preview: true });
+    expect(pending.changed).toContain(rename.to);
+    expect(await ok<string[]>('GET', prefix + '/files')).toContain(rename.to);
+    await ok('POST', endpoint, { ...deletion, preview: false });
+    expect(await ok<string[]>('GET', prefix + '/files')).not.toContain(rename.to);
+    expect(await ok<string[]>('GET', url + '/states/' + b.id + '/files')).toContain(rename.path);
+    expect((await ok<Project>('GET', url)).stable).toBe(project.stable);
+  }, 20_000);
+
   it('enforces access and source path boundaries', async () => {
     expect((await api.inject('/api/projects')).statusCode).toBe(401);
     expect((await api.inject({ url: '/api/projects', headers: { 'sec-fetch-site': 'cross-site', authorization: 'Bearer ' + token } })).statusCode).toBe(403);

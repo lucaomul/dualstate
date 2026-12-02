@@ -50,3 +50,54 @@ test('theme persists and workspace navigation fits a phone', async ({ page }) =>
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
+
+test('rename and delete a file after impact review', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Sources & Imports' }).click();
+  await page.getByLabel('Project name').fill('File lifecycle');
+  await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await page.getByLabel('State name').fill('Refactor');
+  await page.getByLabel('Owner').fill('Avery');
+  await page.getByRole('button', { name: 'Create state' }).click();
+  await page.getByRole('button', { name: 'Open Code Studio' }).click();
+  await page.getByRole('button', { name: 'Rename or delete' }).click();
+  await page.getByLabel('Destination path').fill('src/session.ts');
+  await expect(page.getByRole('button', { name: 'Commit rename' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Analyze file operation' }).click();
+  await expect(page.getByText('1 affected modules · 1 compiler diagnostics')).toBeVisible();
+  await page.getByRole('button', { name: 'Commit rename' }).click();
+  await expect(page.getByRole('code').filter({ hasText: 'src/session.ts' })).toBeVisible();
+  await page.getByRole('button', { name: 'Rename or delete' }).click();
+  await page.getByLabel('File operation').selectOption('delete');
+  await page.getByRole('button', { name: 'Analyze file operation' }).click();
+  await page.getByRole('button', { name: 'Commit deletion' }).click();
+  await expect(page.getByRole('button', { name: 'src/session.ts' })).toHaveCount(0);
+  await expect(page.getByRole('code').filter({ hasText: 'src/user.ts' })).toBeVisible();
+});
+
+test('keeps unsaved new-file drafts across a reload', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Sources & Imports' }).click();
+  await page.getByLabel('Project name').fill('Durable drafts');
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await page.getByLabel('State name').fill('Draft state');
+  await page.getByLabel('Owner').fill('Avery');
+  await page.getByRole('button', { name: 'Create state' }).click();
+  await page.getByRole('button', { name: 'Open Code Studio' }).click();
+  await page.getByLabel('New file path').fill('draft.ts');
+  await page.getByRole('button', { name: 'New file', exact: true }).click();
+  await page.getByRole('button', { name: 'Paste / replace' }).click();
+  await page.getByLabel('Replacement source').fill('export const draft = true;');
+  await page.getByRole('button', { name: 'Stage replacement draft' }).click();
+  await expect(page.locator('.view-lines')).toContainText('export');
+  await page.reload();
+  await page.getByLabel('Project', { exact: true }).selectOption({ label: 'Durable drafts' });
+  await page.getByRole('button', { name: 'Code Studio', exact: true }).click();
+  await page.getByRole('button', { name: 'draft.ts', exact: true }).first().click();
+  await expect(page.locator('.view-lines')).toContainText('export');
+  await expect(page.getByRole('button', { name: 'Accept & save' })).toBeDisabled();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Discard draft' }).click();
+  await expect(page.getByRole('button', { name: 'draft.ts', exact: true })).toHaveCount(0);
+});

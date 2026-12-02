@@ -32,3 +32,6 @@ export interface Integration {
   approved: boolean;
   notes: { text: string; at: string }[];
 }
+export type FileOperation =
+  | { operation: 'delete'; path: string; revision: string }
+  | { operation: 'rename'; path: string; to: string; revision: string };

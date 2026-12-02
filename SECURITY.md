@@ -1,6 +1,6 @@
 # Security
 
-This version is suitable for single-operator local development or a trusted private deployment. A network-bound API requires a bearer token. The frontend stores an entered token in session storage. The token grants access to the whole workspace. State owner labels carry no authorization authority.
+This version is suitable for single-operator local development or a trusted private deployment. A network-bound API requires a bearer token. The frontend stores an entered token in session storage. The token grants access to the whole workspace. State owner labels carry no authorization authority. The browser keeps drafts in local IndexedDB. Use a private browser profile for sensitive source and discard drafts or clear site data when sharing a device.
 
 - Fastify validates parameters and payloads, limits request sizes and rejects cross-site browser API requests. API responses use no-store caching, and errors omit Git commands, filesystem paths and stack traces.
 - Project and state identifiers are server-generated. Source paths are relative and reject traversal, control characters, Git metadata segments and ambiguous separators. Source writes check parent and target file kinds. The editor reads committed regular blobs.

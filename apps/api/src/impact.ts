@@ -65,7 +65,7 @@ function resolve(from: string, specifier: string, files: Map<string, string>) {
     [stem + ext, raw + '/index' + ext])].find(path => files.has(path));
 }
 
-function contracts(files: Map<string, string>) {
+function contracts(files: Map<string, string>, prior = files) {
   const options: ts.CompilerOptions = {
     strict: true, noEmit: true, allowJs: true, checkJs: false, noLib: true, types: [],
     jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
@@ -83,7 +83,12 @@ function contracts(files: Map<string, string>) {
   };
   const program = ts.createProgram([...files.keys()], options, host);
   const supported = new Set([2305, 2459, 2322, 2345, 2353, 2554, 2741, 2739, 2724, 2614, 1192]);
-  return [...program.getSyntacticDiagnostics(), ...program.getSemanticDiagnostics().filter(d => supported.has(d.code))]
+  return [...program.getSyntacticDiagnostics(), ...program.getSemanticDiagnostics().filter(d => {
+    if (supported.has(d.code)) return true;
+    if (d.code !== 2307 || !d.file || d.start === undefined || !d.length) return false;
+    const specifier = d.file.text.slice(d.start + 1, d.start + d.length - 1);
+    return Boolean(resolve(d.file.fileName, specifier, prior));
+  })]
     .flatMap(d => d.file && d.start !== undefined ? [{
       path: d.file.fileName, line: d.file.getLineAndCharacterOfPosition(d.start).line + 1,
       code: d.code, message: ts.flattenDiagnosticMessageText(d.messageText, '\n'),
@@ -127,12 +132,24 @@ export function analyze(before: Map<string, string>, after: Map<string, string>,
     }
     for (const name of left.exports) if (!right.exports.includes(name)) removedExports.push({ path, name });
   }
-  const baseline = new Set(contracts(prior).map(d => JSON.stringify([d.path, d.code, d.message])));
+  const key = (d: Impact['diagnostics'][number]) => JSON.stringify([d.path, d.code, d.message]);
+  const baseline = new Map<string, number>();
+  for (const diagnostic of contracts(prior)) {
+    const id = key(diagnostic);
+    baseline.set(id, (baseline.get(id) ?? 0) + 1);
+  }
+  const diagnostics = contracts(sources, prior).filter(diagnostic => {
+    const id = key(diagnostic);
+    const count = baseline.get(id) ?? 0;
+    if (!count) return true;
+    baseline.set(id, count - 1);
+    return false;
+  });
   return {
     changed, symbols, removedExports, modules: modules.map(({ path, imports, exports }) => ({ path, imports, exports })),
     edges, affected: queue.filter(row => row.distance > 0),
     tests: queue.map(row => row.path).filter(path => /(?:\.(?:test|spec)\.|(?:^|\/)__tests__\/)/.test(path)),
-    diagnostics: contracts(sources).filter(d => !baseline.has(JSON.stringify([d.path, d.code, d.message]))),
+    diagnostics,
     unsupported: changed.filter(path => !tsAdapter.supports(path)),
   };
 }
