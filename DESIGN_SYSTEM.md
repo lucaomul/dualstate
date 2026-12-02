@@ -4,7 +4,7 @@
 
 Executive Monochrome Dark is the default. Executive Monochrome Light uses the same components, with contrast-adjusted borders, foregrounds, focus states, and code highlighting. Status colors are reserved for semantic feedback and paired with visible text. The application uses system interface fonts and monospace code fonts.
 
-The approved wordmark is the only brand artwork. The supplied 1280 × 426 JPEG is stored unchanged at `apps/web/src/assets/dualstate-wordmark.jpg`. `Brand.tsx` uses that image in the header and startup view at its original aspect ratio. There is no separate monogram or custom favicon.
+The approved wordmark is the only brand artwork. The supplied 1280 × 426 artwork is stored as a PNG at `apps/web/src/assets/dualstate-wordmark.png`. The conversion preserves the decoded pixel values and dimensions. `Brand.tsx` uses that image in the header and startup view at its original aspect ratio. There is no separate monogram or custom favicon.
 
 ## Navigation and workflow
 

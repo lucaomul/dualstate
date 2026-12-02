@@ -7,7 +7,7 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Feature | Status | Verified behavior and limits |
 | --- | --- | --- |
 | Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Live catalog, role-scoped activity, touch navigation, reloadable URLs, keyboard quick switch, and an accessible startup status. |
-| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the exact approved JPEG at its original aspect ratio. |
+| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the approved artwork as a 1280 × 426 PNG. |
 | Project creation and imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, GitHub snapshots, and public GitLab snapshots. Private remotes and remote synchronization remain open. |
 | Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. SSO and email delivery are open. |
 | Shared editing and presence | Implemented and tested | Two named users converged after a transport interruption and browser reload. Relative cursors and selections, persisted Yjs drafts, and explicit Git commits work for supported LF text. See operating limits below. |

@@ -1,4 +1,4 @@
-import wordmark from './assets/dualstate-wordmark.jpg';
+import wordmark from './assets/dualstate-wordmark.png';
 
 export function Brand() {
   return <img className="brand-wordmark" src={wordmark} width={1280} height={426} alt="DUALSTATE" />;

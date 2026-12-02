@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
-test('uses the exact supplied wordmark during startup and at phone width', async ({ page }) => {
+test('uses the approved PNG wordmark during startup and at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 760 });
   let release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -12,15 +12,19 @@ test('uses the exact supplied wordmark during startup and at phone width', async
     await expect(startup).toBeVisible();
     const src = await startup.getAttribute('src');
     expect(src).toBeTruthy();
-    const [download, supplied] = await Promise.all([
-      page.request.get(src!).then(response => response.body()),
-      readFile('apps/web/src/assets/dualstate-wordmark.jpg'),
+    const [response, supplied] = await Promise.all([
+      page.request.get(src!),
+      readFile('apps/web/src/assets/dualstate-wordmark.png'),
     ]);
-    expect(download.equals(supplied)).toBe(true);
+    expect(response.headers()['content-type']).toContain('image/png');
+    expect((await response.body()).equals(supplied)).toBe(true);
   } finally { release(); }
   const header = page.getByRole('banner').getByRole('img', { name: 'DUALSTATE' });
   await expect(header).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  const sizes = await header.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]);
+  const sizes = await header.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  });
   expect(sizes).toEqual([1280, 426]);
 });
