@@ -1,10 +1,7 @@
-const originals = import.meta.glob('./assets/dualstate-wordmark.{png,jpg,jpeg,webp}', {
-  eager: true, import: 'default', query: '?url',
-}) as Record<string, string>;
-const wordmark = Object.values(originals)[0];
+import wordmark from './assets/dualstate-wordmark.jpg';
 
 export function Brand() {
-  return wordmark ? <img className="brand-wordmark" src={wordmark} alt="DUALSTATE" /> : <span className="brand-text">DUALSTATE</span>;
+  return <img className="brand-wordmark" src={wordmark} width={1280} height={426} alt="DUALSTATE" />;
 }
 
 export function Startup() {

@@ -8,6 +8,7 @@ import { ActivityTimeline } from './ActivityTimeline';
 import { CandidateChecks } from './CandidateChecks';
 import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
+import { FileVersions } from './FileVersions';
 import { FolderImport } from './FolderImport';
 import { ConflictReview } from './ConflictReview';
 import { OperationsPanel } from './OperationsPanel';
@@ -891,6 +892,7 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
   const [revision, setRevision] = useState(prior?.revision ?? source.revision);
   const [compare, setCompare] = useState(false);
   const [paste, setPaste] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [operation, setOperation] = useState<'rename' | 'delete' | null>(null);
   const [patch, setPatch] = useState<string | null>(null);
   const [review, setReview] = useState<Impact | null>(null);
@@ -938,7 +940,9 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
       {editable && <>{!newFile && <button disabled={busy || text !== original || head !== revision} onClick={() => setOperation(operation ? null : 'rename')}>Rename or delete</button>}
       <button disabled={busy} onClick={() => void run(async () => {
         setPatch(patch === null ? (await api<{ diff: string }>(url + '/diff?path=' + encodeURIComponent(source.path))).diff : null);
-      })}>Git diff</button><button disabled={busy} onClick={() => setPaste(!paste)}>Paste / replace</button>
+      })}>Git diff</button><button disabled={busy} onClick={() => { setPaste(!paste); setHistoryOpen(false); }}>Paste / replace</button>
+      {!newFile && <button disabled={dirty || busy || head !== revision} aria-expanded={historyOpen}
+        onClick={() => { setHistoryOpen(!historyOpen); setPaste(false); setOperation(null); }}>Restore previous version</button>}
       {(newFile || text !== original) && <button disabled={busy} onClick={() => {
         if (!window.confirm('Discard the local draft for ' + source.path + '?')) return;
         if (newFile) discardNew();
@@ -962,6 +966,8 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
     {paste && <form className="form paste" onSubmit={event => {
       event.preventDefault(); edit(String(new FormData(event.currentTarget).get('paste'))); setPaste(false);
     }}><label>Replacement source<textarea name="paste" rows={6} /></label><button disabled={busy}>Stage replacement draft</button></form>}
+    {historyOpen && editable && !dirty && revision === head && <FileVersions key={head} url={url} path={source.path} head={head}
+      close={() => setHistoryOpen(false)} prepare={content => { edit(content); setCompare(true); setHistoryOpen(false); }} />}
     {operation && editable && !newFile && text === original && <FileOperations key={head} initial={operation} source={source} url={url} transformed={transformed} />}
     {patch !== null && <pre className="patch">{patch || 'No committed changes for this file.'}</pre>}
     <Suspense fallback={<p className="muted">Loading editor…</p>}><Editor path={url + '/' + source.path} value={text} original={original} compare={compare} readOnly={!editable || busy} theme={theme} onChange={edit} /></Suspense>

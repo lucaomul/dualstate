@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads';
 import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, IntegrationApproval, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
+import { previewImageBudget, previewImageBytes } from './preview-images.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
 import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
@@ -371,18 +372,29 @@ export class Workspace {
     });
   }
 
-  async history(project: string, id: string, offset: number, limit: number): Promise<StateHistory> {
+  async history(project: string, id: string, offset: number, limit: number, path?: string): Promise<StateHistory> {
     const state = this.stateRow(project, id);
     const repo = this.repo(project);
     const head = await this.revision(project, id);
     const log = await git(repo, 'log', '--first-parent', '-z', '--format=%H%x00%aI%x00%s',
-      '--skip=' + offset, '--max-count=' + (limit + 1), state.base + '..' + head, '--');
+      '--skip=' + offset, '--max-count=' + (limit + 1), path ? head : state.base + '..' + head, '--', ...(path ? [sourcePath(path)] : []));
     const fields = log.split('\0');
     const commits = [];
     for (let index = 0; index + 2 < fields.length; index += 3) {
       commits.push({ revision: fields[index], at: fields[index + 1], subject: fields[index + 2] });
     }
     return { commits: commits.slice(0, limit), next: commits.length > limit ? offset + limit : null };
+  }
+
+  async historicalFile(project: string, id: string, path: string, revision: string): Promise<SourceFile> {
+    sourcePath(path);
+    const head = await this.revision(project, id);
+    const repo = this.repo(project);
+    try { await git(repo, 'merge-base', '--is-ancestor', revision, head); }
+    catch { throw new InputError('Revision is outside this state history', 404); }
+    const content = await this.comparisonFile(repo, revision, path);
+    if (content === null) throw new InputError('The file is missing at this revision', 404);
+    return { path, revision, content };
   }
 
   async compare(project: string, left: string, right: string, path?: string) {
@@ -851,7 +863,19 @@ export class Workspace {
     };
     const html = await text(path);
     if (html === undefined) throw new InputError('No supported HTML entry exists at ' + path + ' in this revision', 404);
-    return renderStaticPreview(revision, path, html, text);
+    return renderStaticPreview(revision, path, html, text, async paths => {
+      const selected = new Map<string, string>();
+      let bytes = 0;
+      for (const path of paths) {
+        const file = fileMap.get(path);
+        if (!file || file.size > previewImageBytes || bytes + file.size > previewImageBudget) continue;
+        selected.set(path, file.oid);
+        bytes += file.size;
+      }
+      if (!selected.size) return new Map();
+      const blobs = await readBlobs(repo, [...new Set(selected.values())], previewImageBudget);
+      return new Map([...selected].map(([path, oid]) => [path, blobs.get(oid)!]));
+    });
   }
 
   async candidatePatch(project: string, id: string, path: string) {

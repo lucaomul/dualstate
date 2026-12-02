@@ -268,3 +268,25 @@ test('compares isolated revisions and opens a real file diff', async ({ page }) 
   await expect(comparison.locator('.monaco-diff-editor')).toContainText('Right');
   await expect(comparison.locator('.monaco-diff-editor')).toContainText('Left');
 });
+
+test('restores a historical file through draft review without rewinding the state', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: {
+    name: 'File history', files: [{ path: 'example.ts', content: 'export const original = 1;\n' }],
+  } })).json();
+  const base = '/api/projects/' + project.id;
+  const state = await (await page.request.post(base + '/states', { data: { name: 'Changes', owner: 'Jo' } })).json();
+  const file = base + '/states/' + state.id + '/file';
+  const saved = await (await page.request.put(file, { data: {
+    path: 'example.ts', revision: state.head, content: 'export const original = 2;\n',
+  } })).json();
+  await page.goto('/#code?project=' + project.id + '&state=' + state.id + '&file=example.ts');
+  await page.getByRole('button', { name: 'Restore previous version' }).click();
+  await page.getByLabel('File revision').selectOption({ value: state.head });
+  await page.getByRole('button', { name: 'Stage selected version' }).click();
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  expect((await (await page.request.get(file + '?path=example.ts')).json()).revision).toBe(saved.revision);
+  await page.getByRole('button', { name: 'Analyze draft' }).click();
+  await page.getByRole('button', { name: 'Accept & save' }).click();
+  await expect.poll(async () => (await (await page.request.get(file + '?path=example.ts')).json()).content).toBe('export const original = 1;\n');
+  expect((await (await page.request.get(file + '?path=example.ts')).json()).revision).not.toBe(state.head);
+});

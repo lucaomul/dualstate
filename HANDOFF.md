@@ -7,13 +7,13 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Feature | Status | Verified behavior and limits |
 | --- | --- | --- |
 | Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Live catalog, role-scoped activity, touch navigation, reloadable URLs, keyboard quick switch, and an accessible startup status. |
-| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The app has an image slot for the exact approved wordmark and currently displays the plain text fallback because the original file was unavailable in the workspace. |
+| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the exact approved JPEG at its original aspect ratio. |
 | Project creation and imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, GitHub snapshots, and public GitLab snapshots. Private remotes and remote synchronization remain open. |
 | Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. SSO and email delivery are open. |
 | Shared editing and presence | Implemented and tested | Two named users converged after a transport interruption and browser reload. Relative cursors and selections, persisted Yjs drafts, and explicit Git commits work for supported LF text. See operating limits below. |
-| Independent states and comparison | Implemented and tested | Isolated worktrees, archives, rebases, common base, revision-scoped checks, shared changed paths, and an actual Monaco text diff. |
+| Independent states and comparison | Implemented and tested | Isolated worktrees, archives, rebases, common base, revision-scoped checks, shared changed paths, and a Monaco text diff. Code Studio stages an earlier file version for normal review and commits it as a new revision. |
 | Impact and change visibility | Implemented and tested | Deterministic JS and TS reports, graph, dependency notices for files changed or open in a separate state, and debounced analysis of committed revisions. Complex package resolution is partial. |
-| Browser application preview | Implemented and tested for static HTML and CSS | Render a state or frozen candidate, compare against another state, expand the preview, and refresh after commits. JavaScript and app-server execution remain unavailable in preview. |
+| Browser application preview | Implemented and tested for static HTML, CSS and local raster images | Render a state or frozen candidate, compare against another state, expand the preview, and refresh after commits. JavaScript and app-server execution remain unavailable in preview. |
 | Vite and server preview runtime | Not implemented | Requires a dedicated isolated runtime and an authenticated preview origin before serving active code. |
 | Isolated state and candidate checks | Implemented and tested for one runner profile | Exact Git revision, lease, bounded archive, offline npm installation, stage results, elapsed time, retries, and cancellation. Per-test counts and raw repository logs are not collected. |
 | Alignment and integration | Implemented and tested | Real conflict stages, notes with authors, advisory maintainer feedback pinned to the candidate, separate review and approval, and stale-input checks. |
@@ -40,7 +40,7 @@ Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environmen
 
 Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm run test:e2e`. Use `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium` if system Chromium is installed. GitHub Actions supports Chromium, Firefox, and WebKit through its manual browser input.
 
-The V2 local verification passed lint, strict TypeScript, both production builds, 34 Vitest tests, and 15 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, folder import, real revision diffs, phone-width approval, and sandboxed state and candidate previews.
+The V2 local verification passed lint, strict TypeScript, both production builds, 35 Vitest tests, and 17 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, folder import, real revision diffs, historical file restoration, phone-width branding and approval, and sandboxed state and candidate previews.
 
 The packaged release drill exercised real gVisor state and candidate checks, named approval, offline backup, relocated restore, and a Git worktree edit after restoring. The local development services started together and imported the public GitLab fixture through the real API. Its committed `public/index.html` rendered through the preview runtime.
 
@@ -49,9 +49,9 @@ The synthetic SQLite collaboration fixture applied 250 single-client edits and m
 ## Operating boundaries and next work
 
 - Shared editing supports committed regular LF text files up to 256 KiB. State files are scoped by project, branch and path. Server snapshots and browser outboxes survive restarts. Presence expires after 30 seconds. The API has one process, bounded documents and presence, and authenticated short polling with state-vector deltas. Multi-node transport and CRDT history compaction are open.
-- Static preview renders a constrained set of HTML elements and committed local CSS, with an opaque sandbox, scripts disabled, and browser network restrictions. App servers, Vite execution, JavaScript interaction, media assets, and hot module replacement require their own runtime work.
+- Static preview renders a constrained set of HTML elements, committed local CSS and bounded PNG, JPEG and WebP files from the same Git revision, with an opaque sandbox, scripts disabled, and browser network restrictions. App servers, Vite execution, JavaScript interaction, video, audio, SVG and hot module replacement require their own runtime work.
 - The check profile requires `package-lock.json` and defined typecheck, build, and test scripts. Repository scripts run exclusively in the isolated check image. The report represents script exit outcomes. It does not collect per-test counts or capture raw project output.
 - Named account authorization, the Git approval record, and local backups are appropriate for a trusted pilot. A public deployment needs stronger identity lifecycle, per-tenant resource isolation, durable audit retention, monitoring, and real-project load testing.
-- Add the approved original wordmark through [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md). Run manual screen-reader and cross-device usability checks on a real team workflow.
+- Run manual screen-reader and cross-device usability checks on a real team workflow.
 
 [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)

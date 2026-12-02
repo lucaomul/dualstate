@@ -324,11 +324,17 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.get('/api/projects/:project/states/:state/history', request => {
     const { project, state } = stateParams.parse(request.params);
-    const { offset, limit } = z.object({
+    const { offset, limit, path: file } = z.object({
       offset: z.coerce.number().int().min(0).max(10_000).default(0),
       limit: z.coerce.number().int().min(1).max(50).default(15),
+      path: path.optional(),
     }).parse(request.query);
-    return workspace.history(project, state, offset, limit);
+    return workspace.history(project, state, offset, limit, file);
+  });
+  api.get(stateRoute + '/file-version', request => {
+    const { project, state } = stateParams.parse(request.params);
+    const query = z.object({ path, revision }).parse(request.query);
+    return workspace.historicalFile(project, state, query.path, query.revision);
   });
   api.get('/api/projects/:project/compare', async (request): Promise<StateComparison> => {
     const { project } = projectParams.parse(request.params);

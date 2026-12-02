@@ -18,5 +18,27 @@ it('renders repository HTML and local styles while dropping active and network-f
   expect(report.document).toContain('<style>h1 { color: #242424; }</style>');
   expect(report.document).toContain("default-src 'none'; script-src 'none'");
   expect(report.document).not.toMatch(/https:\/\/example\.com|onclick=|<script|<iframe|action=/);
-  expect(report.limitations).toHaveLength(4);
+  expect(report.limitations).toEqual(expect.arrayContaining([
+    expect.stringContaining('JavaScript'), expect.stringContaining('stylesheet'), expect.stringContaining('embedded content'),
+  ]));
+});
+
+it('embeds only bounded raster images from the authorized snapshot', async () => {
+  const logo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
+  const requested: string[] = [];
+  const preview = await renderStaticPreview('abc', 'site/index.html', `
+    <img src="./logo.png" alt="Project logo" srcset="https://example.com/image.png 2x" onload="throw 1">
+    <img src="/assets/not-really.jpg" alt="Invalid logo">
+    <img src="https://example.com/image.png" alt="External image">
+    <img src="../../private.png" alt="Outside image">
+    <img src="data:image/svg+xml,BAD" alt="Unsafe image">
+  `, async () => undefined, async paths => {
+    requested.push(...paths);
+    return new Map(paths.map(path => [path, logo]));
+  });
+  expect(requested).toEqual(['site/logo.png', 'assets/not-really.jpg']);
+  expect(preview.document).toContain('<img src="data:image/png;base64,' + logo.toString('base64') + '" alt="Project logo">');
+  expect(preview.document).not.toMatch(/https:\/\/example\.com|onload=|srcset=|data:image\/svg/);
+  expect(preview.document).toContain('<span>Invalid logo</span>');
+  expect(preview.document).toContain("img-src data:");
 });

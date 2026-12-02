@@ -13,13 +13,14 @@ npm run dev
 
 Open [the workspace](http://localhost:3000). Create a project from **Home** or open **Project tools → Sources & Imports** to upload a ZIP or local source folder, or import a public branch by HTTPS GitHub or GitLab URL. The read-only Git import preserves the source commit SHA and starts managed stable at that commit. The TypeScript starter ships a contract and a consumer.
 
-Create a development state, open a file from it in **Code Studio**, and choose **Local draft** or **Shared editing**. Local drafts support paste comparison, revision-checked saves, and deterministic analysis before saving. Shared edits sync and autosave for the selected project, state and file. **Commit shared draft** writes the converged text to that state's Git history. Check **Preview app** for committed HTML and CSS and **Run tests** for isolated checks if a runner is configured.
+Create a development state, open a file from it in **Code Studio**, and choose **Local draft** or **Shared editing**. Local drafts support paste comparison, revision-checked saves, and deterministic analysis before saving. Shared edits sync and autosave for the selected project, state and file. **Commit shared draft** writes the converged text to that state's Git history. Check **Preview app** for committed HTML, CSS and supported local images and **Run tests** for isolated checks if a runner is configured.
 
 Configure an administrator token to use distinct user accounts. The invitation panel under **Settings** issues expiring codes. Redeem them through **Home → Join project**. Open another browser profile and apply a member credential there to test shared editing and presence. See [the handoff](HANDOFF.md) for a walkthrough.
 
 ### Review and navigation
 
 - Press **Ctrl+K** or **Cmd+K** to open pages and look up files on the selected state. Code Studio links can be reloaded and shared with users who already have workspace access.
+- Use **Restore previous version** in Code Studio to stage historical source for diff and impact review. Saving creates a new state commit.
 - Select an impact node to inspect its dependencies and consumers. Open the source from the inspector when you want to switch to Code Studio.
 - Press **Ctrl+S** or **Cmd+S** inside the editor to analyze an unreviewed draft. After review, the same shortcut saves the draft to its state.
 - Reorder the states in Integration Sandbox to control merge order. Review the candidate’s per-file Git diff before opening approval. For conflicted files, choose a Git stage, remove the file, or enter replacement text when a bounded text version is available. If an isolated runner is configured, request checks of the exact candidate before approval.
