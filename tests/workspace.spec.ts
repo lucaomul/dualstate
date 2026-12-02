@@ -1,0 +1,52 @@
+import { test, expect } from '@playwright/test';
+
+test('create two states, review an edit, and approve a candidate', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add project' }).click();
+  await page.getByLabel('Project name').fill('Release workspace');
+  await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
+  await page.getByRole('button', { name: 'Create project' }).click();
+  for (const [name, owner] of [['State A', 'Avery'], ['State B', 'Blair']]) {
+    const form = page.getByRole('heading', { name: 'Create isolated state' }).locator('../..');
+    await form.getByLabel('State name').fill(name);
+    await form.getByLabel('Owner').fill(owner);
+    await form.getByRole('button', { name: 'Create state' }).click();
+    await expect(page.getByRole('heading', { name })).toBeVisible();
+  }
+  await page.getByRole('heading', { name: 'State A' }).locator('../..').getByRole('button', { name: 'Open Code Studio' }).click();
+  await expect(page.getByRole('code').filter({ hasText: 'src/contract.ts' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Source editor' })).toBeVisible();
+  await page.getByRole('button', { name: 'Paste / replace' }).click();
+  await page.getByLabel('Replacement source').fill('export interface Session { userId: string; createdAt?: string }\n');
+  await page.getByRole('button', { name: 'Stage replacement draft' }).click();
+  await expect(page.getByRole('button', { name: 'Accept & save' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Draft diff' }).click();
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  await page.getByRole('button', { name: 'Analyze draft' }).click();
+  await expect(page.getByText('1 changed symbols · 1 affected modules · 0 compiler diagnostics')).toBeVisible();
+  await page.getByRole('button', { name: 'Accept & save' }).click();
+  await expect(page.getByRole('button', { name: 'Analyze draft' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Analysis' }).click();
+  await expect(page.getByText('Analysis available').first()).toBeVisible();
+  await expect(page.locator('.react-flow__node').filter({ hasText: 'user.ts' })).toBeVisible();
+  await page.getByRole('button', { name: 'Create Integration' }).click();
+  await page.getByRole('checkbox', { name: /State A/ }).check();
+  await page.getByRole('checkbox', { name: /State B/ }).check();
+  await page.getByRole('button', { name: 'Preview integration' }).click();
+  await expect(page.getByText('Pending approval')).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Approve and update stable' }).click();
+  await expect(page.getByText('Integrated', { exact: true })).toBeVisible();
+});
+
+test('theme persists and workspace navigation fits a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Neon Developer' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});

@@ -1,0 +1,40 @@
+# DualState
+
+DualState gives a project multiple independent Git-backed development states. Review a proposed edit, inspect the modules it affects, and validate a temporary integration candidate before advancing stable. The workspace runs without AI credentials.
+
+## Local development
+
+Use Node.js 24 and Git. The repository pins Node in `.nvmrc`.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open [the workspace](http://localhost:3000). Create a project in **Sources & Imports**. Select the optional TypeScript example to start with a contract and a consumer. Create two states, then open a file from one state in **Code Studio**. **Analyze draft** compares the staged change with the state's base. **Accept & save** commits the draft on that state alone. **Integration Sandbox** previews a selected combination against stable. Approval updates the managed local `main` ref if the reviewed revisions remain current and supported static checks pass.
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npx playwright install chromium
+npm run test:e2e
+node scripts/benchmark.ts
+```
+
+If Chromium is already installed, set `PLAYWRIGHT_CHROMIUM` to its executable in place of downloading it.
+
+## Production build and deployment
+
+`npm run build` builds the API and SPA separately. To serve both from the built API:
+
+```sh
+DUALSTATE_WEB_ROOT=../web/dist npm run start -w @dualstate/api
+```
+
+The packaged server listens on loopback by default. See [.env.example](.env.example) for supported environment variables. Node does not automatically load this example file.
+
+For Docker Compose, securely set `DUALSTATE_TOKEN` to a high-entropy secret of at least 24 characters in your shell or a private `.env` file, then run `docker compose up --build`. Open [the packaged workspace](http://localhost:3001) and enter the token under **Settings → Workspace access**. The named volume stores the database and repositories. Keep the port local or put the service behind an authenticated TLS proxy on a trusted network. Deploy a single API instance per data directory. Back up the entire volume while the server is stopped. See [SECURITY.md](SECURITY.md) for deployment boundaries.
+
+[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Developer handoff](HANDOFF.md) · [Contributing](CONTRIBUTING.md)

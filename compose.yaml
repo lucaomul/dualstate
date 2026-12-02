@@ -1,0 +1,13 @@
+services:
+  dualstate:
+    build: .
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      DUALSTATE_TOKEN: ${DUALSTATE_TOKEN:?Set a high-entropy DUALSTATE_TOKEN before starting Compose}
+    volumes:
+      - dualstate-data:/data
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  dualstate-data:
