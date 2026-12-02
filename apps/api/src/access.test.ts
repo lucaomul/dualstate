@@ -73,17 +73,19 @@ it('enforces member roles, rotates credentials and attributes immutable approval
 
 it('reports protected operational counters and bounds requests per IP without limiting health probes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dualstate-operations-'));
-  const api = await createApi({ root, requestsPerMinute: 5 });
+  const api = await createApi({ root, requestsPerMinute: 4 });
   try {
-    expect((await api.inject({ url: '/api/projects', headers: { host: 'external.example' } })).statusCode).toBe(403);
+    expect((await api.inject({ url: '/api/projects', headers: { host: 'external.example' }, remoteAddress: '192.0.2.1' })).statusCode).toBe(403);
     expect((await api.inject('/api/health')).statusCode).toBe(200);
     const summary = await api.inject('/api/operations');
+    expect(summary.statusCode).toBe(200);
     expect(summary.json()).toMatchObject({ projects: 0, states: 0, checkProfileConfigured: false });
     expect(summary.json().freeBytes).toBeGreaterThan(0);
     for (let index = 0; index < 3; index++) expect((await api.inject('/api/projects')).statusCode).toBe(200);
     const blocked = await api.inject('/api/projects');
     expect(blocked.statusCode).toBe(429);
     expect(blocked.headers['retry-after']).toBeDefined();
+    expect((await api.inject({ url: '/api/projects', remoteAddress: '192.0.2.2' })).statusCode).toBe(200);
     expect((await api.inject('/api/health')).statusCode).toBe(200);
   } finally {
     await api.close();
