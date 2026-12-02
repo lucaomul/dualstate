@@ -486,6 +486,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.approvals(project, limit, offset);
   });
   api.get('/api/projects/:project/integrations', request => workspace.integrations(projectParams.parse(request.params).project));
+  api.get(integrationsRoute + '/:report', request => {
+    const { project, report } = reportParams.parse(request.params);
+    return workspace.integrationReport(project, report);
+  });
   api.post('/api/projects/:project/integrations', request => {
     const { project } = projectParams.parse(request.params);
     const { states, selected } = z.object({

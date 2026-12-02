@@ -37,7 +37,7 @@ export default function ApplicationPreview({ current, alternatives = [] }: { cur
   </div>;
   return <div className="application-preview">
     <div className="preview-toolbar">
-      <div><h2><Monitor size={16} /> Application preview</h2><small>Committed HTML and CSS · updates after file commits</small></div>
+      <div><h2><Monitor size={16} /> Application preview</h2><small>Committed HTML, CSS and images · updates after file commits</small></div>
       <button onClick={() => setExpanded(!expanded)}><Maximize2 size={15} />{expanded ? 'Collapse preview' : 'Expand preview'}</button>
     </div>
     <div className="actions preview-options">

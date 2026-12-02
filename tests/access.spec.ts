@@ -35,7 +35,7 @@ test('admin enrolls a reader, and switching tokens changes the visible permissio
     await expect(page.getByText('Read-only', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Accept & save' })).toHaveCount(0);
   } finally {
-    await page.goto('about:blank');
+    await page.close();
     await api.close();
     await rm(root, { force: true, recursive: true });
   }

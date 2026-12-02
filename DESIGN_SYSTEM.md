@@ -10,6 +10,6 @@ The approved wordmark is the only brand artwork. The supplied 1280 × 426 artwor
 
 The primary navigation is Home, Projects, Workspace, Code Studio, Impact Analysis, Integration, Activity, and Settings. Project tools group independent states, imports, and the Alignment Room. Existing deep links retain their route names. The compact navigation opens as a dismissible menu on phones.
 
-Home lists projects from the authenticated catalog. Workspace puts state selection next to current impact and live collaborators. Code Studio presents local drafts, shared editing, HTML preview, and state checks as focused views. Use native dialogs for full-screen preview and important confirmations. The editor and graph load on demand.
+The first-run Home screen explains the build, impact and review workflow and gives creation, import and invitations separate actions. The project catalog lets users search names and Git origins. Sources & Imports opens on a specific source method. Integration links carry the selected report identifier, including reports older than the recent list. Workspace puts state selection next to current impact and live collaborators. Code Studio presents local drafts, shared editing, HTML preview, and state checks as focused views. Use native dialogs for full-screen preview and important confirmations. The editor and graph load on demand.
 
 The startup indicator tracks access and project readiness. Later operations report status in context. Support for reduced motion applies to startup and interface transitions.

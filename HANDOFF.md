@@ -6,7 +6,7 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 
 | Feature | Status | Verified behavior and limits |
 | --- | --- | --- |
-| Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Live catalog, role-scoped activity, touch navigation, reloadable URLs, keyboard quick switch, and an accessible startup status. |
+| Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Searchable catalog, role-scoped activity, touch navigation, focused import flows, reloadable review links, keyboard quick switch, and an accessible startup status. |
 | Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the approved artwork as a 1280 × 426 PNG. |
 | Project creation and imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, GitHub snapshots, and public GitLab snapshots. Private remotes and remote synchronization remain open. |
 | Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. SSO and email delivery are open. |
@@ -40,7 +40,7 @@ Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environmen
 
 Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm run test:e2e`. Use `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium` if system Chromium is installed. GitHub Actions supports Chromium, Firefox, and WebKit through its manual browser input.
 
-The V2 local verification passed lint, strict TypeScript, both production builds, 35 Vitest tests, and 17 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, folder import, real revision diffs, historical file restoration, phone-width branding and approval, and sandboxed state and candidate previews.
+The V2 local verification passed lint, strict TypeScript, both production builds, 35 Vitest tests, and 21 Chromium Playwright tests. Browser coverage includes two-person editing and recovery, mobile navigation, accessibility smoke scans, invite redemption, folder import, real revision diffs, historical file restoration, source selection and ZIP import, narrow-screen onboarding and catalog layout, review-link recovery, phone-width branding and approval, and sandboxed state and candidate previews.
 
 The packaged release drill exercised real gVisor state and candidate checks, named approval, offline backup, relocated restore, and a Git worktree edit after restoring. The local development services started together and imported the public GitLab fixture through the real API. Its committed `public/index.html` rendered through the preview runtime.
 

@@ -280,8 +280,10 @@ test('restores a historical file through draft review without rewinding the stat
     path: 'example.ts', revision: state.head, content: 'export const original = 2;\n',
   } })).json();
   await page.goto('/#code?project=' + project.id + '&state=' + state.id + '&file=example.ts');
-  await page.getByRole('button', { name: 'Restore previous version' }).click();
-  await page.getByLabel('File revision').selectOption({ value: state.head });
+  const historyButton = page.getByRole('button', { name: 'Restore previous version' });
+  await historyButton.click();
+  await expect(historyButton).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('combobox', { name: 'File revision', exact: true }).selectOption({ value: state.head });
   await page.getByRole('button', { name: 'Stage selected version' }).click();
   await expect(page.locator('.monaco-diff-editor')).toBeVisible();
   expect((await (await page.request.get(file + '?path=example.ts')).json()).revision).toBe(saved.revision);

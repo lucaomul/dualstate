@@ -34,7 +34,7 @@ test('imports a local UTF-8 project directory without uploading generated files 
   await writeFile(join(directory, 'src', 'index.html'), '<h1>Folder import</h1>');
   await writeFile(join(directory, 'node_modules', 'cache.txt'), 'generated');
   await writeFile(join(directory, '.env.local'), 'FIXTURE_VALUE=local-only');
-  await page.goto('/#sources');
+  await page.goto('/#sources?source=folder');
   await page.getByLabel('Folder project name').fill('Imported folder');
   await page.getByLabel('Source folder').setInputFiles(directory);
   await expect(page.getByText(/^1 selected · [012] excluded$/)).toBeVisible();

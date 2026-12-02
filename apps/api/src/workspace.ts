@@ -816,6 +816,8 @@ export class Workspace {
 
   requireIntegration(project: string, id: string) { this.integration(project, id); }
 
+  integrationReport(project: string, id: string) { return publicIntegration(this.integration(project, id)); }
+
   async exportCandidate(project: string, id: string, revision: string) {
     const report = this.integration(project, id);
     if (report.candidate !== revision) throw new InputError('Candidate revision does not match the lease', 409);
