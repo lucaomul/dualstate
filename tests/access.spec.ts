@@ -28,6 +28,7 @@ test('admin enrolls a reader, and switching tokens changes the visible permissio
     await page.getByRole('button', { name: 'Apply token' }).click();
     await expect(page.getByText('Nina · reader', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Project members' })).toHaveCount(0);
+    await page.getByText('Project tools', { exact: true }).click();
     await page.getByRole('button', { name: 'Independent States', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Create state' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Open Code Studio' }).click();

@@ -6,6 +6,7 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   const response = await fetch('/api' + url, {
     method, headers, body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
   });
+  if (response.status === 204) return undefined as T;
   const result = await response.json();
   if (!response.ok) throw new Error(result.message ?? 'Request failed');
   return result;

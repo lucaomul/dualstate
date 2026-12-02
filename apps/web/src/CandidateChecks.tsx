@@ -12,15 +12,16 @@ const outcomeText: Record<CandidateCheckOutcome, string> = {
   runner_error: 'The runner could not complete the check.',
 };
 
-export function CandidateChecks({ data, loading, error, disabled, cancelDisabled, run, cancel }: {
-  data?: CandidateCheckStatus; loading: boolean; error?: string; disabled: boolean; cancelDisabled: boolean; run: () => void; cancel: () => void;
+export function CandidateChecks({ data, loading, error, disabled, cancelDisabled, run, cancel, state = false }: {
+  data?: CandidateCheckStatus; loading: boolean; error?: string; disabled: boolean; cancelDisabled: boolean; run: () => void; cancel: () => void; state?: boolean;
 }) {
   const check = data?.check;
   const ongoing = check?.status === 'queued' || check?.status === 'running';
+  const target = state ? 'state revision' : 'candidate';
   const status = check?.status === 'passed' ? 'Passed' : check?.status === 'failed' ? 'Failed' :
     check?.status === 'error' ? 'Runner error' : check?.status === 'cancelled' ? 'Cancelled' : check?.status === 'queued' ? 'Queued' :
     check?.status === 'running' ? 'Running' : data?.configured ? 'Not run' : 'Unavailable';
-  return <section className="candidate-checks" aria-label="Isolated candidate checks">
+  return <section className="candidate-checks" aria-label={state ? 'Isolated state checks' : 'Isolated candidate checks'}>
     <header>
       <h3><FlaskConical size={16} /> Isolated checks</h3>
       {data?.required && <span className="badge">Required for approval</span>}
@@ -31,22 +32,22 @@ export function CandidateChecks({ data, loading, error, disabled, cancelDisabled
       <p role="status">
         {ongoing ? <Hourglass size={14} /> : check?.status === 'passed' ? <CheckCircle2 size={14} /> : <CircleAlert size={14} />}
         {' '}<strong>{status}</strong>{' · '}
-        {check?.outcome ? outcomeText[check.outcome] : check?.status === 'running' ? 'The runner leased this candidate.' :
+        {check?.outcome ? outcomeText[check.outcome] : check?.status === 'running' ? 'The runner leased this ' + target + '.' :
           check?.status === 'queued' ? 'Waiting for an isolated runner.' :
           check?.status === 'cancelled' ? 'This check was cancelled.' :
-          data.configured ? 'Run the registered profile against this candidate.' : 'An isolated runner is not configured in this workspace.'}
+          data.configured ? 'Run the registered profile against this ' + target + '.' : 'An isolated runner is not configured in this workspace.'}
       </p>
       {data.configured && <div className="actions">
         {ongoing ? <button disabled={cancelDisabled} onClick={cancel}>Cancel isolated checks</button>
-          : <button disabled={disabled || check?.status === 'passed'} onClick={run}>
+          : <button disabled={disabled || (!state && check?.status === 'passed')} onClick={run}>
             <FlaskConical size={15} />{check?.status === 'failed' || check?.status === 'error' || check?.status === 'cancelled'
-              ? 'Retry isolated checks' : 'Run isolated checks'}
+              ? 'Retry isolated checks' : check?.status === 'passed' ? 'Rerun isolated checks' : 'Run isolated checks'}
           </button>}
       </div>}
       {data.configured && data.runnerLastSeen && <small>Last runner activity <time dateTime={data.runnerLastSeen}>
         {new Date(data.runnerLastSeen).toLocaleTimeString()}</time></small>}
       {check && <small>Checked revision <code>{check.revision.slice(0, 8)}</code>{check.finishedAt &&
-        <> · <time dateTime={check.finishedAt}>{new Date(check.finishedAt).toLocaleString()}</time></>}</small>}
+        <> · <time dateTime={check.finishedAt}>{new Date(check.finishedAt).toLocaleString()}</time> · {Math.ceil((Date.parse(check.finishedAt) - Date.parse(check.requestedAt)) / 1_000)} s including queue</>}</small>}
     </>}
   </section>;
 }

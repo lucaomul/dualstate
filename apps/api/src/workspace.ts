@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads';
 import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, IntegrationApproval, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
+import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
 import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
 
@@ -775,6 +776,11 @@ export class Workspace {
 
   requireProjectAccess(project: string) { this.requireProject(project); }
 
+  requireStateAccess(project: string, id: string, writable = false) {
+    this.stateRow(project, id);
+    if (writable) this.requireActive(id);
+  }
+
   requireIntegration(project: string, id: string) { this.integration(project, id); }
 
   async exportCandidate(project: string, id: string, revision: string) {
@@ -784,6 +790,18 @@ export class Workspace {
     if (await this.head(repo, 'refs/dualstate/integrations/' + id) !== revision) {
       throw new InputError('Candidate is no longer available', 409);
     }
+    return this.boundedCheckArchive(repo, revision);
+  }
+
+  async exportStateCheck(project: string, state: string, revision: string) {
+    this.requireStateAccess(project, state);
+    const repo = this.repo(project);
+    try { await git(repo, 'merge-base', '--is-ancestor', revision, await this.revision(project, state)); }
+    catch { throw new InputError('State check revision is no longer available', 409); }
+    return this.boundedCheckArchive(repo, revision);
+  }
+
+  private async boundedCheckArchive(repo: string, revision: string) {
     const archive = await checkArchive(repo, revision);
     if (archive.length > MAX_CHECK_ARCHIVE) throw new InputError('Candidate exceeds the check archive limit', 413);
     return archive;
@@ -796,6 +814,23 @@ export class Workspace {
         throw new InputError('A selected state has changed. Create a fresh preview.', 409);
       }
     }
+  }
+
+  async applicationPreview(project: string, target: { state: string } | { report: string }, entry: string) {
+    const revision = 'state' in target ? await this.revision(project, target.state) : this.integration(project, target.report).candidate;
+    if (!revision) throw new InputError('Build a clean integration candidate first', 409);
+    const path = previewEntry(entry);
+    const repo = this.repo(project);
+    const fileMap = new Map((await tree(repo, revision)).filter(file => ['100644', '100755'].includes(file.mode)).map(file => [file.path, file]));
+    const text = async (path: string) => {
+      const file = fileMap.get(path);
+      if (!file || file.size > MAX_FILE) return undefined;
+      const content = await git(repo, 'cat-file', 'blob', file.oid);
+      return content.includes('\0') || content.includes('\uFFFD') ? undefined : content;
+    };
+    const html = await text(path);
+    if (html === undefined) throw new InputError('No supported HTML entry exists at ' + path + ' in this revision', 404);
+    return renderStaticPreview(revision, path, html, text);
   }
 
   async candidatePatch(project: string, id: string, path: string) {
@@ -834,10 +869,10 @@ export class Workspace {
     });
   }
 
-  note(project: string, id: string, content: string) {
+  note(project: string, id: string, content: string, actor: IntegrationApproval['actor']) {
     const report = this.integration(project, id);
     if (report.notes.length >= 100) throw new InputError('This integration has reached the note limit');
-    report.notes.push({ text: content, at: new Date().toISOString() });
+    report.notes.push({ text: content, at: new Date().toISOString(), actor });
     return this.update(project, report);
   }
 

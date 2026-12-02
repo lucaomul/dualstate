@@ -66,6 +66,15 @@ try {
   const state = await api(base + '/states', 'POST', { name: 'Feature', owner: 'Maintainer' });
   const file = base + '/states/' + state.id + '/file';
   await api(file, 'PUT', { path: 'example.mjs', revision: state.head, content: 'export const original = 2;\n' });
+  const current = await api(file + '?path=example.mjs');
+  const stateChecks = base + '/states/' + state.id + '/checks';
+  await api(stateChecks, 'POST', { revision: current.revision });
+  await exec(process.execPath, ['runner/worker.mjs', '--once'], {
+    env: { ...env, DUALSTATE_RUNNER_URL: origin }, timeout: 175_000,
+  });
+  const stateCheck = await api(stateChecks);
+  assert.equal(stateCheck.check.revision, current.revision);
+  assert.equal(stateCheck.check.status, 'passed');
   const report = await api(base + '/integrations', 'POST', { states: [state.id] });
   const approvedBy = client(origin, reviewer);
   const reportPath = base + '/integrations/' + report.id;
@@ -92,7 +101,7 @@ try {
   assert.equal((await restored(reportPath + '/checks')).check.status, 'passed');
   const source = await restored(file + '?path=example.mjs');
   await restored(file, 'PUT', { path: 'example.mjs', revision: source.revision, content: 'export const original = 3;\n' });
-  console.log('Packaged release passed: isolated approval, named reviewer, offline backup, relocated restore and editable worktree.');
+  console.log('Packaged release passed: isolated state checks and approval, named reviewer, offline backup, relocated restore and editable worktree.');
 } finally {
   await docker('rm', '-f', name + '-restored', name).catch(() => undefined);
   await docker('volume', 'rm', volume).catch(() => undefined);

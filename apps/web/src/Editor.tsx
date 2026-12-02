@@ -10,15 +10,19 @@ import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker
 self.MonacoEnvironment = { getWorker: (_id, label) => label === 'json' ? new JsonWorker() : new EditorWorker() };
 loader.config({ monaco });
 
-export default function CodeEditor({ path, value, original, compare, readOnly, onChange }: {
-  path: string; value: string; original: string; compare: boolean; readOnly: boolean; onChange: (value: string) => void;
-}) {
+export function languageFor(path: string) {
   const extension = path.split('.').at(-1)?.toLowerCase();
-  const language = ['ts', 'tsx', 'mts', 'cts'].includes(extension ?? '') ? 'typescript'
+  return ['ts', 'tsx', 'mts', 'cts'].includes(extension ?? '') ? 'typescript'
     : ['js', 'jsx', 'mjs', 'cjs'].includes(extension ?? '') ? 'javascript'
     : extension === 'json' || extension === 'css' ? extension : 'plaintext';
+}
+
+export default function CodeEditor({ path, value, original, compare, readOnly, theme, onChange }: {
+  path: string; value: string; original: string; compare: boolean; readOnly: boolean; theme: string; onChange: (value: string) => void;
+}) {
+  const language = languageFor(path);
   const options = { automaticLayout: true, minimap: { enabled: false }, fontSize: 14, scrollBeyondLastLine: false };
   return compare
-    ? <DiffEditor height="460px" original={original} modified={value} language={language} theme="vs-dark" options={{ ...options, readOnly: true, renderSideBySide: false }} />
-    : <Editor height="460px" path={path} value={value} language={language} theme="vs-dark" options={{ ...options, readOnly, ariaLabel: 'Source editor' }} onChange={value => onChange(value ?? '')} />;
+    ? <DiffEditor height="460px" original={original} modified={value} language={language} theme={theme === 'light' ? 'vs' : 'vs-dark'} options={{ ...options, readOnly: true, renderSideBySide: false }} />
+    : <Editor height="460px" path={path} value={value} language={language} theme={theme === 'light' ? 'vs' : 'vs-dark'} options={{ ...options, readOnly, ariaLabel: 'Source editor' }} onChange={value => onChange(value ?? '')} />;
 }

@@ -43,7 +43,7 @@ export interface Integration {
   tests: 'unavailable';
   approved: boolean;
   approval?: IntegrationApproval;
-  notes: { text: string; at: string }[];
+  notes: { text: string; at: string; actor?: IntegrationApproval['actor'] }[];
 }
 export type FileOperation =
   | { operation: 'delete'; path: string; revision: string }
@@ -117,4 +117,47 @@ export interface OperationsStatus {
   candidateChecks: Record<string, number>;
   checkProfileConfigured: boolean;
   runnerLastSeen: string | null;
+}
+
+export interface SharedCursor { anchor: string; head: string }
+export interface WorkspacePresence {
+  client: string;
+  actor: { id: string; name: string };
+  state?: string;
+  path?: string;
+  cursor?: SharedCursor;
+}
+export interface SharedDocument {
+  version: number;
+  update: string | null;
+  sharedChanges: boolean;
+  people: WorkspacePresence[];
+}
+
+export interface ApplicationPreview {
+  revision: string;
+  entry: string;
+  document: string;
+  runtime: 'static-html';
+  limitations: string[];
+}
+
+export interface ImpactNotice {
+  state: string;
+  stateName: string;
+  revision: string;
+  files: string[];
+}
+
+export type ActivityAction = 'state_created' | 'file_saved' | 'file_changed' | 'analysis_queued' |
+  'candidate_built' | 'checks_queued' | 'candidate_approved' | 'resolution_discussed';
+export interface ProjectActivity {
+  id: number;
+  at: string;
+  actor: string;
+  action: ActivityAction;
+  state?: string;
+  path?: string;
+  revision?: string;
+  report?: string;
 }

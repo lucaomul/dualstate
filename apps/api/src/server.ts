@@ -6,14 +6,16 @@ import { mkdir, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import type { OperationsStatus, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import type { ActivityAction, ImpactNotice, OperationsStatus, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
 import { Workspace } from './workspace.ts';
 import { adminActor, rolePower, WorkspaceMembers } from './access.ts';
-import { CandidateChecks } from './checks.ts';
+import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
 import { AnalysisQueue } from './jobs.ts';
 import { lockWorkspace } from './maintenance.ts';
 import { WorkspaceEvents } from './events.ts';
-import { InputError } from './git.ts';
+import { InputError, sourcePath } from './git.ts';
+import { Collaboration } from './collaboration.ts';
+import { ProjectTimeline } from './project-activity.ts';
 import { MAX_ARCHIVE, readZip } from './archive.ts';
 
 const id = z.uuid();
@@ -25,6 +27,26 @@ const draft = z.object({ path, content, revision });
 const projectParams = z.object({ project: id });
 const stateParams = projectParams.extend({ state: id });
 const fileParams = projectParams.extend({ state: z.union([id, z.literal('stable')]) });
+const sharedRoute = '/api/projects/:project/states/:state/collaboration/document';
+const presenceRoute = '/api/projects/:project/collaboration/presence';
+const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const cursor = z.object({ anchor: z.string().max(128).regex(base64), head: z.string().max(128).regex(base64) });
+const stateRoute = '/api/projects/:project/states/:state';
+const integrationsRoute = '/api/projects/:project/integrations';
+const activityRoutes = new Map<string, ActivityAction>([
+  ['POST /api/projects/:project/states', 'state_created'],
+  ['PUT ' + stateRoute + '/file', 'file_saved'],
+  ['POST ' + stateRoute + '/file-operation', 'file_changed'],
+  ['POST ' + sharedRoute + '/publish', 'file_saved'],
+  ['POST ' + stateRoute + '/analysis-jobs', 'analysis_queued'],
+  ['POST ' + stateRoute + '/checks', 'checks_queued'],
+  ['POST ' + integrationsRoute, 'candidate_built'],
+  ['POST ' + integrationsRoute + '/:report/resolve', 'candidate_built'],
+  ['POST ' + integrationsRoute + '/:report/checks', 'checks_queued'],
+  ['POST ' + integrationsRoute + '/:report/approve', 'candidate_approved'],
+  ['POST ' + integrationsRoute + '/:report/notes', 'resolution_discussed'],
+]);
+const documentVersion = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const reportParams = projectParams.extend({ report: id });
 const fileOperation = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('delete'), path, revision, preview: z.boolean() }),
@@ -75,6 +97,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
     workspace.runAnalysis(job.project, job.base, job.revision, signal));
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
+  const collaboration = new Collaboration(join(options.root, 'collaboration.sqlite'));
+  const timeline = new ProjectTimeline(join(options.root, 'timeline.sqlite'));
+  const pendingAnalysis = new Map<string, ReturnType<typeof setTimeout>>();
   const archiveResponses = new Set<string>();
   const events = new WorkspaceEvents();
   const api = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 30_000 });
@@ -85,8 +110,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const responses = { success: 0, clientError: 0, serverError: 0 };
   api.decorateRequest('access', null);
   api.addContentTypeParser('application/zip', { parseAs: 'buffer', bodyLimit: MAX_ARCHIVE }, (_request, body, done) => done(null, body));
-  api.addHook('preClose', async () => events.close());
-  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); workspace.close(); members.close(); } finally { unlock(); } });
+  api.addHook('preClose', async () => {
+    events.close();
+    for (const timer of pendingAnalysis.values()) clearTimeout(timer);
+    pendingAnalysis.clear();
+  });
+  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); collaboration.close(); timeline.close(); workspace.close(); members.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -120,16 +149,46 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const project = (request.params as { project?: string } | undefined)?.project;
     const role = project ? request.access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
-    const minimum = request.method === 'GET' || request.method === 'HEAD' ? 'reader'
+    const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute ? 'reader'
       : route === '/api/projects/:project/integrations/:report/approve' ? 'maintainer' : 'contributor';
     if (rolePower[role] < rolePower[minimum]) throw new InputError('Your project role cannot perform this action', 403);
+  });
+  function scheduleAnalysis(project: string, state: string) {
+    const key = project + ':' + state;
+    const queued = pendingAnalysis.get(key);
+    if (!queued && pendingAnalysis.size >= 64) return;
+    clearTimeout(queued);
+    pendingAnalysis.set(key, setTimeout(() => {
+      pendingAnalysis.delete(key);
+      void workspace.analysisTarget(project, state).then(target =>
+        jobs.enqueue(project, state, target.base, target.revision)).catch(() => undefined);
+    }, 750));
+  }
+  api.addHook('preSerialization', async (request, reply, payload: unknown) => {
+    const action = activityRoutes.get(request.method + ' ' + request.routeOptions.url);
+    const params = request.params as { project?: string; state?: string; report?: string } | undefined;
+    if (!action || !params?.project || !request.access || reply.statusCode >= 300 || !payload || typeof payload !== 'object') return payload;
+    const result = payload as { id?: string; revision?: string; head?: string; candidate?: string; status?: string };
+    const input = request.body as { path?: string; preview?: boolean; revision?: string } | undefined;
+    if (input?.preview || (action === 'file_saved' && input?.revision === result.revision) ||
+        (action === 'analysis_queued' && result.status !== 'queued')) return payload;
+    const state = params.state ?? (action === 'state_created' ? result.id : undefined);
+    const report = params.report ?? (action === 'candidate_built' ? result.id : undefined);
+    const revision = result.revision ?? result.head ?? result.candidate;
+    if (state && (action === 'file_saved' || action === 'file_changed')) scheduleAnalysis(params.project, state);
+    try {
+      timeline.add({ project: params.project, actor: request.access.actor.name, action, state, report,
+        path: input?.path, revision: revision ?? undefined });
+    } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }
+    return payload;
   });
   api.addHook('onResponse', async (request, reply) => {
     if (reply.statusCode >= 500) responses.serverError++;
     else if (reply.statusCode >= 400) responses.clientError++;
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
-        !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs')) {
+        !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
+        (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
       events.publish({ project: params?.project, membership: params?.member });
     }
@@ -243,6 +302,72 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { left, right } = z.object({ left: id, right: id }).parse(request.query);
     return workspace.compare(project, left, right);
   });
+  api.get('/api/projects/:project/activity', request => {
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    const { before } = z.object({ before: z.coerce.number().int().min(1).optional() }).parse(request.query);
+    return timeline.list(project, before);
+  });
+  api.get(stateRoute + '/impact-notices', async (request): Promise<ImpactNotice[]> => {
+    const { project, state } = stateParams.parse(request.params);
+    const { path: focus } = z.object({ path: path.optional() }).parse(request.query);
+    if (focus) sourcePath(focus);
+    const catalog = await workspace.project(project);
+    const selected = catalog.states.find(row => row.id === state);
+    if (!selected) throw new InputError('State not found', 404);
+    const relevant = new Set(selected.changes.map(change => change.path));
+    if (focus) relevant.add(focus);
+    if (!relevant.size || selected.archived) return [];
+    return catalog.states.filter(row => row.id !== state && !row.archived && row.changes.length).slice(0, 24).flatMap(row => {
+      const report = jobs.latest(project, row.id, row.head)?.report;
+      const files = report?.affected.map(item => item.path).filter(path => relevant.has(path)).slice(0, 20) ?? [];
+      return files.length ? [{ state: row.id, stateName: row.name, revision: row.head, files }] : [];
+    });
+  });
+  api.get('/api/projects/:project/collaboration/people', request => {
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    return collaboration.people(project).map(({ client, actor, state, path }) => ({ client, actor, state, path }));
+  });
+  api.put(presenceRoute, (request, reply) => {
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    const presence = z.object({ client: id, state: id.optional(), path: path.optional() }).parse(request.body);
+    if (presence.state) workspace.requireStateAccess(project, presence.state);
+    if (presence.path) sourcePath(presence.path);
+    collaboration.heartbeat(project, { ...presence, actor: request.access!.actor });
+    return reply.code(204).send();
+  });
+  api.get(sharedRoute, request => {
+    const ids = stateParams.parse(request.params);
+    workspace.requireStateAccess(ids.project, ids.state);
+    const query = z.object({ path, known: z.coerce.number().int().min(0).optional() }).parse(request.query);
+    return collaboration.view({ ...ids, path: sourcePath(query.path) }, query.known);
+  });
+  api.post(sharedRoute, async request => {
+    const ids = stateParams.parse(request.params);
+    workspace.requireStateAccess(ids.project, ids.state, true);
+    const key = { ...ids, path: sourcePath(z.object({ path }).parse(request.body).path) };
+    const source = await workspace.file(key.project, key.state, key.path);
+    return collaboration.open(key, source.content);
+  });
+  api.put(sharedRoute, request => {
+    const ids = stateParams.parse(request.params);
+    workspace.requireStateAccess(ids.project, ids.state, true);
+    const body = z.object({ path, known: documentVersion, client: id,
+      update: z.string().max(768 * 1024).regex(base64).optional(), cursor: cursor.optional() }).parse(request.body);
+    const key = { ...ids, path: sourcePath(body.path) };
+    collaboration.heartbeat(key.project, { client: body.client, state: key.state, path: key.path, cursor: body.cursor, actor: request.access!.actor });
+    return body.update ? collaboration.sync(key, body.update, body.known) : collaboration.view(key, body.known);
+  });
+  api.post(sharedRoute + '/publish', request => {
+    const ids = stateParams.parse(request.params);
+    workspace.requireStateAccess(ids.project, ids.state, true);
+    const body = z.object({ path, version: documentVersion }).parse(request.body);
+    const key = { ...ids, path: sourcePath(body.path) };
+    return collaboration.publish(key, body.version, () => workspace.file(key.project, key.state, key.path),
+      (text, base) => workspace.save(key.project, key.state, key.path, text, base));
+  });
   api.get('/api/projects/:project/states/:state/files', request => {
     const { project, state } = fileParams.parse(request.params);
     return workspace.files(project, state);
@@ -260,6 +385,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, state } = stateParams.parse(request.params);
     const operation = fileOperation.parse(request.body);
     return workspace.transform(project, state, operation, operation.preview);
+  });
+  api.get('/api/projects/:project/states/:state/application-preview', request => {
+    const { project, state } = fileParams.parse(request.params);
+    return workspace.applicationPreview(project, { state }, z.object({ entry: path.default('index.html') }).parse(request.query).entry);
   });
   api.get('/api/projects/:project/states/:state/diff', async request => {
     const { project, state } = stateParams.parse(request.params);
@@ -283,6 +412,26 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, state, job } = stateParams.extend({ job: id }).parse(request.params);
     return jobs.cancel(project, state, job);
   });
+  api.get(stateRoute + '/checks', async request => {
+    const { project, state } = stateParams.parse(request.params);
+    const { revision } = await workspace.analysisTarget(project, state);
+    return checks.status(project, stateCheckTarget(state, revision), true);
+  });
+  api.post(stateRoute + '/checks', async request => {
+    const { project, state } = stateParams.parse(request.params);
+    const { revision: selected } = z.object({ revision }).parse(request.body);
+    workspace.requireStateAccess(project, state, true);
+    const { revision: current } = await workspace.analysisTarget(project, state);
+    if (selected !== current) throw new InputError('The state has moved. Reload before running checks.', 409);
+    return checks.enqueue(project, stateCheckTarget(state, current), current, true);
+  });
+  api.delete(stateRoute + '/checks', async request => {
+    const { project, state } = stateParams.parse(request.params);
+    const { revision: selected } = z.object({ revision }).parse(request.body);
+    const { revision: current } = await workspace.analysisTarget(project, state);
+    if (selected !== current) throw new InputError('The state has moved. Reload before cancelling checks.', 409);
+    return checks.cancel(project, stateCheckTarget(state, current));
+  });
   api.get('/api/projects/:project/approvals', request => {
     const { project } = projectParams.parse(request.params);
     const { limit, offset } = z.object({
@@ -302,7 +451,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.post('/api/projects/:project/integrations/:report/notes', request => {
     const { project, report } = reportParams.parse(request.params);
-    return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text);
+    return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text, request.access!.actor);
+  });
+  api.get('/api/projects/:project/integrations/:report/application-preview', request => {
+    const { project, report } = reportParams.parse(request.params);
+    return workspace.applicationPreview(project, { report }, z.object({ entry: path.default('index.html') }).parse(request.query).entry);
   });
   api.get('/api/projects/:project/integrations/:report/diff', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -346,7 +499,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
       archiveResponses.delete(job);
     };
     try {
-      const archive = await workspace.exportCandidate(row.project, row.report, row.revision);
+      const target = checkTarget(row.report);
+      const archive = target
+        ? await workspace.exportStateCheck(row.project, target.state, row.revision)
+        : await workspace.exportCandidate(row.project, row.report, row.revision);
       const checksum = createHash('sha256').update(archive).digest('hex');
       checks.recordArchive(job, lease, checksum);
       reply.raw.once('close', release);

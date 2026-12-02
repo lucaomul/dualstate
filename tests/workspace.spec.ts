@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 
 test('create two states, review an edit, and approve a candidate', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Add project' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('Release workspace');
   await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
   await page.getByRole('button', { name: 'Create project' }).click();
@@ -27,7 +27,7 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await expect(page.getByText('1 changed symbols · 1 affected modules · 0 compiler diagnostics')).toBeVisible();
   await page.getByRole('button', { name: 'Accept & save' }).click();
   await expect(page.getByRole('button', { name: 'Analyze draft' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByText('Edit src/contract.ts', { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 1168, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1168);
@@ -56,6 +56,7 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await page.getByRole('button', { name: 'Approve and update stable' }).click();
   await approval.getByRole('button', { name: 'Approve candidate' }).click();
   await expect(page.getByText('Integrated', { exact: true })).toBeVisible();
+  await page.getByText('Project tools', { exact: true }).click();
   await page.getByRole('button', { name: 'Independent States', exact: true }).click();
   const statePanel = page.getByRole('heading', { name: 'State B' }).locator('../..');
   await statePanel.getByRole('button', { name: 'Archive state' }).click();
@@ -73,20 +74,20 @@ test('theme persists and workspace navigation fits a phone', async ({ page }) =>
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
-  await page.getByRole('button', { name: 'Neon Developer' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
+  await page.getByRole('button', { name: 'Executive Monochrome Light' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.reload();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'neon');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.getByRole('button', { name: 'Open navigation' }).click();
-  await page.getByRole('button', { name: 'Live Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Live Workspace' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open navigation' })).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('rename and delete a file after impact review', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Sources & Imports' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('File lifecycle');
   await page.getByRole('checkbox', { name: /TypeScript example/ }).check();
   await page.getByRole('button', { name: 'Create project' }).click();
@@ -111,7 +112,7 @@ test('rename and delete a file after impact review', async ({ page }) => {
 
 test('keeps unsaved new-file drafts across a reload', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Sources & Imports' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
   await page.getByLabel('Project name', { exact: true }).fill('Durable drafts');
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByLabel('State name').fill('Draft state');
@@ -152,7 +153,7 @@ test('replays a text conflict in isolation before asking for approval', async ({
   expect((await request.post(url + '/integrations', { data: { states } })).ok()).toBe(true);
   await page.goto('/');
   await page.getByLabel('Project', { exact: true }).selectOption({ label: 'Resolver sandbox' });
-  await page.getByRole('button', { name: 'Integration Sandbox', exact: true }).click();
+  await page.getByRole('button', { name: 'Integration', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Build resolved candidate' })).toBeDisabled();
   await page.getByRole('button', { name: 'Edit merged text' }).click();
   await page.getByRole('textbox', { name: 'Resolution for example.ts' }).fill('export const value = 4;\n');
