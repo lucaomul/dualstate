@@ -109,11 +109,18 @@ try {
     const { check } = await call(report + '/checks');
     assert.equal(check.status, shouldPass ? 'passed' : outcome === 'cancelled' ? 'cancelled' : 'failed', stdout);
     assert.equal(check.outcome, outcome === 'cancelled' ? null : outcome);
+    const pipBefore = await call(base + '/pip');
+    const finding = pipBefore.findings.find(item => item.rule === 'check');
+    if (outcome === 'test' || outcome === 'timeout') {
+      assert.equal(finding?.severity, 'blocker');
+      assert.equal(finding.evidence.find(item => item.source === 'checks')?.revision, candidate.candidate);
+    } else assert.equal(finding, undefined);
     await call(report + '/approve', 'POST', { candidate: candidate.candidate }, shouldPass ? 200 : 409);
+    if (shouldPass) assert.equal((await call(base + '/pip')).findings.some(item => item.rule === 'integrated'), true);
     assert.equal((await call(base)).stable, shouldPass ? candidate.candidate : project.stable);
   }
   console.log('gVisor smoke passed: ' + scenarios.map(scenario => scenario.outcome).join(', ') +
-    ' results bound to exact candidates, with enforced approval rules.');
+    ' results bound to exact candidates, with enforced approval rules and Pip evidence.');
 } finally {
   await api.close();
   await rm(root, { recursive: true, force: true });

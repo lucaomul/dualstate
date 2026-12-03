@@ -286,7 +286,9 @@ test('restores a historical file through draft review without rewinding the stat
   await page.getByRole('combobox', { name: 'File revision', exact: true }).selectOption({ value: state.head });
   await page.getByRole('button', { name: 'Stage selected version' }).click();
   await expect(page.locator('.monaco-diff-editor')).toBeVisible();
-  expect((await (await page.request.get(file + '?path=example.ts')).json()).revision).toBe(saved.revision);
+  const beforeReview = await page.request.get(file + '?path=example.ts');
+  expect(beforeReview.ok(), await beforeReview.text()).toBe(true);
+  expect((await beforeReview.json()).revision).toBe(saved.revision);
   await page.getByRole('button', { name: 'Analyze draft' }).click();
   await page.getByRole('button', { name: 'Accept & save' }).click();
   await expect.poll(async () => (await (await page.request.get(file + '?path=example.ts')).json()).content).toBe('export const original = 1;\n');

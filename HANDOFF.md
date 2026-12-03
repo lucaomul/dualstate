@@ -21,6 +21,8 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Isolated state and candidate checks | Implemented and tested for one runner profile | Exact Git revision, lease, bounded archive, offline npm installation, stage results, elapsed time, retries, and cancellation. Per-test counts and raw repository logs are not collected. |
 | Alignment and integration | Implemented and tested | Real conflict stages, notes with authors, advisory maintainer feedback pinned to the candidate, separate review and approval, and stale-input checks. |
 | Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
+| Pip companion and Coordinator | Implemented and tested with the text-only fallback | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
+| Approved Pip imagery and complete pose animation | Blocked by production assets | The supplied reference board was visible in the conversation. Transparent individual poses were unavailable as files. The app loads approved WebP poses when added. |
 | AI providers | Not implemented | Core workflows require no provider or model token. |
 
 ## Run the application
@@ -46,6 +48,14 @@ Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environmen
 - To exercise the static collaboration path, create the HTML starter and invite a second developer. Open the same development state in **Shared editing** and in **Preview** in the respective browsers. Commit a shared HTML edit and confirm the second view updates to the new SHA while comparing against stable.
 - To review a combined application, open **Integration**, select the report and choose **Preview candidate app**. The frame uses its immutable candidate SHA. Compare it with stable, and separately use **Run isolated checks** for a configured profile. The check runner supports Node projects whose dependencies are present in an approved offline cache.
 - A React/Vite project can be imported, edited, analyzed and checked where the runner profile supports its dependency set. Live React/Vite preview and hot reload are unavailable. Continue with a distinct worker process and serving origin that enforce session identity, egress, storage, resource and browser boundaries. WebContainers would first require checking commercial licensing and supported browser/platform configuration. No preview-runtime licensing decision was adopted in this milestone.
+
+## Pip milestone
+
+Open a project and select the Pip button or **Project tools → Coordinator**. Two participants can modify the same exported interface in separate committed states, read the AST and Git evidence, open a comparison pinned to the intended states and path, and acknowledge the warning independently. In Coordinator, assign work against an exact source path, link one prerequisite or active milestone, and use the work item and Pip history to coordinate follow-up. Pip takes no Git action itself.
+
+The rule benchmark ran 30 timed in-process evaluations of 12 overlapping states with 500 changed paths each on Node 24.22.3. It measured 15.76 ms p50 and 54.47 ms p95 on this machine while other checks were active. The measurement excludes Git, the network, analysis jobs and browser rendering.
+
+The gVisor smoke test exercised real passing and failing isolated test stages. It checked the required failure shown by Pip at the exact candidate revision and the successful approval finding. Per-test counts remain unavailable in the runner contract. See [PIP.md](PIP.md) for rule conditions, supported commands, provenance, asset drop-in, and scope boundaries.
 
 ## Verification and performance
 

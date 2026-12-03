@@ -66,6 +66,12 @@ export class WorkspaceMembers {
       ORDER BY members.name,members.id LIMIT 100`).all(project) as unknown as WorkspaceMember[];
   }
 
+  projectPeople(project: string): { id: string; name: string }[] {
+    return this.db.prepare(`SELECT members.id,members.name FROM members JOIN project_roles
+      ON project_roles.member=members.id WHERE project_roles.project=? ORDER BY members.name,members.id LIMIT 100`)
+      .all(project) as unknown as { id: string; name: string }[];
+  }
+
   private transaction<T>(change: () => T) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
