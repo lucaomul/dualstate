@@ -489,3 +489,6 @@ dialog::backdrop { background: rgb(5 8 15 / .68); backdrop-filter: blur(4px); }
 .builder-transcript article[data-role="assistant"] { background: var(--surface); border-radius: 0 .45rem .45rem 0 }
 .builder-transcript article[data-role="tool"] { font-size: .9rem }
 .builder-transcript .patch { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto }
+.remote-frame { display:block; padding:0; border:0; width:100%; overflow:hidden; background:var(--shell); line-height:0; }
+.remote-frame img {display:block;width:100%;height:auto;}
+.live-browser { padding:.65rem; display:grid; gap:.7rem; }

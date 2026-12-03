@@ -1056,6 +1056,17 @@ export class Workspace {
     return repositoryProfile(revision, files.map(file => file.path), text);
   }
 
+  async previewLocation(project:string,target:{state:string}|{report:string;input?:string},revision:string,location:{path:string;line:number;oid:string;tag:string}) {
+    sourcePath(location.path);
+    await this.previewRevision(project,target,revision);
+    const repo=this.repo(project);
+    const entry=(await tree(repo,revision,[location.path])).find(file=>file.path===location.path && file.oid===location.oid && file.size<=MAX_FILE);
+    if(!entry) return null;
+    const content=await git(repo,'cat-file','blob',entry.oid);
+    const line=content.split('\n')[location.line-1];
+    if(line===undefined) return null;
+    return {path:location.path,line:location.line,tag:location.tag,snippet:line.slice(0,320),revision};
+  }
   async previewArchive(project:string,target:{state:string}|{report:string;input?:string},expected:string) {
     const revision=await this.previewRevision(project,target,expected);
     return this.boundedCheckArchive(this.repo(project),revision);

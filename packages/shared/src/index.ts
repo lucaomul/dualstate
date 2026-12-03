@@ -199,7 +199,7 @@ export interface SharedDocument {
   people: WorkspacePresence[];
 }
 
-export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean } & (
+export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
   | { runtime: null; status: 'unsupported' }
 );

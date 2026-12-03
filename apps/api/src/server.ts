@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { ActivityAction, ImpactNotice, IntegrationPassport, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import { livePreviewRoutes } from './live-preview.ts';
 import { reactPreviewRoutes, type PreviewBroker } from './react-preview.ts';
 import { KeyVault } from './builder-provider.ts';
 import { builderRoutes } from './builder.ts';
@@ -97,6 +98,7 @@ function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
 
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
   previewBroker?: PreviewBroker;
+  liveBroker?: PreviewBroker;
   builderKey?:string;
   providerTransport?:typeof fetch;
   supabase?: SupabaseAuth;
@@ -117,6 +119,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
   if(options.previewBroker && (!membershipEnabled || options.previewBroker.token.length<32 || !Number.isInteger(options.previewBroker.port) ||
     options.previewBroker.port<1 || options.previewBroker.port>65535 || [options.token,options.runner?.token].includes(options.previewBroker.token))) throw new Error('Configure authentication and a separate loopback preview credential');
 
+  if(options.liveBroker && (!membershipEnabled || options.liveBroker.token.length<32 || !Number.isInteger(options.liveBroker.port) ||
+    options.liveBroker.port<1 || options.liveBroker.port>65535 || [options.token,options.runner?.token,options.previewBroker?.token].includes(options.liveBroker.token)))
+    throw new Error('Configure authentication and a distinct live browser credential');
   const vault = options.builderKey ? new KeyVault(options.builderKey) : undefined;
   const installations=[...(options.installations?.values()??[]),...(options.github?[options.github]:[])];
   if(new Set(installations.map(app=>app.installationId)).size!==installations.length) throw new Error('Each GitHub installation requires an exclusive ownership binding');
@@ -250,7 +255,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     else if (reply.statusCode >= 400) responses.clientError++;
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
-        request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== pipResponseRoute && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
+        request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
       events.publish({ project: params?.project, membership: params?.member });
@@ -293,6 +298,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       freeBytes: disk.bavail * disk.bsize, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen() };
   });
+  livePreviewRoutes(api,workspace,options.liveBroker,requireCurrentRole);
   reactPreviewRoutes(api,workspace,options.previewBroker,requireCurrentRole);
   builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
     people: project => members.projectPeople(project),
@@ -625,7 +631,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   function rendererAccess(req:FastifyRequest,project:string){
     requireCurrentRole(req,project,'reader');
-    return options.previewBroker ? {reactRendererConfigured:true,canRenderReact:req.access!.admin || ['contributor','maintainer'].includes(req.access!.roles[project])}: {};
+    const contributor=req.access!.admin || ['contributor','maintainer'].includes(req.access!.roles[project]);
+    return {...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true}:{})};
   }
   api.get('/api/projects/:project/states/:state/application-preview/runtime', request => {
     const { project, state } = fileParams.parse(request.params);
@@ -931,6 +938,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
   }
   const api = await createApi({
+    liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
     previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
     builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,
     supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),

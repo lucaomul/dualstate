@@ -28,3 +28,26 @@ PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-react-preview.mjs "$DUA
 ```
 
 The smoke generates independent Git states, renders each state and the actual combined candidate, verifies a reader can compare outputs, then exercises stale heads, an exception and immutable inputs. A rendered result establishes component output for the selected revision. Test outcomes and approval evidence are tracked separately.
+
+## Interactive Vite and Chromium profile
+
+The separate live worker runs both Vite and a sandboxed Chromium inside one network-disabled gVisor container per session. The reference client receives JPEG frames and forwards bounded pointer, text, navigation-key and scroll input. Application JavaScript runs entirely inside the disposable sandbox. This profile needs a Linux Docker host with runsc and enough capacity for up to two 1.25 GiB sessions. Building the trusted image needs Debian package connectivity for Chromium. Runtime dependency downloads and project lifecycle scripts are disabled. Keep the two worker tokens and images distinct.
+
+```bash
+node runner/live/build.mjs dualstate-react:local
+export DUALSTATE_LIVE_IMAGE="$(docker image inspect dualstate-live:local --format '{{.Id}}')"
+export DUALSTATE_LIVE_TOKEN="$(openssl rand -hex 32)"
+node runner/live/broker.mjs
+```
+
+Set the same live token on the authenticated API. The default loopback port is 3318. In Code Studio, Team or Integration, choose Start interactive preview. Click inside the app, send keyboard input, choose a viewport and expand runtime diagnostics. Stop closes the container. A session expires after three minutes and the broker also reclaims idle sessions. Session controls are bound to the initiating contributor and project. A reader can inspect a previously shared server render.
+
+A project index.html or a supported React App is the entry. For the managed React entry, editing that component triggers a real Vite hot update. Other changes refresh the page from the new archive. A new component identity may reset component state. Only committed changes are synchronized. Source inspection instruments intrinsic JSX in local JSX/TSX modules. Selecting an element resolves its recorded token, then the API verifies the source blob against the chosen Git tree before returning the line. This identifies a source hint for the element or its nearest mapped ancestor. Libraries, generated DOM and unsupported transforms can return no location. A repository controls its own UI. Rendered content and console messages cannot serve as validation or approval evidence.
+
+Run the live regression after building the web app and image:
+
+```bash
+PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-live-browser.mjs "$DUALSTATE_LIVE_IMAGE"
+```
+
+POST a revision to the same state, candidate or frozen-input path ending in /live-preview. The result gives a session ID, expiry and first frame. POST /api/projects/:project/live-sessions/:session with revision and a bounded action, POST /sync with previous and revision to replace files from the same authorized target, or DELETE the session. HTTP 403 denies insufficient roles, 404 hides unrelated sessions, 409 reports revision mismatches and 429 reports capacity. Renderer and interactive browser availability are advertised separately in application-preview/runtime.

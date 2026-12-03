@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Maximize2, Monitor, RefreshCw, X } from 'lucide-react';
 import type { ApplicationPreview as Preview, PreviewRuntimeAvailability } from '../../../packages/shared/src/index';
+import { LiveBrowser } from './LiveBrowser';
 import { api } from './api';
 
 export interface PreviewTarget { label: string; url: string; revision: string; branch?: string; owner?: string }
@@ -23,6 +24,7 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
   return <section className={'preview-frame' + (expanded ? ' expanded' : '')} aria-label={target.label + ' preview'}>
     <header><strong>{target.label}</strong><code title={target.revision}>{target.revision.slice(0, 8)}</code>
       <button aria-label={'Refresh ' + target.label + ' preview'} disabled={renderReact ? component.isFetching : report.isFetching} onClick={() => void (renderReact ? component.refetch() : report.refetch())}><RefreshCw size={15} /></button></header>
+    {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
     {runtime.data?.reactRendererConfigured && <div className="actions"><button aria-pressed={renderReact} onClick={()=>setRenderReact(!renderReact)}>{renderReact?'Show static HTML':runtime.data.canRenderReact?'Render React component':'View shared React output'}</button>
       </div>}

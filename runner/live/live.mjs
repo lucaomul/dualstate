@@ -1,0 +1,263 @@
+// Runs inside one offline gVisor sandbox. Only the trusted broker writes to stdin.
+import ts from 'typescript';
+import { randomUUID, createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, readFile, readdir, writeFile, rm, symlink, stat } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
+import { join, dirname } from 'node:path';
+import { createServer } from 'vite';
+import { chromium } from 'playwright-core';
+const root = '/work/source',
+  stage = '/work/incoming',
+  origin = 'http://127.0.0.1:4173';
+let browser,
+  server,
+  page,
+  revision = '',
+  managedEntry,
+  update = 'initial';
+const hotEvents = new EventEmitter();
+const issues = [],
+  locations = new Map();
+let inspected;
+const attr = 'data-ds-source';
+const instrument = {
+  name: 'dualstate-source-locations',
+  enforce: 'pre',
+  transform(code, id) {
+    if (!id.startsWith(root + '/') || id.includes('/node_modules/') || !/[.][jt]sx$/.test(id) || code.length > 262144)
+      return;
+    const path = id.slice(root.length + 1),
+      file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const oid = createHash('sha1')
+      .update('blob ' + Buffer.byteLength(code) + '\0')
+      .update(code)
+      .digest('hex');
+    const edits = [];
+    function visit(node) {
+      if (edits.length >= 2000 || locations.size >= 30000) return;
+      if (
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+        ts.isIdentifier(node.tagName) &&
+        /^[a-z]/.test(node.tagName.text)
+      ) {
+        const token = randomUUID(),
+          line = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+        locations.set(token, { path, line, oid, tag: node.tagName.text });
+        edits.push({ at: node.tagName.end, token });
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(file);
+    for (const e of edits.reverse()) code = code.slice(0, e.at) + ' ' + attr + '="' + e.token + '"' + code.slice(e.at);
+    return { code, map: null };
+  },
+};
+
+const log = (message) => {
+  issues.push(String(message).slice(0, 600));
+  if (issues.length > 10) issues.shift();
+};
+const exists = (path) =>
+  stat(path).then(
+    (s) => s.isFile(),
+    () => false,
+  );
+async function files(dir, prefix = '') {
+  const paths = [];
+  for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue;
+    const path = join(prefix, entry.name);
+    if (entry.isDirectory()) paths.push(...(await files(dir, path)));
+    else if (entry.isFile()) paths.push(path);
+  }
+  return paths;
+}
+async function mount(encoded) {
+  await rm(stage, { recursive: true, force: true });
+  await mkdir(stage, { recursive: true });
+  await mkdir(root, { recursive: true });
+  const tar = spawn('tar', ['-xf', '-', '-C', stage, '--no-same-owner', '--no-same-permissions'], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  const completed = once(tar, 'close');
+  tar.stdin.on('error', () => {});
+  tar.stdin.end(Buffer.from(encoded, 'base64'));
+  if ((await completed)[0] !== 0) throw new Error('Archive extraction failed');
+  const incoming = new Set(await files(stage)),
+    changed = [];
+  for (const path of await files(root))
+    if (!incoming.has(path)) {
+      await rm(join(root, path), { force: true });
+      changed.push(path);
+    }
+  for (const path of incoming) {
+    const dest = join(root, path),
+      data = await readFile(join(stage, path)),
+      old = await readFile(dest).catch(() => null);
+    if (!old?.equals(data)) {
+      changed.push(path);
+      await mkdir(dirname(dest), { recursive: true });
+      await writeFile(dest, data);
+    }
+  }
+  await rm(stage, { recursive: true });
+  return changed;
+}
+async function open() {
+  await symlink('/opt/react/node_modules', root + '/node_modules');
+  const native = await exists(root + '/index.html');
+  const names = ['src/App.tsx', 'src/App.jsx', 'App.tsx', 'App.jsx'];
+  const candidates = await Promise.all(names.map((p) => exists(join(root, p))));
+  const entry = names[candidates.indexOf(true)];
+  managedEntry = native ? undefined : entry;
+  if (!native && !entry) throw new Error('No supported HTML entry or default React App');
+  // Fallback boot files are served by a trusted Vite plugin and never overwrite repository files.
+  const adapter = {
+    name: 'dualstate-entry',
+    configureServer(vite) {
+      vite.middlewares.use((req, res, next) => {
+        if (!native && req.url === '/') {
+          void vite
+            .transformIndexHtml('/', '<div id="root"></div><script type="module" src="/@dualstate-entry.js"></script>')
+            .then((html) => {
+              res.setHeader('content-type', 'text/html');
+              res.end(html);
+            })
+            .catch(next);
+          return;
+        }
+        next();
+      });
+    },
+    resolveId(id) {
+      if (id === '/@dualstate-entry.js') return '\0dualstate:entry';
+    },
+    load(id) {
+      if (id === '\0dualstate:entry')
+        return `
+    import React from "react";import {createRoot} from "react-dom/client";import {flushSync} from "react-dom";
+    import App from "/${entry}";const root=createRoot(document.getElementById("root"));
+    const render=App=>flushSync(()=>root.render(React.createElement(App)));render(App);
+    if(import.meta.hot)import.meta.hot.accept("/${entry}",module=>{if(module){render(module.default);window.dualstateComponentUpdated();}});
+  `;
+    },
+  };
+  server = await createServer({
+    root,
+    configFile: false,
+    envFile: false,
+    logLevel: 'silent',
+    cacheDir: '/work/cache',
+    plugins: [adapter, instrument],
+    css: { postcss: { plugins: [] } },
+    server: { host: '127.0.0.1', port: 4173, strictPort: true },
+    optimizeDeps: { include: ['react', 'react-dom/client'] },
+  });
+  await server.listen();
+  browser = await chromium.launch({
+    executablePath: '/usr/bin/chromium',
+    chromiumSandbox: true,
+    headless: true,
+    args: ['--disable-dev-shm-usage', '--disable-gpu', '--disable-background-networking'],
+  });
+  const context = await browser.newContext({
+    viewport: { width: 960, height: 600 },
+    acceptDownloads: false,
+    serviceWorkers: 'block',
+  });
+  await context.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    return url.origin === origin || url.protocol === 'data:' || url.protocol === 'blob:'
+      ? route.continue()
+      : route.abort();
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(4500);
+  await page.exposeFunction('dualstateComponentUpdated', () => hotEvents.emit('rendered'));
+  page.on('pageerror', (e) => log(e.message));
+  page.on('console', (m) => {
+    if (['warning', 'error'].includes(m.type())) log(m.text());
+  });
+  page.on('dialog', (dialog) => dialog.dismiss());
+  page.on('popup', (popup) => popup.close());
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+}
+async function frame() {
+  const viewport = page.viewportSize();
+  const data = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 4000 });
+  if (data.length > 512 * 1024) throw new Error('Browser frame exceeds limit');
+  return {
+    revision,
+    update,
+    location: inspected ?? null,
+    ...viewport,
+    image: data.toString('base64'),
+    diagnostics: issues.slice(),
+    text: (await page.locator('body').innerText()).slice(0, 1500),
+  };
+}
+async function execute(m) {
+  if (m.action === 'start' || m.action === 'sync') {
+    const ack = new AbortController();
+    const hot = once(hotEvents, 'rendered', { signal: AbortSignal.any([ack.signal, AbortSignal.timeout(2500)]) }).then(
+      () => true,
+      () => false,
+    );
+    try {
+      if (page) issues.length = 0;
+      inspected = undefined;
+      const changed = await mount(m.archive);
+      if (!page) {
+        await open();
+        update = 'initial';
+      } else if (changed.length === 1 && changed[0] === managedEntry && (await hot)) {
+        update = 'vite-hmr';
+      } else {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        update = 'reload';
+      }
+    } finally {
+      ack.abort();
+    }
+    revision = m.revision;
+  } else if (m.action === 'inspect') {
+    const token = await page.evaluate(
+      ({ x, y, attr }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest('[' + attr + ']')
+          ?.getAttribute(attr),
+      { x: m.x, y: m.y, attr },
+    );
+    inspected = locations.get(token);
+  } else if (m.action === 'click') await page.mouse.click(m.x, m.y);
+  else if (m.action === 'key') await page.keyboard.press(m.key);
+  else if (m.action === 'text') await page.keyboard.insertText(m.text);
+  else if (m.action === 'scroll') await page.mouse.wheel(0, m.dy);
+  else if (m.action === 'refresh') {
+    issues.length = 0;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+  } else if (m.action === 'resize') await page.setViewportSize({ width: m.width, height: m.height });
+  else if (m.action !== 'frame') throw new Error('Unknown preview action');
+  return frame();
+}
+process.env.HOME = '/tmp/profile';
+await mkdir(process.env.HOME, { recursive: true });
+try {
+  const commands = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of commands) {
+    let result;
+    try {
+      result = { ok: true, frame: await execute(JSON.parse(line)) };
+    } catch (e) {
+      result = { ok: false, error: String(e.message ?? 'Preview failed').slice(0, 240) };
+    }
+    process.stdout.write(JSON.stringify(result) + '\n');
+  }
+} finally {
+  await browser?.close();
+  await server?.close();
+}
