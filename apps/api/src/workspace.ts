@@ -1118,6 +1118,21 @@ export class Workspace {
     return revision;
   }
 
+  async bindStateEvidence<T>(project:string,state:string,expected:string,path:string|undefined,record:()=>T) {
+    return this.mutation(project,async()=>{
+      if (state !== 'stable') this.requireActive(state);
+      if (await this.revision(project,state) !== expected)
+        throw new InputError('The state revision changed. Refresh the evidence before continuing.',409);
+      if (path) {
+        sourcePath(path);
+        const entries=await tree(this.repo(project),expected,[path]);
+        if (!entries.some(entry=>entry.path===path && ['100644','100755'].includes(entry.mode)))
+          throw new InputError('The confirmed path is absent from this state revision',409);
+      }
+      return record();
+    });
+  }
+
   async discoverRepository(project: string, state: string, expected: string) {
     const revision = await this.revision(project, state);
     if (revision !== expected) throw new InputError('The state revision changed. Reload before inspecting the repository.', 409);

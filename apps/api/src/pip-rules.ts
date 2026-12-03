@@ -140,7 +140,7 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
   }
   for (const [target, group] of targets) if (group.length > 1) add('task', [target, group.map(task => task.id).sort()], {
     severity: 'warning', conclusion: group.length + ' open work items reference the same implementation path.',
-    action: { kind: 'coordination' }, evidence: group.slice(0, 12).map(task => evidence('coordination', task.id, task.title, undefined, [target], task.state)),
+    action: { kind: 'coordination' }, evidence: group.slice(0, 12).map(task => evidence('coordination', task.id, task.title, task.claimedRevision, [target], task.state)),
   });
   if (milestone) {
     const outside = tasks.filter(task => task.status !== 'done' && task.milestone !== milestone.id);

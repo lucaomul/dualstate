@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { PipFinding, PipHistory, PipMilestone, PipTask } from '../../../packages/shared/src/pip.ts';
+import {FeatureMap} from './feature-map.ts';
 import { InputError } from './git.ts';
 
 type Disposition = NonNullable<PipFinding['disposition']>;
@@ -8,9 +9,11 @@ type TaskFields = Omit<PipTask, 'id' | 'updatedAt'>;
 
 export class PipStore {
   private db: DatabaseSync;
+  readonly features:FeatureMap;
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
+    this.features=new FeatureMap(this.db);
     this.db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS pip_tasks(project TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY(project,id));
@@ -119,7 +122,9 @@ export class PipStore {
         parent = dependency.dependsOn;
       }
       const time = Math.max(Date.now(), current ? Date.parse(current.updatedAt) + 1 : 0);
-      const item = { ...fields, id: current?.id ?? randomUUID(), updatedAt: new Date(time).toISOString() };
+      const claim = current?.feature && fields.target===current.target && fields.state===current.state && fields.assignee===current.assignee
+        ? {feature:current.feature,claimedRevision:current.claimedRevision} : {};
+      const item = { ...claim, ...fields, id: current?.id ?? randomUUID(), updatedAt: new Date(time).toISOString() };
       this.db.prepare(`INSERT INTO pip_tasks VALUES (?,?,?) ON CONFLICT(project,id) DO UPDATE SET data=excluded.data`)
         .run(project, item.id, JSON.stringify(item));
       this.record(project, actor, item.id, current ? 'work_item_updated' : 'work_item_created');

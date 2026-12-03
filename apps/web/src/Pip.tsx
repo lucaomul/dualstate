@@ -216,6 +216,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
       {coordinator ? taskForm : <button onClick={() => go({ kind: 'coordination' })}><ListTodo size={16} /> Open Coordinator</button>}
       <ul className="pip-findings">{snapshot.data?.tasks.map(task => <li className="pip-finding" key={task.id}>
         <strong>{task.title}</strong><code>{task.target}</code>
+        {task.feature && task.claimedRevision && <span>Claimed from the feature map at <code>{task.claimedRevision.slice(0,8)}</code></span>}
         <small>{task.status.replace('_', ' ')} · {snapshot.data.people.find(person => person.id === task.assignee)?.name ?? 'Unassigned'}
           {task.state && ' · ' + (project.states.find(item => item.id === task.state)?.name ?? 'State unavailable')}</small>
         {task.milestone && <small>{snapshot.data.milestones.find(item => item.id === task.milestone)?.title}</small>}

@@ -1,5 +1,7 @@
 # Shay integration handoff
 
+The Team view links confirmed features to actual source revisions, independent state ownership and Pip Coordinator work. [Feature map and API](FEATURE_OWNERSHIP.md)
+
 Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](ACCOUNT_CONTROLS.md)
 
 Start from your frontend work and create a review branch in your repository. Use this branch as the backend reference. Keep the backend deployable independently and route the client through same-origin `/api`.

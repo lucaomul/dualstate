@@ -18,7 +18,7 @@ export interface PipFinding {
   evidence: PipEvidence[]; action: PipAction; disposition?: 'acknowledged' | 'dismissed';
 }
 export interface PipTask {
-  id: string; title: string; target: string; state?: string; assignee?: string;
+  id: string; title: string; target: string; state?: string; assignee?: string; feature?:string; claimedRevision?:string;
   status: 'open' | 'in_progress' | 'done'; updatedAt: string;
   milestone?: string; dependsOn?: string; criteria?: string; decision?: string; pullRequest?: string;
 }

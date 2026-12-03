@@ -1,5 +1,10 @@
 # DualState 2 execution results
 
+## Feature ownership
+
+The feature-map checkpoint passed **95 Vitest tests in 26 files** and **36 Chromium journeys**, with zero failures or skips in the full run. ESLint, strict TypeScript and the production build passed. Three new API tests exercise version conflicts, permissions, cross-project isolation, missing files, immutable claim evidence and task completion. Two authenticated browser contexts confirmed a feature, claimed independent Git states, opened the historical source and inspected the real Pip overlap. The desktop screenshot was captured in that run. [Workflow and API](FEATURE_OWNERSHIP.md)
+
+
 ## Account controls and ownership
 
 On Node 24.22.3 the suite passed 92 Vitest tests across 25 files and 35 Chromium Playwright journeys with zero failures or skips. A separate Chromium run captured the account screen from the same two-user journey. Validation included lint, TypeScript, the production build and production dependency audit (no known vulnerabilities reported). Commands are in the [account guide](ACCOUNT_CONTROLS.md). The new API tests include simulated power loss between access revocation and private erasure, a fresh signed JWT after closure, stale profile versions, and offers invalidated by a GitHub binding. The browser journey reads the downloaded JSON, completes a two-session handover and verifies access revocation and scoped offline draft cleanup. One subsequent full run timed out at the 60-second limit in the hosted account journey. Four targeted repetitions passed. The fixture now closes the browser context and its request client before shutting down its API. Hosted OAuth providers and external credential deletion were outside this run.

@@ -1,0 +1,87 @@
+import { randomBytes } from 'node:crypto';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+import { createApi } from '../apps/api/src/server';
+
+test('contributors confirm source evidence and claim two states before inspecting the actual Pip overlap', async ({
+  browser,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-feature-ui-')),
+    token = randomBytes(32).toString('hex');
+  const api = await createApi({ root, token, webRoot: resolve('apps/web/dist') });
+  const first = await browser.newContext({ viewport: { width: 1440, height: 1000 } }),
+    second = await browser.newContext();
+  try {
+    const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+    async function post(path: string, data: object, key = token) {
+      const response = await first.request.post(origin + '/api' + path, {
+        data,
+        headers: { authorization: 'Bearer ' + key },
+      });
+      expect(response.status(), await response.text()).toBe(200);
+      return response.json();
+    }
+    const project = await post('/projects', {
+      name: 'Launch workspace',
+      files: [{ path: 'src/main.ts', content: 'export const start = 1;' }],
+    });
+    const base = '/projects/' + project.id;
+    const a = await post(base + '/members', { name: 'Alex', role: 'contributor' }),
+      b = await post(base + '/members', { name: 'Morgan', role: 'contributor' });
+    const desktop = await post(base + '/states', { name: 'Desktop launch', owner: 'Alex' }, a.token);
+    const mobile = await post(base + '/states', { name: 'Mobile launch', owner: 'Morgan' }, b.token);
+    const page = await first.newPage(),
+      peer = await second.newPage();
+    for (const [tab, key] of [
+      [page, a.token],
+      [peer, b.token],
+    ] as const) {
+      await tab.addInitScript((t) => sessionStorage.setItem('dualstate-token', t), key);
+      await tab.goto(origin + '/#team?project=' + project.id);
+      await tab.getByText('Feature map and work ownership', { exact: true }).click();
+    }
+    await page.getByText('Confirm a feature from source', { exact: true }).click();
+    await page.getByLabel('src/main.ts · entry').check();
+    await page.getByLabel('Confirmed feature name').fill('Launch screen');
+    await page.getByRole('button', { name: 'Confirm feature', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Launch screen' })).toBeVisible();
+    await peer.reload();
+    await peer.getByText('Feature map and work ownership', { exact: true }).click();
+    for (const [tab, state] of [
+      [page, desktop],
+      [peer, mobile],
+    ] as const) {
+      await tab.getByLabel('My development state').selectOption(state.id);
+      await tab.getByRole('button', { name: 'Claim work in this state' }).click();
+      await expect(tab.getByText('Work linked to your state and Coordinator.')).toBeVisible();
+    }
+    await page.reload();
+    await page.getByText('Feature map and work ownership', { exact: true }).click();
+    await expect(page.getByText(/Alex · Desktop launch · in progress/)).toBeVisible();
+    await expect(page.getByText(/Morgan · Mobile launch · in progress/)).toBeVisible();
+    await page.getByText(/Confirmed source ·/).click();
+    await page.getByRole('button',{name:'src/main.ts',exact:true}).click();
+    await expect(page.locator('pre').filter({hasText:'export const start = 1;'})).toBeVisible();
+    if (process.env.DUALSTATE_REVIEW_SCREENSHOTS) {
+      const dir = process.env.DUALSTATE_REVIEW_SCREENSHOTS;
+      await mkdir(dir, { recursive: true });
+      await page.getByRole('heading', { name: 'Launch screen' }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(dir, 'feature-ownership.png'), animations: 'disabled' });
+    }
+    await page
+      .getByRole('article')
+      .filter({ has: page.getByRole('heading', { name: 'Launch screen' }) })
+      .getByRole('button', { name: 'Open Coordinator' })
+      .click();
+    await expect(page).toHaveURL(/coordinator/);
+    await page.getByText('Show evidence', { exact: true }).first().click();
+    await expect(page.getByText(/open work items reference the same implementation path/).first()).toBeVisible();
+  } finally {
+    await first.close();
+    await second.close();
+    await api.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

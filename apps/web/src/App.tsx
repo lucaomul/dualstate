@@ -37,6 +37,7 @@ const Builder = lazy(() => import('./Builder').then(module=>({default:module.Bui
 const Pip = lazy(() => import('./Pip'));
 const Editor = lazy(() => import('./Editor'));
 const SharedEditor = lazy(() => import('./SharedEditor'));
+const FeatureMap=lazy(()=>import('./FeatureMap'));
 const PersonalAccount=lazy(()=>import('./PersonalAccount'));
 const HostedAccount=lazy(()=>import('./HostedAccount'));
 const ApplicationPreview = lazy(() => import('./ApplicationPreview'));
@@ -432,6 +433,7 @@ export function App() {
       : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
       : page === 'Team' && access.data ? <div className="stack">
         {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
+        {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')}/></Suspense>}
         <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
       </div>
       : page === 'Settings' ? <div className="stack">

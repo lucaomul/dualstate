@@ -1,3 +1,4 @@
+import {featureMapRoutes} from './feature-map-routes.ts';
 import Fastify from 'fastify';
 import type { FastifyRequest } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
@@ -544,10 +545,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     }).parse(request.query);
     return workspace.history(project, state, offset, limit, file);
   });
-  api.get(stateRoute + '/file-version', request => {
-    const { project, state } = stateParams.parse(request.params);
+  api.get(stateRoute + '/file-version', async request => {
+    const { project, state } = fileParams.parse(request.params);
     const query = z.object({ path, revision }).parse(request.query);
-    return workspace.historicalFile(project, state, query.path, query.revision);
+    const file=await workspace.historicalFile(project,state,query.path,query.revision);
+    requireCurrentRole(request,project,'reader');
+    return file;
   });
   api.get('/api/projects/:project/compare', async (request): Promise<StateComparison> => {
     const { project } = projectParams.parse(request.params);
@@ -647,6 +650,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const operation = fileOperation.parse(request.body);
     return workspace.transform(project, state, operation, operation.preview);
   });
+  featureMapRoutes(api,workspace,pip,requireCurrentRole,project=>companion.dirty(project));
   api.get(stateRoute + '/repository-profile', async request => {
     const { project, state } = fileParams.parse(request.params);
     const profile = await workspace.discoverRepository(project, state, z.object({ revision }).parse(request.query).revision);
@@ -780,28 +784,31 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return { disposition };
   });
   const taskFields = z.object({ title: z.string().trim().min(1).max(140), target: path,
-    state: id.optional(), assignee: z.union([id, z.literal(adminActor.id)]).optional(),
+    state: id.optional(), assignee: z.union([id, z.literal(adminActor.id),z.string().regex(/^supabase:[0-9a-f-]{36}$/)]).optional(),
     status: z.enum(['open', 'in_progress', 'done']).default('open'),
     milestone: id.optional(), dependsOn: id.optional(), criteria: z.string().max(800).optional(),
     decision: z.string().max(800).optional(),
     pullRequest: z.string().max(220).regex(/^https:\/\/github\.com\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}\/pull\/[1-9]\d{0,14}$/i).optional() });
-  function verifyTask(project: string, task: z.infer<typeof taskFields>) {
+  function verifyTask(project: string, task: z.infer<typeof taskFields>,request:FastifyRequest, originalAssignee?:string) {
     workspace.requireProjectAccess(project);
     sourcePath(task.target);
     if (task.state) workspace.requireStateAccess(project, task.state);
-    if (task.assignee && task.assignee !== adminActor.id && !members.canReadProject(task.assignee, project)) {
+    const administrator = task.assignee === adminActor.id && !options.supabase ||
+      (request.access!.admin && task.assignee===request.access!.actor.id) ||
+      (task.assignee?.startsWith('supabase:') && task.assignee===originalAssignee);
+    if (task.assignee && !administrator && !members.canReadProject(task.assignee, project)) {
       throw new InputError('Assign the work item to a member of this project', 422);
     }
     return task;
   }
   api.post(pipRoute + '/tasks', request => {
     const { project } = projectParams.parse(request.params);
-    return pip.save(project, request.access!.actor.id, verifyTask(project, taskFields.parse(request.body)));
+    return pip.save(project, request.access!.actor.id, verifyTask(project, taskFields.parse(request.body),request));
   });
   api.put(pipRoute + '/tasks/:task', request => {
     const { project, task } = projectParams.extend({ task: id }).parse(request.params);
     const { updatedAt, ...fields } = taskFields.extend({ updatedAt: z.iso.datetime() }).parse(request.body);
-    return pip.save(project, request.access!.actor.id, verifyTask(project, fields), { id: task, updatedAt });
+    return pip.save(project, request.access!.actor.id, verifyTask(project, fields,request,pip.tasks(project).find(t=>t.id===task)?.assignee), { id: task, updatedAt });
   });
   api.post(pipRoute + '/milestones', request => {
     const { project } = projectParams.parse(request.params);
