@@ -1,5 +1,7 @@
 # Frontend and backend contract
 
+The published candidate view can read GitHub check runs and pull request reviews for the recorded revision. [Endpoint, scopes and pagination](GITHUB_INTEGRATION_DESIGN.md#check-runs-and-review-evidence)
+
 The Team view links confirmed features to actual source revisions, independent state ownership and Pip Coordinator work. [Feature map and API](FEATURE_OWNERSHIP.md)
 
 Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](ACCOUNT_CONTROLS.md)

@@ -1,3 +1,5 @@
+import {readPublicationEvidence} from './publication-evidence.ts';
+import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
@@ -70,7 +72,7 @@ export class GitHubApp {
     catch { throw new InputError('GitHub returned an unexpected response.', 502); }
   }
 
-  private async credential(repo?: number, permissions: { contents: 'read' | 'write'; pull_requests?: 'read' | 'write' } = { contents: 'read' }) {
+  private async credential(repo?: number, permissions: { contents: 'read' | 'write'; pull_requests?: 'read' | 'write'; checks?:'read' } = { contents: 'read' }) {
     const result = await this.json('/app/installations/' + this.installationId + '/access_tokens', this.assertion(),
       z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{20,300}$/) }),
       { permissions, ...(repo === undefined ? {} : { repository_ids: [repo] }) });
@@ -98,8 +100,7 @@ export class GitHubApp {
     return { id, url, credential, name: repo.full_name };
   }
 
-  async publicationStatus(id: number, base: string, publication: GitHubPublication): Promise<GitHubPublicationStatus> {
-    const token = await this.credential(id, { contents: 'read', pull_requests: 'read' });
+  private async verifyPublication(id:number,base:string,publication:GitHubPublication,token:string) {
     const repo = await this.repository(id, token);
     const item = await this.json('/repos/' + repo.full_name + '/pulls/' + publication.number, token, pullRequestStatus);
     if (item.number !== publication.number || item.head.sha !== publication.revision ||
@@ -107,10 +108,21 @@ export class GitHubApp {
         item.base.ref !== base || item.base.repo?.id !== id) {
       throw new InputError('The GitHub pull request no longer matches the published candidate.', 409);
     }
+    return {repo,item};
+  }
+  async publicationStatus(id:number,base:string,publication:GitHubPublication):Promise<GitHubPublicationStatus> {
+    const token=await this.credential(id,{contents:'read',pull_requests:'read'});
+    const {repo,item}=await this.verifyPublication(id,base,publication,token);
     return {
       ...publication, url: 'https://github.com/' + repo.full_name + '/pull/' + item.number,
       state: item.merged_at ? 'merged' : item.state, observedAt: new Date().toISOString(),
     };
+  }
+
+  async publicationEvidence(id:number,base:string,publication:GitHubPublication,kind:PublicationEvidenceKind,page:number) {
+    const token=await this.credential(id,{contents:'read',pull_requests:'read',...(kind==='checks'?{checks:'read' as const}:{})});
+    const {repo}=await this.verifyPublication(id,base,publication,token);
+    return readPublicationEvidence((path,schema)=>this.json(path,token,schema),repo.full_name,publication.number,publication.revision,kind,page);
   }
 
   async branches(id: number, page: number) {

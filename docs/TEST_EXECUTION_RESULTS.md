@@ -1,5 +1,12 @@
 # DualState 2 execution results
 
+## Published revision evidence
+
+98 Vitest tests in 27 files and 36 Chromium journeys passed with zero failures or skips. Lint, type checks, production build and the production dependency audit passed. The GitHub publication and two-member channel journeys each passed three additional Chromium runs. The browser followed a real local Git review-branch push and used controlled GitHub API responses for the PR, failing check and review records. The new tests verify read-only repository scopes, commit and base mismatches, denied access, pagination and filtering reviews for another revision. [GitHub evidence contract](GITHUB_INTEGRATION_DESIGN.md#check-runs-and-review-evidence)
+
+At the earlier account checkpoint one hosted PR job timed out in the team-channel journey. Both hosted checks passed for the subsequent feature-ownership commit. The browser fixture now closes both contexts and their request clients before its server. The timeout remains recorded separately from the final local results.
+
+
 ## Feature ownership
 
 The feature-map checkpoint passed **95 Vitest tests in 26 files** and **36 Chromium journeys**, with zero failures or skips in the full run. ESLint, strict TypeScript and the production build passed. Three new API tests exercise version conflicts, permissions, cross-project isolation, missing files, immutable claim evidence and task completion. Two authenticated browser contexts confirmed a feature, claimed independent Git states, opened the historical source and inspected the real Pip overlap. The desktop screenshot was captured in that run. [Workflow and API](FEATURE_OWNERSHIP.md)

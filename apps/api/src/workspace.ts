@@ -1,9 +1,10 @@
+import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ApprovalCheckEvidence, ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationPassport, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { GitHubPublication, ApprovalCheckEvidence, ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationPassport, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { previewImageBudget, previewImageBytes } from './preview-images.ts';
@@ -1257,15 +1258,21 @@ export class Workspace {
     });
   }
 
-  async githubPublicationStatus(project: string, id: string, app: GitHubApp) {
+  githubPublicationStatus(project: string, id: string, app: GitHubApp) {
+    return this.readPublication(project,id,app,(repository,base,publication)=>app.publicationStatus(repository,base,publication));
+  }
+  githubPublicationEvidence(project:string,id:string,app:GitHubApp,kind:PublicationEvidenceKind,page:number) {
+    return this.readPublication(project,id,app,(repository,base,publication)=>app.publicationEvidence(repository,base,publication,kind,page));
+  }
+  private async readPublication<T>(project:string,id:string,app:GitHubApp,read:(repository:number,base:string,publication:GitHubPublication)=>Promise<T>) {
     const report = this.integration(project, id);
-    if (!report.approved || !report.publication || report.publication.revision !== report.candidate) {
+    if (!report.approved || !report.publication || report.publication.revision !== report.candidate || report.approval?.revision !== report.candidate) {
       throw new InputError('This candidate does not have a recorded GitHub publication', 404);
     }
     const link = this.githubLink(project);
     if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
     const origin = this.linkedGitHub(project, link);
-    const status = await app.publicationStatus(link.repository, origin.branch, report.publication);
+    const status = await read(link.repository, origin.branch, report.publication);
     this.linkedGitHub(project, link);
     return status;
   }

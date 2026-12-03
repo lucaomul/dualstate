@@ -477,11 +477,22 @@ export async function createApi(options: { root: string; token?: string; webRoot
     await app.source(link.repository);
     return workspace.branchGitHub(project, link, body.revision, body.name, body.owner);
   });
+  function verifyGitHubRead(request:FastifyRequest,project:string,app:GitHubApp){
+    requireCurrentRole(request,project,'maintainer');
+    if(githubProject(request).app!==app) throw new InputError('The GitHub installation changed during this request',409);
+  }
+  api.get(githubRoute + '/integrations/:report/publication-evidence', async request => {
+    const {app,project}=githubProject(request), {report}=reportParams.parse(request.params);
+    const {kind,page}=pages.extend({kind:z.enum(['checks','reviews'])}).strict().parse(request.query);
+    const result=await workspace.githubPublicationEvidence(project,report,app,kind,page);
+    verifyGitHubRead(request,project,app);
+    return result;
+  });
   api.get(githubRoute + '/integrations/:report/publication-status', async request => {
     const { app, project } = githubProject(request);
     const { report } = reportParams.parse(request.params);
     const status = await workspace.githubPublicationStatus(project, report, app);
-    requireCurrentRole(request, project, 'maintainer');
+    verifyGitHubRead(request,project,app);
     return status;
   });
   api.post(githubRoute + '/integrations/:report/publish', async request => {

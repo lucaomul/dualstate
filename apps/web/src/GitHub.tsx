@@ -1,3 +1,4 @@
+import {PublicationEvidencePanel} from './PublicationEvidence';
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useState } from 'react';
 import { GitBranch, RefreshCw } from 'lucide-react';
@@ -179,6 +180,7 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
           .catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));
       }}>{busy ? 'Checking GitHub status…' : 'Refresh GitHub status'}</button>}
     </div>
+    {admin && project.github && <PublicationEvidencePanel key={endpoint+recorded.revision} endpoint={endpoint} revision={recorded.revision}/>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </section>;
   if (!project.github || !admin || !integration.approved || !integration.candidate) return null;

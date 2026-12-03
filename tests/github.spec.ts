@@ -36,6 +36,15 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
         base: { ref: base, repo: { id: 700 } } };
       return Response.json(publication, { status: 201 });
     }
+    if(url.pathname.endsWith('/check-runs') && publication){
+      const head=publication.head as {sha:string};
+      return Response.json({total_count:1,check_runs:[{id:13,name:'Browser suite',head_sha:head.sha,status:'completed',conclusion:'failure',completed_at:'2026-01-01T01:00:00Z'}]});
+    }
+    if(url.pathname.endsWith('/pulls/17/reviews') && publication){
+      const head=publication.head as {sha:string};
+      return Response.json([{id:14,user:{login:'fixture-reviewer'},state:'COMMENTED',commit_id:head.sha},
+        {id:15,user:{login:'fixture-reviewer'},state:'APPROVED',commit_id:'b'.repeat(40)}]);
+    }
     if (url.pathname === '/repos/example/private-tool/pulls/17') return Response.json(publication);
     throw new Error('Unexpected mocked provider operation');
   });
@@ -107,6 +116,19 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
     await page.getByRole('button', { name: 'Create pull request', exact: true }).click();
     await expect(page.getByText('Recorded status · open', { exact: false })).toBeVisible();
     expect(await readRef('trunk')).toBe(after);
+    const reader=await (await page.request.post(endpoint+'/members',{headers,data:{name:'Check reader',role:'reader'}})).json();
+    expect((await page.request.get(endpoint+'/github/integrations/'+report.id+'/publication-evidence?kind=checks',{headers:{authorization:'Bearer '+reader.token}})).status()).toBe(403);
+    await page.getByRole('button',{name:'GitHub check runs',exact:true}).click();
+    await expect(page.getByText('Browser suite · completed · failure')).toBeVisible();
+    if(process.env.DUALSTATE_REVIEW_SCREENSHOTS){
+      await mkdir(process.env.DUALSTATE_REVIEW_SCREENSHOTS,{recursive:true});
+      await page.setViewportSize({width:1440,height:1000});
+      await page.getByRole('region',{name:'Remote pull request evidence'}).scrollIntoViewIfNeeded();
+      await page.screenshot({path:join(process.env.DUALSTATE_REVIEW_SCREENSHOTS,'publication-checks.png'),animations:'disabled'});
+    }
+    await page.getByRole('button',{name:'GitHub reviews',exact:true}).click();
+    await expect(page.getByText('fixture-reviewer · commented')).toBeVisible();
+    await expect(page.getByText(/1 review record.*unspecified commit/)).toBeVisible();
     publication!.state = 'closed';
     publication!.merged_at = '2026-01-01T00:00:00Z';
     await page.getByRole('button', { name: 'Refresh GitHub status' }).click();
