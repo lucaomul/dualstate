@@ -7,6 +7,7 @@ import { extract } from 'tar-stream';
 import { expect, it } from 'vitest';
 import { CandidateChecks } from './checks.ts';
 import { createApi } from './server.ts';
+import type { PipSnapshot } from '../../../packages/shared/src/pip.ts';
 import type { CandidateCheck, Integration, Project, State } from '../../../packages/shared/src/index.ts';
 
 const profile = 'sha256:' + 'a'.repeat(64);
@@ -74,6 +75,11 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('POST', workerEndpoint + '/result', { outcome: 'passed', revision: state.head, checksum: sha }, leased)).statusCode).toBe(409);
     await ok('POST', workerEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, leased);
     expect((await approve()).statusCode).toBe(409);
+    const failed = (await ok<PipSnapshot>('GET', base + '/pip')).findings.find(item => item.rule === 'check');
+    expect(failed).toMatchObject({ severity: 'blocker', action: { kind: 'report', report: report.id },
+      evidence: [expect.anything(), expect.objectContaining({ source: 'checks', revision: report.candidate })] });
+    expect((await inject('PUT', base + '/pip/findings/' + failed!.id, { disposition: 'dismissed' })).statusCode).toBe(409);
+
 
     const retry = await ok<CandidateCheck>('POST', endpoint + '/checks');
     expect(retry.id).not.toBe(queued.id);
@@ -86,6 +92,9 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('POST', retryEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, retryHeaders)).statusCode).toBe(409);
     expect((await approve()).statusCode).toBe(200);
     expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
+    const completed = (await ok<PipSnapshot>('GET', base + '/pip')).findings;
+    expect(completed.some(item => item.rule === 'check')).toBe(false);
+    expect(completed.some(item => item.rule === 'integrated')).toBe(true);
   } finally {
     await api.close();
     await rm(root, { force: true, recursive: true });

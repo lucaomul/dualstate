@@ -18,6 +18,9 @@ import { lockWorkspace } from './maintenance.ts';
 import { WorkspaceEvents } from './events.ts';
 import { InputError, sourcePath } from './git.ts';
 import { Collaboration } from './collaboration.ts';
+import type { PipSnapshot } from '../../../packages/shared/src/pip.ts';
+import { evaluatePip } from './pip-rules.ts';
+import { PipStore } from './pip-store.ts';
 import { ProjectTimeline } from './project-activity.ts';
 import { MAX_ARCHIVE, readZip } from './archive.ts';
 
@@ -36,6 +39,8 @@ const invitationRoute = '/api/projects/:project/invitations';
 const presenceRoute = '/api/projects/:project/collaboration/presence';
 const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const cursor = z.object({ anchor: z.string().max(128).regex(base64), head: z.string().max(128).regex(base64) });
+const pipRoute = '/api/projects/:project/pip';
+const pipResponseRoute = pipRoute + '/findings/:finding';
 const stateRoute = '/api/projects/:project/states/:state';
 const integrationsRoute = '/api/projects/:project/integrations';
 const activityRoutes = new Map<string, ActivityAction>([
@@ -113,6 +118,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     workspace.runAnalysis(job.project, job.base, job.revision, signal));
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
   const collaboration = new Collaboration(join(options.root, 'collaboration.sqlite'));
+  const pip = new PipStore(join(options.root, 'pip.sqlite'));
   const timeline = new ProjectTimeline(join(options.root, 'timeline.sqlite'));
   const pendingAnalysis = new Map<string, ReturnType<typeof setTimeout>>();
   const archiveResponses = new Set<string>();
@@ -130,7 +136,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); collaboration.close(); timeline.close(); workspace.close(); members.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); workspace.close(); members.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -169,7 +175,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const project = (request.params as { project?: string } | undefined)?.project;
     const role = project ? request.access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
-    const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute ? 'reader'
+    const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute || route === pipResponseRoute ? 'reader'
       : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review') ? 'maintainer' : 'contributor';
     if (rolePower[role] < rolePower[minimum]) throw new InputError('Your project role cannot perform this action', 403);
   });
@@ -207,7 +213,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     else if (reply.statusCode >= 400) responses.clientError++;
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
-        request.routeOptions.url !== githubWebhookRoute && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
+        request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== pipResponseRoute && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
       events.publish({ project: params?.project, membership: params?.member });
@@ -560,6 +566,69 @@ export async function createApi(options: { root: string; token?: string; webRoot
       offset: z.coerce.number().int().min(0).max(10_000).default(0),
     }).parse(request.query);
     return workspace.approvals(project, limit, offset);
+  });
+  async function pipSnapshot(projectId: string, actor: string): Promise<PipSnapshot> {
+    const project = await workspace.project(projectId);
+    const changed = project.states.filter(state => !state.archived && state.changes.length);
+    const reports = new Map(changed.flatMap(state => {
+      const analysis = jobs.latest(projectId, state.id, state.head);
+      return analysis?.status === 'complete' && analysis.report ? [[state.id, analysis.report] as const] : [];
+    }));
+    const integrations = workspace.integrations(projectId);
+    const results = checks.candidateResults(projectId, integrations.filter(report => !report.approved).map(report => report.id));
+    const tasks = pip.tasks(projectId);
+    const milestones = pip.milestones(projectId);
+    const findings = evaluatePip({ project, observedAt: new Date().toISOString(), reports, integrations,
+      checks: results, checksRequired: options.runner?.required === true, tasks, milestone: milestones.find(item => item.status === 'active') });
+    const dispositions = pip.dispositions(projectId, actor);
+    return { findings: findings.map(finding => ({ ...finding, disposition: dispositions.get(finding.id) })),
+      tasks, milestones, history: pip.history(projectId, actor), people: [adminActor, ...members.projectPeople(projectId)], activity: timeline.list(projectId),
+      coverage: { currentReports: reports.size, changedStates: changed.length, checksConfigured: Boolean(profile), required: options.runner?.required === true } };
+  }
+  api.get(pipRoute, request => pipSnapshot(projectParams.parse(request.params).project, request.access!.actor.id));
+  api.put(pipResponseRoute, async request => {
+    const { project, finding } = projectParams.extend({ finding: z.string().regex(/^[0-9a-f]{32}$/) }).parse(request.params);
+    const { disposition } = z.object({ disposition: z.enum(['acknowledged', 'dismissed']) }).parse(request.body);
+    const actor = request.access!.actor.id;
+    const current = (await pipSnapshot(project, actor)).findings.find(item => item.id === finding);
+    if (!current) throw new InputError('This finding is no longer current', 409);
+    if (current.severity === 'blocker' && disposition === 'dismissed') throw new InputError('Required blockers can be acknowledged', 409);
+    pip.respond(project, actor, finding, disposition);
+    return { disposition };
+  });
+  const taskFields = z.object({ title: z.string().trim().min(1).max(140), target: path,
+    state: id.optional(), assignee: z.union([id, z.literal(adminActor.id)]).optional(),
+    status: z.enum(['open', 'in_progress', 'done']).default('open'),
+    milestone: id.optional(), dependsOn: id.optional(), criteria: z.string().max(800).optional(),
+    decision: z.string().max(800).optional(),
+    pullRequest: z.string().max(220).regex(/^https:\/\/github\.com\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}\/pull\/[1-9]\d{0,14}$/i).optional() });
+  function verifyTask(project: string, task: z.infer<typeof taskFields>) {
+    workspace.requireProjectAccess(project);
+    sourcePath(task.target);
+    if (task.state) workspace.requireStateAccess(project, task.state);
+    if (task.assignee && task.assignee !== adminActor.id && !members.canReadProject(task.assignee, project)) {
+      throw new InputError('Assign the work item to a member of this project', 422);
+    }
+    return task;
+  }
+  api.post(pipRoute + '/tasks', request => {
+    const { project } = projectParams.parse(request.params);
+    return pip.save(project, request.access!.actor.id, verifyTask(project, taskFields.parse(request.body)));
+  });
+  api.put(pipRoute + '/tasks/:task', request => {
+    const { project, task } = projectParams.extend({ task: id }).parse(request.params);
+    const { updatedAt, ...fields } = taskFields.extend({ updatedAt: z.iso.datetime() }).parse(request.body);
+    return pip.save(project, request.access!.actor.id, verifyTask(project, fields), { id: task, updatedAt });
+  });
+  api.post(pipRoute + '/milestones', request => {
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    return pip.createMilestone(project, request.access!.actor.id, z.object({ title: name }).parse(request.body).title);
+  });
+  api.post(pipRoute + '/milestones/:milestone/complete', request => {
+    const { project, milestone } = projectParams.extend({ milestone: id }).parse(request.params);
+    workspace.requireProjectAccess(project);
+    return pip.completeMilestone(project, request.access!.actor.id, milestone);
   });
   api.get('/api/projects/:project/integrations', request => workspace.integrations(projectParams.parse(request.params).project));
   api.get(integrationsRoute + '/:report', request => {

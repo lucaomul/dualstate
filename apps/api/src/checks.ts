@@ -93,6 +93,17 @@ export class CandidateChecks {
     return { configured: Boolean(this.profile), required: !isState && this.required, runnerLastSeen: this.lastSeen(), check: row ? publicCheck(row) : null };
   }
 
+  candidateResults(project: string, reports: string[]) {
+    const results = new Map<string, CandidateCheck>();
+    if (!this.profile || !reports.length) return results;
+    this.reclaim();
+    const placeholders = reports.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT * FROM candidate_checks WHERE project=? AND profile=? AND report IN (${placeholders})`)
+      .all(project, this.profile, ...reports) as unknown as CheckRow[];
+    for (const row of rows) results.set(row.report, publicCheck(row));
+    return results;
+  }
+
   enqueue(project: string, report: string, revision: string, rerun = false) {
     const profile = this.requireProfile();
     this.reclaim();

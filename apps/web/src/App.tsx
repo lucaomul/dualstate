@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowDown, ArrowRight, ArrowUp, Box, Braces, CheckCircle2, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, Menu, PanelLeft, Play, Plus, Search, Settings, Users, X } from 'lucide-react';
+import { Activity, ArrowDown, ArrowRight, ArrowUp, Box, Braces, CheckCircle2, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, ListTodo, Menu, PanelLeft, Play, Plus, Search, Settings, Users, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import type { AnalysisJob, ImpactNotice, CandidateCheck, CandidateCheckStatus, Change, FileOperation, Impact, Integration, Project, SourceFile, State, StateComparison, StateHistory, WorkspaceAccess, IntegrationApproval } from '../../../packages/shared/src/index';
+import type { PipAction } from '../../../packages/shared/src/pip';
 import { Brand, Startup } from './Brand';
 import { ActivityTimeline } from './ActivityTimeline';
 import { CandidateChecks } from './CandidateChecks';
@@ -27,6 +28,7 @@ import { api, subscribeToWorkspace } from './api';
 import { readDrafts, writeDraft } from './drafts';
 import type { EditorDraft } from './drafts';
 
+const Pip = lazy(() => import('./Pip'));
 const Editor = lazy(() => import('./Editor'));
 const SharedEditor = lazy(() => import('./SharedEditor'));
 const ApplicationPreview = lazy(() => import('./ApplicationPreview'));
@@ -38,7 +40,7 @@ const nav = [
 ] as const;
 const tools = [
   ['Sources & Imports', 'Sources & Imports', Database], ['Independent States', 'Independent States', GitBranch],
-  ['Alignment Room', 'Alignment Room', Users],
+  ['Alignment Room', 'Alignment Room', Users], ['Coordinator', 'Coordinator', ListTodo],
 ] as const;
 const pageLabels: Partial<Record<Page, string>> = { 'Project Overview': 'Projects', 'Impact Intelligence': 'Impact Analysis', 'Integration Sandbox': 'Integration' };
 const short = (sha?: string) => sha?.slice(0, 8) ?? '—';
@@ -191,14 +193,18 @@ export function App() {
       setConnection(access.isError ? 'polling' : 'connecting');
       return;
     }
-    return subscribeToWorkspace(() => {
+    let pipRefresh: ReturnType<typeof setTimeout>;
+    const disconnect = subscribeToWorkspace(() => {
       void client.invalidateQueries({ queryKey: ['workspace-access'] });
       void client.invalidateQueries({ queryKey: ['projects'] });
       void client.invalidateQueries({ queryKey: ['integrations'] });
       void client.invalidateQueries({ queryKey: ['candidate-checks'] });
       void client.invalidateQueries({ queryKey: ['timeline'] });
       void client.invalidateQueries({ queryKey: ['impact-notices'] });
+      clearTimeout(pipRefresh);
+      pipRefresh = setTimeout(() => { void client.invalidateQueries({ queryKey: ['pip'] }); }, 300);
     }, setConnection);
+    return () => { disconnect(); clearTimeout(pipRefresh); };
   }, [access.isError, access.isSuccess, client, tokenEpoch]);
 
 
@@ -213,6 +219,16 @@ export function App() {
     navigate({ page: next, project: project?.id, state: stateId || state?.id,
       report: reviewPage && integrationId ? integrationId : undefined });
   }
+  function openPipAction(action: PipAction) {
+    if (!project) return;
+    if (action.kind === 'coordination') go('Coordinator');
+    else if (action.kind === 'report') navigate({ page: 'Integration Sandbox', project: project.id, report: action.report });
+    else if (action.kind === 'comparison') navigate({ page: 'Independent States', project: project.id,
+      state: action.left, compare: action.right, file: action.path });
+    else openFile(action.state, action.path ?? '');
+  }
+  const pipProject = identity && project && ['Live Workspace', 'Project Overview', 'Code Studio', 'Impact Intelligence',
+    'Independent States', 'Alignment Room', 'Integration Sandbox', 'Activity', 'Coordinator'].includes(page) ? project : undefined;
   function openProject(id: string) { navigate({ page: 'Live Workspace', project: id }); }
   function showSource(source: Location['source']) { navigate({ page: 'Sources & Imports', project: project?.id, source }); }
   function selectReport(report: string) {
@@ -504,8 +520,12 @@ export function App() {
             }} />}
           <CommitHistory project={project.id} state={row} />
         </Panel>)}
-        {project.states.length > 1 && <Compare key={project.id} project={project} theme={theme} />}
-      </div> : page === 'Code Studio' ? <div className="stack">
+        {project.states.length > 1 && <Compare key={project.id + ':' + (location.compare ?? '')} project={project} theme={theme}
+          initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined} /> }
+      </div> : page === 'Coordinator' && pipProject && identity ? <Suspense fallback={<Notice>Opening Coordinator…</Notice>}>
+        <Pip key={pipProject.id + ':' + identity} project={pipProject} actor={identity} state={state?.id} coordinator
+          canEdit={canEdit} openAction={openPipAction} openActivity={() => go('Activity')} />
+      </Suspense> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
           state={stateId === 'stable' ? undefined : state} selected={state || stateId === 'stable' ? selectedFile : ''} select={setSelectedFile} refresh={refresh} canEdit={canEdit} identity={identity} theme={theme} shared={Boolean(location.shared)} preview={Boolean(location.preview)} split={Boolean(location.split)} testing={Boolean(location.testing)}
@@ -639,6 +659,10 @@ export function App() {
         </>}
       </div>}
     </main>
+    {pipProject && identity && page !== 'Coordinator' && <Suspense fallback={null}><Pip key={pipProject.id + ':' + identity}
+      project={pipProject} actor={identity} state={state?.id}
+      report={page === 'Integration Sandbox' || page === 'Alignment Room' ? integration?.id : undefined}
+      coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} canEdit={canEdit} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
     {quickOpen && <CommandMenu commands={commands} close={() => setQuickOpen(false)} />}
     {approvalId && integration?.id === approvalId && <ConfirmDialog title="Advance stable to this candidate?"
       close={() => setApprovalId('')} confirmDisabled={!canApprove} confirm={() => {
@@ -715,10 +739,10 @@ function StateSelector({ project, value, select, stable = false }: { project: Pr
   </select>;
 }
 
-function Compare({ project, theme }: { project: Project; theme: string }) {
-  const [left, setLeft] = useState(project.states[0].id);
-  const [right, setRight] = useState(project.states[1].id);
-  const [file, setFile] = useState('');
+function Compare({ project, theme, initial }: { project: Project; theme: string; initial?: { left: string; right: string; file: string } }) {
+  const [left, setLeft] = useState(project.states.find(state => state.id === initial?.left)?.id ?? project.states[0].id);
+  const [right, setRight] = useState(project.states.find(state => state.id === initial?.right)?.id ?? project.states[1].id);
+  const [file, setFile] = useState(initial?.file ?? '');
   const [sideBySide, setSideBySide] = useState(() => matchMedia('(min-width: 1000px)').matches);
   const a = project.states.find(state => state.id === left)!;
   const b = project.states.find(state => state.id === right)!;

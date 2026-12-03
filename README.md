@@ -32,6 +32,10 @@ Use **Code**, **Preview** or **Split** in Code Studio. Split has a keyboard-adju
 
 DualState detects a root Vite manifest and shows when an isolated live worker is required. React/Vite runtime execution and HMR are currently unavailable. Use the existing isolated checks for a supported build or test profile. The [runner guide](runner/README.md) lists its lockfile, cache, image and script requirements.
 
+### Pip and Coordinator
+
+Open a project and select **Pip** to inspect overlapping changes, conflicts, check failures or recent activity. Use **Project tools → Coordinator** for milestones, accountable owners, state-linked work items and dependency tracking. Pip reads existing project evidence without AI credentials. See [Pip’s rules and asset requirements](PIP.md).
+
 ### Review and navigation
 
 - Press **Ctrl+K** or **Cmd+K** to open pages and look up files on the selected state. Code Studio links can be reloaded and shared with users who already have workspace access.

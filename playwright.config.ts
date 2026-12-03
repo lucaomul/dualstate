@@ -18,7 +18,12 @@ export default defineConfig({
   webServer: {
     command: 'npm run start -w @dualstate/api',
     url: 'http://127.0.0.1:3100/api/health',
-    env: { DUALSTATE_DATA: mkdtempSync(join(tmpdir(), 'dualstate-e2e-')), DUALSTATE_PORT: '3100',
-      DUALSTATE_WEB_ROOT: '../../apps/web/dist' },
+    env: {
+      DUALSTATE_DATA: mkdtempSync(join(tmpdir(), 'dualstate-e2e-')),
+      DUALSTATE_PORT: '3100',
+      DUALSTATE_WEB_ROOT: '../../apps/web/dist',
+      // Parallel browser contexts share loopback. Rate limits have their own integration test.
+      DUALSTATE_REQUESTS_PER_MINUTE: '1200',
+    },
   },
 });

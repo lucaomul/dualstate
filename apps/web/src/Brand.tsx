@@ -1,7 +1,7 @@
 import wordmark from './assets/dualstate-wordmark.png';
 
 export function Brand() {
-  return <img className="brand-wordmark" src={wordmark} width={1280} height={426} alt="DUALSTATE" />;
+  return <img className="brand-wordmark" src={wordmark} width={1380} height={72} alt="DUALSTATE" />;
 }
 
 export function Startup() {

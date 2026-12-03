@@ -7,7 +7,7 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Feature | Status | Verified behavior and limits |
 | --- | --- | --- |
 | Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Searchable catalog, role-scoped activity, touch navigation, focused import flows, reloadable review links, keyboard quick switch, and an accessible startup status. |
-| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the approved artwork as a 1280 × 426 PNG. |
+| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the supplied 1380 × 72 transparent PNG. The Light header renders the wordmark in graphite. |
 | Project creation and public imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, and public GitHub and GitLab snapshots. |
 | GitHub App and private imports | Implemented, requires live credentials for provider verification | Single private installation, signed assertions, scoped read tokens, and repository and branch picker. Browser test uses mocked provider HTTPS responses and real Git repositories. |
 | GitHub synchronization and webhooks | Implemented and tested against local repositories and fixtures | Manual fetch, file diff, recent commits, a worktree at the exact fetched revision, disconnection, signed push notices and bounded delivery deduplication. No in-place overwrite, background pull, or GitLab credentials. |
@@ -21,6 +21,8 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Isolated state and candidate checks | Implemented and tested for one runner profile | Exact Git revision, lease, bounded archive, offline npm installation, stage results, elapsed time, retries, and cancellation. Per-test counts and raw repository logs are not collected. |
 | Alignment and integration | Implemented and tested | Real conflict stages, notes with authors, advisory maintainer feedback pinned to the candidate, separate review and approval, and stale-input checks. |
 | Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
+| Pip companion and Coordinator | Implemented and tested | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
+| Pip starter imagery and motion | Implemented and tested | Approved board archived unchanged. Ten supplied transparent head crops drive eleven moods, with CSS floating, blinking, pose transitions, and notification entrances. Full-body and final 3D assets remain pending. |
 | AI providers | Not implemented | Core workflows require no provider or model token. |
 
 ## Run the application
@@ -46,6 +48,18 @@ Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environmen
 - To exercise the static collaboration path, create the HTML starter and invite a second developer. Open the same development state in **Shared editing** and in **Preview** in the respective browsers. Commit a shared HTML edit and confirm the second view updates to the new SHA while comparing against stable.
 - To review a combined application, open **Integration**, select the report and choose **Preview candidate app**. The frame uses its immutable candidate SHA. Compare it with stable, and separately use **Run isolated checks** for a configured profile. The check runner supports Node projects whose dependencies are present in an approved offline cache.
 - A React/Vite project can be imported, edited, analyzed and checked where the runner profile supports its dependency set. Live React/Vite preview and hot reload are unavailable. Continue with a distinct worker process and serving origin that enforce session identity, egress, storage, resource and browser boundaries. WebContainers would first require checking commercial licensing and supported browser/platform configuration. No preview-runtime licensing decision was adopted in this milestone.
+
+## Pip milestone
+
+Open a project and select the Pip button or **Project tools → Coordinator**. Two participants can modify the same exported interface in separate committed states, read the AST and Git evidence, open a comparison pinned to the intended states and path, and acknowledge the warning independently. In Coordinator, assign work against an exact source path, link one prerequisite or active milestone, and use the work item and Pip history to coordinate follow-up. Pip takes no Git action itself.
+
+The rule benchmark ran 30 timed in-process evaluations of 12 overlapping states with 500 changed paths each on Node 24.22.3. It measured 15.76 ms p50 and 54.47 ms p95 on this machine while other checks were active. The measurement excludes Git, the network, analysis jobs and browser rendering.
+
+Local verification passed lint, strict TypeScript, both production builds, 43 Vitest tests, and all 24 Chromium Playwright tests. The browser suite covers two project members, real exported-interface overlap, exact comparison navigation, independent acknowledgements, milestone completion constraints, keyboard access, phone layout, quiet mode and project isolation. The shared Playwright API fixture uses a separate request allowance for concurrent loopback browsers. The API rate limit is still tested independently.
+
+The starter artwork follow-up passed lint, strict TypeScript, both production builds, 44 Vitest tests, and all 25 Chromium Playwright tests. Character coverage includes manifest completeness, real mood selection, decoded artwork, blinking, floating, transitions, notification animation, both reduced-motion controls and quiet mode. The production pose images total 82,728 bytes and the original approved reference is preserved byte-for-byte.
+
+The gVisor smoke test exercised real passing and failing isolated test stages. It checked the required failure shown by Pip at the exact candidate revision and the successful approval finding. Per-test counts remain unavailable in the runner contract. See [PIP.md](PIP.md) for rule conditions, supported commands, provenance, asset drop-in, and scope boundaries.
 
 ## Verification and performance
 

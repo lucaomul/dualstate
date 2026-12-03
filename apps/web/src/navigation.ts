@@ -7,6 +7,7 @@ export const pages = {
   'Code Studio': 'code',
   'Impact Intelligence': 'impact',
   'Independent States': 'states',
+  Coordinator: 'coordinator',
   'Alignment Room': 'alignment',
   'Integration Sandbox': 'integration',
   'Sources & Imports': 'sources',
@@ -18,7 +19,7 @@ export const sourceModes = ['create', 'git', 'folder', 'archive'] as const;
 export type SourceMode = typeof sourceModes[number];
 export interface Location {
   page: Page; project?: string; state?: string; file?: string; shared?: boolean; preview?: boolean; split?: boolean; testing?: boolean;
-  source?: SourceMode; report?: string;
+  source?: SourceMode; report?: string; compare?: string;
 }
 
 export function readLocation(): Location {
@@ -27,7 +28,7 @@ export function readLocation(): Location {
   const params = new URLSearchParams(search);
   const source = sourceModes.find(mode => mode === params.get('source'));
   const view = params.get('view');
-  return { page, source, report: params.get('report') ?? undefined, project: params.get('project') ?? undefined, state: params.get('state') ?? undefined, file: params.get('file') ?? undefined, shared: view === 'shared' || view === 'shared-split', preview: view === 'preview', split: view === 'split' || view === 'shared-split', testing: view === 'tests' };
+  return { page, source, compare: params.get('compare') ?? undefined, report: params.get('report') ?? undefined, project: params.get('project') ?? undefined, state: params.get('state') ?? undefined, file: params.get('file') ?? undefined, shared: view === 'shared' || view === 'shared-split', preview: view === 'preview', split: view === 'split' || view === 'shared-split', testing: view === 'tests' };
 }
 
 export function href(location: Location) {
@@ -40,6 +41,7 @@ export function href(location: Location) {
   if (location.split) params.set('view', location.shared ? 'shared-split' : 'split');
   if (location.testing) params.set('view', 'tests');
   if (location.source && location.source !== 'create') params.set('source', location.source);
+  if (location.compare) params.set('compare', location.compare);
   if (location.report) params.set('report', location.report);
   return '#' + pages[location.page] + (params.size ? '?' + params : '');
 }

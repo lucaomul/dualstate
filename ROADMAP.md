@@ -9,6 +9,7 @@
 | Impact | Deterministic JS/TS reports, dependency graphs, debounced committed analysis, cross-state notices and revision comparison | Incremental compiler snapshots, package/config inheritance, richer call-site and contract analysis, real-repository scale measurements. |
 | Preview | Static HTML/CSS and bounded local raster images for committed states and integration candidates, comparison, split view, viewport controls and Vite preflight | Isolated active Vite and server runtime, a dedicated preview origin, worker lifecycle/logs and hot reload. |
 | Testing and integration | Isolated checks for states and candidates, revision-bound stage outcomes, real conflict resolution, draft-based file restoration, attributed advisory review and stale-safe approval | Additional check profiles, structured per-test evidence, independent attestation and tamper-resistant retention. |
+| Pip | Deterministic findings backed by Git, impact and check evidence, project command panel and Coordinator | Supply approved transparent poses, extend exact-revision provider evidence, and validate coordination with a team. |
 | Operations | Scoped authentication, audit-like activity, bounded services, container deployment, health metrics and offline backup/restore | Hosted pilot, quotas, monitoring, recovery drills and PostgreSQL if multi-instance operation calls for it. |
 | Optional extensions | Deterministic product works without AI | Additional language adapters and credential-scoped optional AI extensions. |
 
