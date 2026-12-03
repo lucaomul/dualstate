@@ -5,7 +5,7 @@ import { api } from './api';
 import { BuilderStream } from './BuilderStream';
 import { insertProposalDraft } from './drafts';
 
-type Room = { id: string; title: string; kind: 'discussion' | 'assistant'; state: string; revision: string };
+type Room = { id: string; title: string; kind: 'discussion' | 'assistant' | 'direct'; recipient: string | null; owner: string; state: string; revision: string };
 type Message = {
   id: number;
   role: string;
@@ -19,9 +19,11 @@ export function Builder({
   project,
   access,
   open,
-  initial, roomLink,
+  initial,
+  roomLink,
 }: {
-  roomLink?: string; initial?: { room: string; request: string; path: string; revision: string };
+  roomLink?: string;
+  initial?: { room: string; request: string; path: string; revision: string };
   project: Project;
   access: WorkspaceAccess;
   open: (state: string, path: string) => void;
@@ -40,6 +42,7 @@ export function Builder({
     enabled: access.membershipEnabled,
     refetchInterval: 5000,
   });
+  const [audience, setAudience] = useState('discussion');
   const [cursor, pageHistory] = useState<{ room: string; before: number }>();
   const roomId = selected || rooms.data?.[0]?.id;
   const endpoint = base + '/' + roomId;
@@ -66,7 +69,7 @@ export function Builder({
   });
   const people = useQuery({
     queryKey: ['space-people', project.id, access.actor.id],
-    enabled: room?.kind === 'discussion' && writable,
+    enabled: access.membershipEnabled && writable,
     queryFn: () => api<{ id: string; name: string }[]>(base + '/people'),
     refetchInterval: 15000,
   });
@@ -74,6 +77,18 @@ export function Builder({
     queryKey: ['provider-keys', access.actor.id],
     queryFn: () => api<{ enabled: boolean; connected: string[] }>('/builder/providers'),
     enabled: access.membershipEnabled,
+  });
+  const usage = useQuery({
+    queryKey: ['builder-usage', access.actor.id],
+    enabled: access.membershipEnabled && room?.kind === 'assistant',
+    queryFn: () =>
+      api<{
+        day: string;
+        maximum: number;
+        used: number;
+        rows: { provider: string; status: string; requests: number; inputBytes: number; outputBytes: number }[];
+      }>('/builder/usage'),
+    refetchInterval: 15000,
   });
   const connected = providers.data?.connected.includes(provider) ?? false;
   const models = useQuery({
@@ -121,11 +136,11 @@ export function Builder({
         {rooms.data?.length ? (
           <label>
             Conversation
-            <select value={room?.id} onChange={(e) => select(e.target.value)}>
+            <select aria-label="Conversation" value={room?.id} onChange={(e) => select(e.target.value)}>
               {room && !rooms.data.some((r) => r.id === room.id) && <option value={room.id}>{room.title}</option>}
               {rooms.data.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.title} · {r.kind === 'assistant' ? 'Private assistant' : 'Team discussion'}
+                  {r.title} · {r.kind === 'assistant' ? 'Private assistant' : r.kind === 'direct' ? 'Direct message' : 'Team discussion'}
                 </option>
               ))}
             </select>
@@ -148,12 +163,14 @@ export function Builder({
                       await api<Room>(base, 'POST', {
                         title: fields.get('title'),
                         kind: fields.get('kind'),
+                        recipient: fields.get('recipient') || undefined,
                         state: state.id,
                         revision: state.head,
                       })
                     ).id,
                   );
                   form.reset();
+                  setAudience('discussion');
                 });
             }}
           >
@@ -163,11 +180,22 @@ export function Builder({
             </label>
             <label>
               Audience
-              <select name="kind">
+              <select name="kind" value={audience} onChange={(e) => setAudience(e.target.value)}>
                 <option value="discussion">Project members</option>
                 <option value="assistant">Private assistant</option>
+                {people.data?.some((p) => p.id === access.actor.id) && people.data.some((p) => p.id !== access.actor.id) && (
+                  <option value="direct">One project member</option>
+                )}
               </select>
             </label>
+            {audience === 'direct' && (
+              <label>Send privately to
+                <select name="recipient" defaultValue="" required>
+                  <option value="" disabled>Choose a project member</option>
+                  {people.data?.filter((p) => p.id !== access.actor.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+            )}
             <label>
               Development state
               <select name="state">
@@ -191,6 +219,40 @@ export function Builder({
       {room?.kind === 'assistant' && (
         <section className="panel">
           <h2>Personal provider</h2>
+          {usage.error && <p role="alert">{usage.error.message}</p>}
+          {usage.data && (
+            <details>
+              <summary>
+                My daily request limit · {usage.data.used}/{usage.data.maximum} used
+              </summary>
+              <form
+                key={usage.data.maximum}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const n = Number(new FormData(e.currentTarget).get('limit'));
+                  void act(() => api('/builder/usage', 'PUT', { maximum: n }));
+                }}
+                className="form"
+              >
+                <label>
+                  Maximum requests per UTC day
+                  <input type="number" name="limit" min={0} max={100} required defaultValue={usage.data.maximum} />
+                </label>
+                <small>
+                  Each started model request counts once, including failures and cancellations. Zero pauses model
+                  requests. Billing is handled by your provider.
+                </small>
+                <button disabled={busy}>Save request limit</button>
+              </form>
+              {usage.data.rows.map((r) => (
+                <p key={r.provider + r.status}>
+                  {r.provider} · {r.status} · {r.requests} requests · {r.inputBytes} input bytes · {r.outputBytes}{' '}
+                  output bytes
+                </p>
+              ))}
+            </details>
+          )}
+
           {!providers.data?.enabled ? (
             <p>The operator must configure the encrypted credential vault before connecting a provider.</p>
           ) : (
@@ -252,6 +314,7 @@ export function Builder({
       {room && (
         <section key={room.id} className="panel">
           <h2>{room.title}</h2>
+          {room.kind === 'direct' && <p>Direct conversation · only the two participants can open this thread.</p>}
           <p>
             {project.states.find((s) => s.id === room.state)?.name} · opened at <code>{room.revision.slice(0, 8)}</code>
           </p>

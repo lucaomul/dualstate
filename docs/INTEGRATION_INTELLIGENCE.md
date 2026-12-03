@@ -6,4 +6,4 @@ Passport v1 makes that evidence exportable. It records current input heads separ
 
 Pip marks downstream and overlapping work as potential impacts. Compiler diagnostics and runner outcomes are reported separately. An empty diagnostics list only means the supported analysis found no new diagnostics. Merged appearance is available for supported static entries. The API does not assert runtime compatibility.
 
-Formal intent constraints, selected combinations with compute budgets, provenance-aware visual impact and durable historical artifact retention are follow-on work. [Frontend contract](FRONTEND_BACKEND_CONTRACT.md)
+Candidate file-preservation constraints, bounded combinations, historical checkpoints and saved renders are implemented. The supported live worker can trace selected JSX elements to source. Organization-wide constraints and provenance for other frameworks remain open. [Review workbench](REVIEW_WORKBENCH.md) [Frontend contract](FRONTEND_BACKEND_CONTRACT.md)

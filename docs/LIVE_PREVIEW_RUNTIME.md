@@ -51,3 +51,5 @@ PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-live-browser.mjs "$DUAL
 ```
 
 POST a revision to the same state, candidate or frozen-input path ending in /live-preview. The result gives a session ID, expiry and first frame. POST /api/projects/:project/live-sessions/:session with revision and a bounded action, POST /sync with previous and revision to replace files from the same authorized target, or DELETE the session. HTTP 403 denies insufficient roles, 404 hides unrelated sessions, 409 reports revision mismatches and 429 reports capacity. Renderer and interactive browser availability are advertised separately in application-preview/runtime.
+
+The same runtime contracts accept a reachable historical checkpoint. A contributor can retain its sanitized server-rendered output for later viewing while the worker is disconnected. Interactive browser processes are ephemeral. [Historical preview contracts](REVIEW_WORKBENCH.md)

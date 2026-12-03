@@ -1,11 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { OrganizationChannels } from './org-channels.ts';
 import { InputError } from './git.ts';
 import type { ProjectRole } from '../../../packages/shared/src/index.ts';
 
 type Actor = { id: string; name: string };
 export class Organizations {
   private db: DatabaseSync;
+  readonly channels: OrganizationChannels;
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec(`
@@ -33,6 +35,7 @@ export class Organizations {
           FROM team_grants g JOIN team_people p ON p.org=g.org AND p.team=g.team
         ) GROUP BY project,member;
     `);
+    this.channels = new OrganizationChannels(db);
   }
   private one(sql: string, ...args: string[]) {
     return this.db.prepare(sql).get(...args);

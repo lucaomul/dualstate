@@ -4,6 +4,9 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import type { AnalysisJob, ImpactNotice, CandidateCheck, CandidateCheckStatus, Change, FileOperation, Impact, Integration, IntegrationPassport, Project, SourceFile, State, StateComparison, StateHistory, WorkspaceAccess, IntegrationApproval } from '../../../packages/shared/src/index';
 import type { PipAction, PipFinding } from '../../../packages/shared/src/pip';
+import type {HostedAuthConfig} from './HostedAccount';
+import {Forecast} from './Forecast';
+import {Checkpoint} from './Checkpoint';
 import { TeamGallery } from './TeamGallery';
 import { TeamSpace } from './TeamSpace';
 import { Brand, Startup } from './Brand';
@@ -34,6 +37,7 @@ const Builder = lazy(() => import('./Builder').then(module=>({default:module.Bui
 const Pip = lazy(() => import('./Pip'));
 const Editor = lazy(() => import('./Editor'));
 const SharedEditor = lazy(() => import('./SharedEditor'));
+const HostedAccount=lazy(()=>import('./HostedAccount'));
 const ApplicationPreview = lazy(() => import('./ApplicationPreview'));
 const Graph = lazy(() => import('./Graph'));
 const nav = [
@@ -72,6 +76,8 @@ export function App() {
     const timer=window.setTimeout(()=>setPipTarget(undefined),6000);
     return ()=>window.clearTimeout(timer);
   },[pipTarget,location]);
+  const [hosted,setHosted]=useState<HostedAuthConfig|null>(null);
+  useEffect(()=>{let mounted=true;void api<{hosted:HostedAuthConfig|null}>('/auth/config').then(r=>{if(mounted)setHosted(r.hosted);}).catch(()=>undefined);return()=>{mounted=false;};},[]);
   const booted = useRef(false);
   const pageFocus = useRef(false);
   const mobileToggle = useRef<HTMLButtonElement>(null);
@@ -411,6 +417,9 @@ export function App() {
         {job.data?.status === 'cancelled' && <Notice>Analysis cancelled.</Notice>}
       </>}
       {(access.error || projects.error) && page !== 'Settings' && page !== 'Join project' && <Notice error>{(access.error || projects.error)?.message} <button onClick={() => go('Settings')}>Access settings</button></Notice>}
+      {hosted&&<Suspense fallback={null}><HostedAccount config={hosted} visible={page==='Settings'||!!access.error} onSession={(token,changed)=>{
+        if(changed)applyToken(token);else sessionStorage.setItem('dualstate-token',token);
+      }}/></Suspense>}
       {loadingWorkspace && <Notice>Loading workspace…</Notice>}
       {page === 'Sources & Imports' && access.data && !access.data.admin && <Notice>Project creation and import require workspace administrator access.</Notice>}
       {projectId && projects.isSuccess && !project && <Notice error>The linked project is unavailable. Select another project from the workspace header.</Notice>}
@@ -425,10 +434,10 @@ export function App() {
       </div>
       : page === 'Settings' ? <div className="stack">
         <Panel title="Appearance"><div className="actions"><button aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Executive Monochrome Dark</button><button aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Executive Monochrome Light</button></div></Panel>
-        <Panel title="Workspace access"><form className="actions" onSubmit={event => {
+        {!hosted && <Panel title="Workspace access"><form className="actions" onSubmit={event => {
           event.preventDefault(); const data = new FormData(event.currentTarget);
           applyToken(String(data.get('token'))); event.currentTarget.reset();
-        }}><label>Access token<input name="token" type="password" autoComplete="off" /></label><button>Apply token</button></form></Panel>
+        }}><label>Access token<input name="token" type="password" autoComplete="off" /></label><button>Apply token</button></form></Panel>}
         {access.data && <Panel title="Signed-in identity"><p>{access.data.actor.name}{role ? ' · ' + roleNames[role] : access.data.admin ? ' · Owner' : ''}</p></Panel>}
         {access.data?.admin && access.data.membershipEnabled && project &&
           <><Panel title="Invite collaborators"><ProjectInvitations key={project.id} project={project.id} /></Panel>
@@ -598,6 +607,7 @@ export function App() {
             selectedPaths[id] && (selectedPaths[id].length === 0 || selectedPaths[id].length > 100))}
             onClick={createIntegration}><GitMerge size={16} /> Preview integration</button>
         </Panel>}
+        {page==='Integration Sandbox' && project && <Forecast key={project.id} project={project} canEdit={canEdit}/>}
         <Panel title="Integration reports">
           {integrations.error && <Notice error>{integrations.error.message}</Notice>}
           {missingReport && <Notice error>The linked report is unavailable in this project.</Notice>}
@@ -769,6 +779,7 @@ function CandidatePatch({ endpoint, changed }: { endpoint: string; changed: stri
 
 function CommitHistory({ project, state, compact = false }: { project: string; state: State; compact?: boolean }) {
   const [offset, setOffset] = useState(0);
+  const [checkpoint,setCheckpoint]=useState('');
   const limit = compact ? 3 : 15;
   const history = useQuery({ queryKey: ['history', project, state.id, state.head, offset, limit],
     queryFn: () => api<StateHistory>(stateUrl(project, state.id) + '/history?offset=' + offset + '&limit=' + limit),
@@ -780,8 +791,9 @@ function CommitHistory({ project, state, compact = false }: { project: string; s
     {history.data?.commits.length === 0 && <p className="muted">No state commits yet.</p>}
     <ul className="file-list">{history.data?.commits.map(commit => <li key={commit.revision}>
       <time dateTime={commit.at}>{new Date(commit.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>
-      <span>{commit.subject}</span>{!compact && <code>{short(commit.revision)}</code>}
+      <span>{commit.subject}</span>{!compact && <button aria-label={'Inspect checkpoint '+short(commit.revision)} onClick={()=>setCheckpoint(commit.revision)}><code>{short(commit.revision)}</code></button>}
     </li>)}</ul>
+    {!compact && checkpoint && <Checkpoint key={checkpoint} project={project} state={state} revision={checkpoint} close={()=>setCheckpoint('')}/>}
     {!compact && (offset > 0 || history.data?.next != null) && <div className="actions">
       <button disabled={offset === 0} onClick={() => setOffset(offset - limit)}>Newer</button>
       <button disabled={history.data?.next == null} onClick={() => setOffset(offset + limit)}>Older</button>

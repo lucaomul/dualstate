@@ -1,19 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { previewPaths, previewTarget, type PreviewRef } from './preview-target.ts';
 import { InputError } from './git.ts';
 import type { ProjectRole } from '../../../packages/shared/src/index.ts';
 import type { Workspace } from './workspace.ts';
 import type { PreviewBroker } from './react-preview.ts';
 
-const rev = z.string().regex(/^[a-f0-9]{40}$/),
-  sid = z.union([z.uuid(), z.literal('stable')]);
-const params = z.object({
-  project: z.uuid(),
-  state: sid.optional(),
-  report: z.uuid().optional(),
-  input: sid.optional(),
-});
+const rev = z.string().regex(/^[a-f0-9]{40}$/);
 const verb = (action: string) => z.object({ action: z.literal(action) });
 const input = z.discriminatedUnion('action', [
   verb('frame'),
@@ -51,11 +45,12 @@ const frame = z.object({
   diagnostics: z.array(z.string().max(600)).max(10),
   text: z.string().max(1500),
 });
-type Ref = { state: string } | { report: string; input?: string };
+
 type Session = {
   project: string;
   actor: string;
-  ref: Ref;
+  ref: PreviewRef;
+  syncing?: boolean;
   revision: string;
   remote?: string;
   expires: number;
@@ -114,15 +109,15 @@ export function livePreviewRoutes(
     await Promise.allSettled([...sessions.keys()].map(stop));
   });
   const base = '/api/projects/:project';
-  for (const path of ['/states/:state', '/integrations/:report', '/integrations/:report/inputs/:input'])
+  for (const path of previewPaths)
     api.post(base + path + '/live-preview', async (req) => {
       if (!broker) throw new InputError('Isolated live browser is unavailable', 503);
-      const p = params.parse(req.params),
+      const p = previewTarget(req.params),
         { revision } = z.object({ revision: rev }).parse(req.body),
         actor = req.access!.actor.id;
       if (sessions.size >= 2) throw new InputError('Stop an existing live browser first', 429);
       const id = randomUUID(),
-        ref = p.state ? { state: p.state } : { report: p.report!, input: p.input };
+        ref = p.ref;
       const s: Session = {
         project: p.project,
         actor,
@@ -190,15 +185,21 @@ export function livePreviewRoutes(
   api.post(control + '/sync', async (req) => {
     const { s } = session(req),
       body = z.object({ previous: rev, revision: rev }).parse(req.body);
+    if (s.syncing) throw new InputError('A preview update is already in progress', 409);
     if (s.revision !== body.previous) throw new InputError('Preview revision changed', 409);
-    const archive = await workspace.previewArchive(s.project, s.ref, body.revision);
-    s.verify();
-    const data = z
-      .object({ frame })
-      .parse(await remote('/' + s.remote + '/sync?revision=' + body.revision, 'POST', new Uint8Array(archive)));
-    s.verify();
-    if (data.frame.revision !== body.revision) throw new InputError('Preview revision mismatch', 409);
-    s.revision = body.revision;
-    return data.frame;
+    s.syncing = true;
+    try {
+      const archive = await workspace.previewArchive(s.project, s.ref, body.revision);
+      s.verify();
+      const data = z
+        .object({ frame })
+        .parse(await remote('/' + s.remote + '/sync?revision=' + body.revision, 'POST', new Uint8Array(archive)));
+      s.verify();
+      if (data.frame.revision !== body.revision) throw new InputError('Preview revision mismatch', 409);
+      s.revision = body.revision;
+      return data.frame;
+    } finally {
+      s.syncing = false;
+    }
   });
 }

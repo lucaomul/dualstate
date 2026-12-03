@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { previewPaths, previewTarget } from './preview-target.ts';
 import { InputError } from './git.ts';
 import { renderStaticPreview } from './application-preview.ts';
+import { SavedPreviews, type RenderedOutput } from './saved-previews.ts';
 import type { Workspace } from './workspace.ts';
 import type { ProjectRole } from '../../../packages/shared/src/index.ts';
 
@@ -13,30 +15,42 @@ export function reactPreviewRoutes(
   api: FastifyInstance,
   workspace: Workspace,
   broker: PreviewBroker | undefined,
+  saved: SavedPreviews,
   authorize: (req: FastifyRequest, project: string, role: ProjectRole) => void,
 ) {
   let active = 0;
-  type Snapshot = { revision: string; entry: string; document: string; runtime: string; limitations: string[] };
-  const snapshots = new Map<string, { expires: number; result: Snapshot }>();
-  const targets = ['/states/:state', '/integrations/:report', '/integrations/:report/inputs/:input'];
-  const paramsSchema = z.object({
-    project: z.uuid(),
-    state: z.union([z.uuid(), z.literal('stable')]).optional(),
-    report: z.uuid().optional(),
-    input: z.union([z.uuid(), z.literal('stable')]).optional(),
-  });
+
+  const snapshots = new Map<string, { expires: number; result: RenderedOutput }>();
   const revSchema = z.object({ revision: z.string().regex(/^[a-f0-9]{40}$/) });
-  for (const path of targets) {
+  for (const path of previewPaths) {
     const endpoint = '/api/projects/:project' + path + '/react-preview';
-    function target(req: FastifyRequest) {
-      const params = paramsSchema.parse(req.params);
-      return {
-        project: params.project,
-        ref: params.state ? { state: params.state } : { report: params.report!, input: params.input },
-      };
-    }
+    const stored = endpoint + '/saved';
+    api.get(stored, async (req) => {
+      const { project, ref } = previewTarget(req.params),
+        { revision } = revSchema.parse(req.query);
+      await workspace.previewRevision(project, ref, revision);
+      authorize(req, project, 'reader');
+      return saved.read(project, revision);
+    });
+    api.post(stored, async (req) => {
+      const { project, ref } = previewTarget(req.params),
+        { revision } = revSchema.parse(req.body);
+      await workspace.previewRevision(project, ref, revision);
+      authorize(req, project, 'contributor');
+      const output = snapshots.get(project + ':' + revision);
+      if (!output || output.expires <= Date.now())
+        throw new InputError('Render this revision before saving its output', 409);
+      return saved.save(project, revision, output.result);
+    });
+    api.delete(stored, async (req) => {
+      const { project, ref } = previewTarget(req.params),
+        { revision } = revSchema.parse(req.body);
+      await workspace.previewRevision(project, ref, revision);
+      authorize(req, project, 'maintainer');
+      return saved.remove(project, revision);
+    });
     api.get(endpoint, async (req) => {
-      const { project, ref } = target(req),
+      const { project, ref } = previewTarget(req.params),
         { revision } = revSchema.parse(req.query);
       await workspace.previewRevision(project, ref, revision);
       authorize(req, project, 'reader');
@@ -51,7 +65,7 @@ export function reactPreviewRoutes(
     api.post(endpoint, async (req) => {
       if (!broker) throw new InputError('Isolated React renderer is unavailable', 503);
       if (active >= 2) throw new InputError('Both preview slots are busy', 429);
-      const { project, ref } = target(req),
+      const { project, ref } = previewTarget(req.params),
         { revision } = revSchema.parse(req.body);
       active++;
       try {

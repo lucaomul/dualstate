@@ -7,6 +7,8 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 
 For the DualState 2 integration branch, start with [Shay’s handoff](docs/SHAY_INTEGRATION_HANDOFF.md), the [feature matrix](docs/FEATURE_IMPLEMENTATION_MATRIX.md), and the [execution results](docs/TEST_EXECUTION_RESULTS.md). The reference UI can export revision-linked Integration Passports and refresh GitHub publication status.
 
+Start with the [review workbench walkthrough](docs/REVIEW_WORKBENCH.md) for organization and team channels, private conversations, hosted login, daily request limits, historical previews and bounded candidate simulation. See [Persistent Pip](docs/PIP_PERSISTENT_COMPANION.md) for scoped memory, scheduled jobs and returning-user briefings.
+
 ## Feature status
 
 | Feature | Status | Verified behavior and limits |
@@ -14,21 +16,21 @@ For the DualState 2 integration branch, start with [Shay’s handoff](docs/SHAY_
 | Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Searchable catalog, role-scoped activity, touch navigation, focused import flows, reloadable review links, keyboard quick switch, and an accessible startup status. |
 | Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the supplied 1380 × 72 transparent PNG. The Light header renders the wordmark in graphite. |
 | Project creation and public imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, and public GitHub and GitLab snapshots. |
-| GitHub App and private imports | Implemented, requires live credentials for provider verification | Single private installation, signed assertions, scoped read tokens, and repository and branch picker. Browser test uses mocked provider HTTPS responses and real Git repositories. |
+| GitHub App and private imports | Implemented, requires live credentials for provider verification | Organization-bound installations, a legacy operator installation, signed assertions, scoped read tokens, and repository and branch picker. Browser test uses mocked provider HTTPS responses and real Git repositories. |
 | GitHub synchronization and webhooks | Implemented and tested against local repositories and fixtures | Manual fetch, file diff, recent commits, a worktree at the exact fetched revision, disconnection, signed push notices and bounded delivery deduplication. No in-place overwrite, background pull, or GitLab credentials. |
 | GitHub PR publication | Implemented, requires live credentials for provider verification | Workspace-admin opt-in, approved and current revision, upstream ancestry check, create-only push, PR recovery and recorded link/state. The test uses a real Git push and a mocked provider. Live review and check status are available by opening GitHub. |
-| Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. SSO and email delivery are open. |
+| Invitations and permissions | Implemented and tested | Owners can create, revoke and list hashed one-time codes. Codes expire in 24 hours. Named roles map Viewer, Editor, and Maintainer to existing reader, contributor, and maintainer grants. Owners administer the workspace. Hosted Supabase login is available when configured. Real mail delivery and provider callbacks need staging validation. |
 | Shared editing and presence | Implemented and tested | Two named users converged after a transport interruption and browser reload. Relative cursors and selections, persisted Yjs drafts, and explicit Git commits work for supported LF text. See operating limits below. |
 | Independent states and comparison | Implemented and tested | Isolated worktrees, archives, rebases, common base, revision-scoped checks, shared changed paths, and a Monaco text diff. Code Studio stages an earlier file version for normal review and commits it as a new revision. |
 | Impact and change visibility | Implemented and tested | Deterministic JS and TS reports, graph, dependency notices for files changed or open in a separate state, and debounced analysis of committed revisions. Complex package resolution is partial. |
 | Browser application preview | Implemented and tested for static HTML, CSS and local raster images | Code, Preview and resizable Split, two-state or candidate comparison, viewport presets, expanded view, and automatic refresh after a shared Git commit. |
-| Active Vite, React and server preview | Blocked by runtime infrastructure | Revision-bound preflight detects root Vite and React manifests and npm lockfiles. Start/stop, diagnostic streaming, JavaScript execution and HMR require a separate worker and serving boundary. |
+| Active React/Vite preview | Implemented and tested on the offline profile | gVisor Chromium, interactive input, revision updates, JSX source mapping, combined candidates and saved SSR output. A dedicated worker is required. |
 | Isolated state and candidate checks | Implemented and tested for one runner profile | Exact Git revision, lease, bounded archive, offline npm installation, stage results, elapsed time, retries, and cancellation. Per-test counts and raw repository logs are not collected. |
 | Alignment and integration | Implemented and tested | Real conflict stages, notes with authors, advisory maintainer feedback pinned to the candidate, separate review and approval, and stale-input checks. |
 | Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
 | Pip companion and Coordinator | Implemented and tested | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
 | Pip starter imagery and motion | Implemented and tested | Approved board archived unchanged. Ten supplied transparent head crops drive eleven moods, with CSS floating, blinking, pose transitions, and notification entrances. Full-body and final 3D assets remain pending. |
-| AI providers | Not implemented | Core workflows require no provider or model token. |
+| Personal BYOK providers | Implemented, requires live provider validation | OpenAI, OpenRouter, Anthropic and Gemini adapters, model discovery, streaming, cancellation, reviewed edits and daily caps. |
 
 ## Run the application
 
@@ -52,7 +54,7 @@ Set a high-entropy `DUALSTATE_TOKEN` of at least 24 characters in the environmen
 - To test outbound publication, grant optional write permissions, enable the publish flag, edit a supported file inside a state, build and approve a candidate, and choose **Publish GitHub pull request**. Verify the review ref and PR head match the candidate SHA, that the upstream base stayed unchanged, and that GitHub applies branch rules. The public GitHub REST endpoint responded through the configured Node HTTPS proxy. Installation credentials and a hosted webhook delivery were unavailable in this task.
 - To exercise the static collaboration path, create the HTML starter and invite a second developer. Open the same development state in **Shared editing** and in **Preview** in the respective browsers. Commit a shared HTML edit and confirm the second view updates to the new SHA while comparing against stable.
 - To review a combined application, open **Integration**, select the report and choose **Preview candidate app**. The frame uses its immutable candidate SHA. Compare it with stable, and separately use **Run isolated checks** for a configured profile. The check runner supports Node projects whose dependencies are present in an approved offline cache.
-- A React/Vite project can be imported, edited, analyzed and checked where the runner profile supports its dependency set. Live React/Vite preview and hot reload are unavailable. Continue with a distinct worker process and serving origin that enforce session identity, egress, storage, resource and browser boundaries. WebContainers would first require checking commercial licensing and supported browser/platform configuration. No preview-runtime licensing decision was adopted in this milestone.
+- To run a live React/Vite preview, configure the offline gVisor worker and immutable image. Verify a click, a committed hot update, a combined candidate and a source-mapped JSX selection. [Worker requirements and smoke commands](docs/LIVE_PREVIEW_RUNTIME.md)
 
 ## Pip milestone
 
@@ -81,10 +83,10 @@ The synthetic SQLite collaboration fixture applied 250 single-client edits and m
 ## Operating boundaries and next work
 
 - Shared editing supports committed regular LF text files up to 256 KiB. State files are scoped by project, branch and path. Server snapshots and browser outboxes survive restarts. Presence expires after 30 seconds. The API has one process, bounded documents and presence, and authenticated short polling with state-vector deltas. Multi-node transport and CRDT history compaction are open.
-- Static preview renders a constrained set of HTML elements, committed local CSS and bounded PNG, JPEG and WebP files from the same Git revision, with an opaque sandbox, scripts disabled, and browser network restrictions. App servers, Vite execution, JavaScript interaction, video, audio, SVG and hot module replacement require their own runtime work.
+- Static preview renders a constrained set of HTML elements, committed local CSS and bounded PNG, JPEG and WebP files from the same Git revision, with an opaque sandbox, scripts disabled, and browser network restrictions. The separate offline live worker supports interactive React/Vite previews. Arbitrary application servers and unsupported dependency profiles need additional runtime work.
 - The check profile requires `package-lock.json` and defined typecheck, build, and test scripts. Repository scripts run exclusively in the isolated check image. The report represents script exit outcomes. It does not collect per-test counts or capture raw project output.
 - Named account authorization, the Git approval record, and local backups are appropriate for a trusted pilot. A public deployment needs stronger identity lifecycle, per-tenant resource isolation, durable audit retention, monitoring, and real-project load testing.
-- Validate live App installation credentials, install/revoke behavior, webhook delivery and remote branch policies in a controlled GitHub pilot. Add provider-side PR review and check status refresh, and decide how to handle multiple installations.
+- Validate live App installation credentials, install/revoke behavior, webhook delivery and remote branch policies in a controlled GitHub pilot. Verify organization-bound installation ownership and provider-side PR status refresh against staging accounts.
 - Run manual screen-reader and cross-device usability checks on a real team workflow.
 
 [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)

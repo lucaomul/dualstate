@@ -3,7 +3,7 @@
 Start from your frontend work and create a review branch in your repository. Use this branch as the backend reference. Keep the backend deployable independently and route the client through same-origin `/api`.
 
 ```bash
-git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-team-workspaces
+git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-review-workbench
 git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
 ```
 
@@ -18,3 +18,5 @@ The continuation adds Team, Builder, scoped GitHub connection and publication co
 Start with two authenticated sessions, join an organization and explicitly grant the team project access. Verify a mention, a private proposal, an analyzed state commit and reader access to the combined render before connecting external accounts. [Team and Builder integration](TEAM_WORKSPACES.md)
 
 For the complete companion continuation fetch `feat/pip-persistent-companion` from the same repository. It includes the Team/Builder/interactive runtime commits as ancestors. Bind the memory editor to the server's edit permission and version, use briefing cursors returned by the API, and link findings to immutable revisions. [Persistent companion API](PIP_PERSISTENT_COMPANION.md)
+
+Use the latest workbench branch in the fetch command above. It includes the Team and persistent Pip commits. Create a separate branch from your UI HEAD before integrating. Record both SHAs and adopt the API routes first. Use the private audience and exact-revision types in Builder and Review. In Team, use the authorized channel and thread routes. Verify that removing a team assignment revokes an open thread and that organization membership alone grants no repository access. Exercise the two-browser scenarios with your own frontend, then run them against staging authentication, a selected GitHub installation and an isolated worker before requesting merge approval. [Review workbench contracts](REVIEW_WORKBENCH.md)

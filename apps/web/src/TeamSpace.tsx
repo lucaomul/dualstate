@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MemoryNotebook } from './CompanionMemory';
+import { TeamChannels } from './TeamChannels';
 import { GitHubDevice } from './GitHubDevice';
 import { api } from './api';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index';
@@ -113,6 +114,7 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
       </section>
       {org && data && (
         <>
+          <TeamChannels key={org.id} org={org.id} actor={access.actor.id} teams={data.teams} assignments={data.assignments} people={data.people}/>
           {owner && <OrganizationGitHub key={org.id} base={base} imported={() => client.invalidateQueries()} />}
           <section className="panel">
             <h2>{org.name} members</h2>

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { InputError, sourcePath } from './git.ts';
+import { BuilderUsage } from './builder-usage.ts';
 import { discoverModels, KeyVault, providerNames, streamChat } from './builder-provider.ts';
 import type { Workspace } from './workspace.ts';
 import type { Impact, ProjectRole } from '../../../packages/shared/src/index.ts';
@@ -20,7 +21,8 @@ interface Room {
   state: string;
   revision: string;
   owner: string;
-  kind: 'discussion' | 'assistant';
+  kind: 'discussion' | 'assistant' | 'direct';
+  recipient: string | null;
   title: string;
 }
 interface Message {
@@ -47,9 +49,13 @@ export function builderRoutes(
   transport = fetch,
 ) {
   const db = new DatabaseSync(database);
+  const usage = new BuilderUsage(db);
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,project TEXT,state TEXT,revision TEXT,owner TEXT,kind TEXT,title TEXT);
     CREATE INDEX IF NOT EXISTS rooms_project ON rooms(project,owner);
+    CREATE TABLE IF NOT EXISTS direct_recipients(room TEXT PRIMARY KEY, actor TEXT NOT NULL);
+    CREATE VIEW IF NOT EXISTS conversation_audience AS
+      SELECT r.*, r.rowid created, d.actor recipient FROM rooms r LEFT JOIN direct_recipients d ON d.room=r.id;
     CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,room TEXT,actor TEXT,name TEXT,role TEXT,text TEXT,path TEXT,revision TEXT,status TEXT);
     CREATE INDEX IF NOT EXISTS messages_room ON messages(room,id);
     CREATE TABLE IF NOT EXISTS mentions(message INTEGER PRIMARY KEY, actor TEXT NOT NULL);
@@ -80,12 +86,14 @@ export function builderRoutes(
     if (!req.access?.membershipEnabled) throw new InputError('Sign in to use project spaces', 403);
     return req.access.actor;
   }
+  const roomFields = 'id,project,state,revision,owner,kind,title,recipient';
+  const visible = "(kind='discussion' OR owner=:actor OR (kind='direct' AND recipient=:actor))";
   function room(req: FastifyRequest) {
     const actor = signed(req),
       { project, room } = roomParams.parse(req.params);
     const row = db
-      .prepare("SELECT * FROM rooms WHERE id=? AND project=? AND (kind='discussion' OR owner=?)")
-      .get(room, project, actor.id) as unknown as Room | undefined;
+      .prepare('SELECT ' + roomFields + ' FROM conversation_audience WHERE id=:room AND project=:project AND ' + visible)
+      .get({ room, project, actor: actor.id }) as unknown as Room | undefined;
     if (!row) throw new InputError('Conversation not found', 404);
     return row;
   }
@@ -102,6 +110,16 @@ export function builderRoutes(
       { provider } = z.object({ provider: providerNames }).parse(req.params);
     return { actor, provider, scope: JSON.stringify([actor, provider]) };
   }
+  api.get('/api/builder/usage', scoped, (req) => usage.current(credentialActor(req)));
+  api.put('/api/builder/usage', scoped, (req) =>
+    usage.set(
+      credentialActor(req),
+      z
+        .object({ maximum: z.number().int().min(0).max(100) })
+        .strict()
+        .parse(req.body).maximum,
+    ),
+  );
   api.get(providerRoot, scoped, (req) => ({
     enabled: !!vault,
     connected: db
@@ -143,22 +161,23 @@ export function builderRoutes(
     return db
       .prepare(
         `SELECT m.id,m.room,r.title,r.state,m.revision,m.path,m.name,m.text
-      FROM mentions n JOIN messages m ON m.id=n.message JOIN rooms r ON r.id=m.room
-      WHERE n.actor=? AND r.project=? AND r.kind='discussion' ORDER BY m.id DESC LIMIT 50`,
+      FROM mentions n JOIN messages m ON m.id=n.message JOIN conversation_audience r ON r.id=m.room
+      WHERE n.actor=:actor AND r.project=:project AND (r.kind='discussion' OR (r.kind='direct' AND :actor IN (r.owner,r.recipient))) ORDER BY m.id DESC LIMIT 50`,
       )
-      .all(actor.id, project);
+      .all({ actor: actor.id, project });
   });
   api.get(root, (req) => {
     const { project } = projectParams.parse(req.params);
     return db
-      .prepare("SELECT * FROM rooms WHERE project=? AND (kind='discussion' OR owner=?) ORDER BY rowid DESC LIMIT 100")
-      .all(project, signed(req).id);
+      .prepare('SELECT ' + roomFields + ' FROM conversation_audience WHERE project=:project AND ' + visible + ' ORDER BY created DESC LIMIT 100')
+      .all({ project, actor: signed(req).id });
   });
   api.post(root, async (req) => {
     const actor = signed(req),
       { project } = projectParams.parse(req.params);
     const input = z
-      .object({ kind: z.enum(['discussion', 'assistant']), title: label, state: id, revision: rev })
+      .object({ kind: z.enum(['discussion', 'assistant', 'direct']), title: label, state: id, revision: rev, recipient: id.optional() })
+      .refine((value) => (value.kind === 'direct') === !!value.recipient)
       .parse(req.body);
     const target = await workspace.analysisTarget(project, input.state);
     authorize(req, project, 'contributor');
@@ -166,15 +185,22 @@ export function builderRoutes(
     if (Number(db.prepare('SELECT count(*) n FROM rooms WHERE project=? AND owner=?').get(project, actor.id)?.n) >= 50)
       throw new InputError('Conversation limit reached', 429);
     const room = randomUUID();
-    db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(
-      room,
-      project,
-      input.state,
-      input.revision,
-      actor.id,
-      input.kind,
-      input.title,
-    );
+    if (input.recipient) {
+      const current = new Set(evidence.people(project).map((person) => person.id));
+      if (actor.id === input.recipient || !current.has(input.recipient) || !current.has(actor.id))
+        throw new InputError('Choose two distinct named members of this project');
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(
+        room, project, input.state, input.revision, actor.id, input.kind, input.title,
+      );
+      if (input.recipient) db.prepare('INSERT INTO direct_recipients VALUES(?,?)').run(room, input.recipient);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return { id: room };
   });
   api.get(root + '/:room', (req) => {
@@ -244,7 +270,12 @@ export function builderRoutes(
     );
     if (Number(db.prepare('SELECT count(*) n FROM messages WHERE room=?').get(row.id)?.n) >= 198)
       throw new InputError('Start a new conversation', 429);
-    if (row.kind === 'discussion') {
+    if (row.kind !== 'assistant') {
+      const peer = row.kind === 'direct' ? (actor.id === row.owner ? row.recipient : row.owner) : undefined;
+      if (row.kind === 'direct' && (input.mention || !peer)) throw new InputError('Direct messages have a fixed recipient');
+      const notify = peer ?? input.mention;
+      if (peer && !evidence.people(row.project).some((person) => person.id === peer))
+        throw new InputError('The other participant no longer has project access', 409);
       if (input.mention && !evidence.people(row.project).some((person) => person.id === input.mention))
         throw new InputError('Mention a current project member');
       db.exec('BEGIN IMMEDIATE');
@@ -259,7 +290,7 @@ export function builderRoutes(
           revision,
           'complete',
         );
-        if (input.mention) db.prepare('INSERT INTO mentions VALUES(?,?)').run(saved.lastInsertRowid, input.mention);
+        if (notify) db.prepare('INSERT INTO mentions VALUES(?,?)').run(saved.lastInsertRowid, notify);
         db.exec('COMMIT');
       } catch (issue) {
         db.exec('ROLLBACK');
@@ -313,19 +344,38 @@ export function builderRoutes(
         }),
       },
     ];
-    insert.run(row.id, actor.id, actor.name, 'user', input.text, input.path ?? null, revision, 'complete');
-    if (tools.length)
-      insert.run(row.id, actor.id, 'Context tools', 'tool', tools.join(' '), input.path ?? null, revision, 'complete');
-    const result = insert.run(
-      row.id,
-      actor.id,
-      input.provider,
-      'assistant',
-      '',
-      input.path ?? null,
-      revision,
-      'streaming',
-    );
+    let usageId: string, responseId: number | bigint;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      usageId = usage.reserve(credentialId, input.provider, Buffer.byteLength(JSON.stringify(messages)));
+      insert.run(row.id, actor.id, actor.name, 'user', input.text, input.path ?? null, revision, 'complete');
+      if (tools.length)
+        insert.run(
+          row.id,
+          actor.id,
+          'Context tools',
+          'tool',
+          tools.join(' '),
+          input.path ?? null,
+          revision,
+          'complete',
+        );
+      const result = insert.run(
+        row.id,
+        actor.id,
+        input.provider,
+        'assistant',
+        '',
+        input.path ?? null,
+        revision,
+        'streaming',
+      );
+      responseId = result.lastInsertRowid;
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     const controller = new AbortController();
     const run: Run = {
       subscribers: new Map(),
@@ -383,7 +433,8 @@ export function builderRoutes(
       } finally {
         clearInterval(guard);
         for (const stream of run.subscribers.keys()) stream.end();
-        db.prepare('UPDATE messages SET text=?,status=? WHERE id=?').run(run.text, status, result.lastInsertRowid);
+        db.prepare('UPDATE messages SET text=?,status=? WHERE id=?').run(run.text, status, responseId);
+        usage.finish(usageId, status, Buffer.byteLength(run.text));
         runs.delete(row.id);
       }
     })();

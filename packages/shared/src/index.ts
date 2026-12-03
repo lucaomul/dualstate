@@ -199,7 +199,7 @@ export interface SharedDocument {
   people: WorkspacePresence[];
 }
 
-export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean } & (
+export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
   | { runtime: null; status: 'unsupported' }
 );
@@ -263,4 +263,15 @@ export interface IntegrationReview {
   at: string;
   revision: string;
   decision: 'looks_good' | 'needs_changes';
+}
+
+export interface ForecastCombination {
+  report: string; created: number; stable: string; states: {id:string;head:string}[];
+  candidate: string | null; conflicts: string[]; diagnostics: number | null;
+  checks: CandidateCheckStatus; approved: boolean;
+}
+export interface HistoricalCheckpoint {
+  revision:string; at:string; subject:string; changed:string[];
+  analysis:{diagnostics:number;affected:number}|null; checks:CandidateCheckStatus;
+  reports:{id:string;candidate:string|null;approved:boolean}[];
 }

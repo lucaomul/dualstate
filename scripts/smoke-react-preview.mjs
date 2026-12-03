@@ -70,6 +70,8 @@ try {
     (await call('GET', target + '/react-preview?revision=' + edit.revision, undefined, 200, reader)).document,
     /Baseline detail/,
   );
+  await call('POST',target+'/react-preview/saved',{revision:edit.revision},403,reader);
+  await call('POST',target+'/react-preview/saved',{revision:edit.revision});
   const side = await call('POST', peerTarget + '/react-preview', { revision: detail.revision }, 200, peer);
   assert.match(side.document, /Stable component/);
   assert.match(side.document, /Integrated detail/);
@@ -83,6 +85,7 @@ try {
     const origin = await api.listen({ host: '127.0.0.1', port: 0 });
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    page.setDefaultTimeout(15000);
     await page.addInitScript((value) => sessionStorage.setItem('dualstate-token', value), reader);
     await page.goto(origin + '/#team?project=' + project.id);
     await page.getByLabel('Inspect a development state').selectOption(target);
@@ -101,6 +104,7 @@ try {
     const frame = page.frameLocator('iframe[title="Integration candidate React output"]');
     await expect(frame.getByRole('heading')).toHaveText('Proposed component');
     await expect(frame.getByText('Integrated detail')).toBeVisible();
+    await page.close();
     console.log('Chromium displayed both isolated state renders and their combined candidate for a read-only member.');
   }
   const broken = await write(
@@ -111,6 +115,44 @@ try {
   await render(target, broken.revision, 422);
   assert.match((await render(review + '/inputs/' + state.id, edit.revision)).document, /Proposed component/);
   assert.match((await render(review + '/inputs/stable', project.stable)).document, /Stable component/);
+  const historical=target+'/checkpoints/'+edit.revision;
+  assert.match((await render(historical,edit.revision)).document,/Proposed component/);
+  await api.close();
+  api = await createApi({ root, token, webRoot: browser ? resolve('apps/web/dist') : undefined });
+  const retained = historical + '/react-preview/saved';
+  assert.match((await call('GET', retained + '?revision=' + edit.revision, undefined, 200, reader)).document, /Proposed component/);
+  await call('DELETE', retained, { revision: edit.revision }, 403, peer);
+  if (browser) {
+    const { expect } = await import('@playwright/test');
+    const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+    for (const actor of [reader, token]) {
+      const session = await browser.newContext();
+      await session.addInitScript((value) => sessionStorage.setItem('dualstate-token', value), actor);
+      const page = await session.newPage();
+      page.setDefaultTimeout(15000);
+      await page.goto(origin + '/#activity?project=' + project.id + '&state=' + state.id);
+      await page.getByRole('button', { name: 'Inspect checkpoint ' + edit.revision.slice(0, 8) }).click();
+      await page.getByRole('button', { name: /View saved render/ }).click();
+      await expect(page.frameLocator('iframe[title="Historical checkpoint React output"]').getByRole('heading')).toHaveText('Proposed component');
+      const remove = page.getByRole('button', { name: 'Remove saved render' });
+      if (actor === reader) {
+        await expect(remove).toHaveCount(0);
+      } else {
+        page.once('dialog', (dialog) => dialog.dismiss());
+        await remove.click();
+        await expect(remove).toBeVisible();
+        page.once('dialog', (dialog) => dialog.accept());
+        await remove.click();
+        await expect(page.getByText('Saved render removed.')).toBeVisible();
+        await expect(remove).toHaveCount(0);
+      }
+      await session.close();
+    }
+    console.log('After restart with no renderer, a reader opened the saved checkpoint and an administrator confirmed removal in Chromium.');
+  } else {
+    await call('DELETE', retained, { revision: edit.revision });
+  }
+  await call('GET', retained + '?revision=' + edit.revision, undefined, 404, reader);
   assert.equal((await call('GET', base)).stable, project.stable);
   console.log(
     'Isolated React/Vite SSR passed for state, candidate, frozen input, baseline, stale revision and runtime failure.',

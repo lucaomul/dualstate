@@ -10,7 +10,11 @@ if (browser !== 'chromium' && browser !== 'firefox' && browser !== 'webkit') {
 
 export default defineConfig({
   testDir: './tests',
+  // Each browser case starts a real Git service; leave the runner headroom for compilers.
+  workers: process.env.CI ? 2 : undefined,
+  timeout: 60_000,
   use: {
+    actionTimeout: 15_000,
     baseURL: 'http://127.0.0.1:3100',
     browserName: browser,
     launchOptions: browser === 'chromium' ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined } : undefined,

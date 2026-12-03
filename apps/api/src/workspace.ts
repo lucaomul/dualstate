@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,6 +7,7 @@ import type { ApprovalCheckEvidence, ConflictDetail, ConflictResolution, FileOpe
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { previewImageBudget, previewImageBytes } from './preview-images.ts';
+import type {PreviewRef} from './preview-target.ts';
 import { previewRuntime } from './preview-runtime.ts';
 import { repositoryProfile } from './repository-profile.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
@@ -85,6 +86,10 @@ export class Workspace {
       );
       CREATE TABLE IF NOT EXISTS integrations(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), report TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS integrations_project ON integrations(project);
+      CREATE TABLE IF NOT EXISTS forecasts(project TEXT REFERENCES projects, cache_key TEXT, report TEXT REFERENCES integrations,
+        created INTEGER NOT NULL, PRIMARY KEY(project,cache_key));
+      CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
+
     `);
   }
 
@@ -860,6 +865,46 @@ export class Workspace {
     await git(folder, 'add', '-f', '--', edit.path);
   }
 
+  async checkpoint(project:string,state:string,checkpoint:string) {
+    await this.previewRevision(project,{state,checkpoint},checkpoint);
+    const repo=this.repo(project);
+    const [info,paths]=await Promise.all([
+      git(repo,'show','-s','--format=%aI%x00%s',checkpoint),
+      git(repo,'diff-tree','--root','--first-parent','-m','--no-commit-id','--no-renames','--name-only','-z','-r',checkpoint),
+    ]);
+    const [at,subject]=info.trimEnd().split('\0');
+    const reports=this.db.prepare(`SELECT id,json_extract(report,'$.candidate') candidate,json_extract(report,'$.approved') approved FROM integrations
+      WHERE project=? AND (json_extract(report,'$.candidate')=? OR EXISTS (SELECT 1 FROM json_each(integrations.report,'$.states') s
+      WHERE json_extract(s.value,'$.id')=? AND json_extract(s.value,'$.head')=?)) ORDER BY rowid DESC LIMIT 20`).all(project,checkpoint,state,checkpoint)
+      .map(row=>({id:String(row.id),candidate:row.candidate?.toString()??null,approved:!!row.approved}));
+    return {revision:checkpoint,at,subject,changed:[...new Set(paths.split('\0').filter(Boolean))].slice(0,200),reports};
+  }
+  forecasts(project:string) {
+    this.requireProject(project);
+    return this.db.prepare('SELECT f.created,i.report FROM forecasts f JOIN integrations i ON i.id=f.report AND i.project=f.project WHERE f.project=? ORDER BY f.created DESC,f.rowid DESC LIMIT 12').all(project)
+      .map(row=>{const r=JSON.parse(String(row.report)) as Integration;
+        return {report:r.id,created:Number(row.created),stable:r.stable,states:r.states,candidate:r.candidate,conflicts:r.conflicts,diagnostics:r.impact?.diagnostics.length??null,approved:r.approved};});
+  }
+  async forecast(project:string,stable:string,states:{id:string;head:string}[],authorize:()=>void) {
+    this.requireProject(project);
+    return this.mutation(project,async()=>{
+      if(await this.revision(project,'stable')!==stable)throw new InputError('Stable changed. Reload the selected combination.',409);
+      for(const s of states) {
+        this.requireStateAccess(project,s.id,true);
+        if(await this.revision(project,s.id)!==s.head)throw new InputError('A selected state changed. Reload its revision.',409);
+      }
+      authorize();
+      // Merge order is part of the evidence. Reversing the inputs can change the first conflict.
+      const key=createHash('sha256').update(JSON.stringify([1,stable,states.map(s=>[s.id,s.head])])).digest('hex');
+      const cached=this.db.prepare('SELECT report FROM forecasts WHERE project=? AND cache_key=?').get(project,key);
+      if(cached)return {report:String(cached.report),reused:true};
+      const count=this.db.prepare('SELECT count(*) n FROM forecasts WHERE project=? AND created>?').get(project,Date.now()-3_600_000);
+      if(Number(count?.n)>=12)throw new InputError('This project reached its twelve new forecasts per hour',429);
+      const result = await this.buildPreview(project, stable, states, undefined, {}, { authorize, forecastKey: key });
+      return {report:result.id,reused:false};
+    });
+  }
+
   async preview(project: string, ids: string[], selected: Record<string, string[]> = {}) {
     this.requireProject(project);
     return this.mutation(project, async () => {
@@ -873,7 +918,7 @@ export class Workspace {
   }
 
   private async buildPreview(project: string, stable: string, states: Integration['states'], previous?: IntegrationRecord,
-    resolutions: Record<string, ConflictResolution[]> = {}) {
+    resolutions: Record<string, ConflictResolution[]> = {}, forecast?: { authorize: () => void; forecastKey: string }) {
     const repo = this.repo(project);
     const report: IntegrationRecord = { id: randomUUID(), createdAt: new Date().toISOString(), stable, states, candidate: null, conflicts: [],
       impact: null, tests: 'unavailable', approved: false, notes: previous?.notes ?? [],
@@ -912,10 +957,30 @@ export class Workspace {
         report.candidate = await this.head(folder, 'HEAD');
         if (report.candidate === stable) throw new InputError('The selected states have no changes to integrate');
         report.impact = await this.report(repo, stable, report.candidate);
-        await git(repo, 'update-ref', 'refs/dualstate/integrations/' + report.id, report.candidate);
       }
     } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
-    this.db.prepare('INSERT INTO integrations VALUES (?,?,?)').run(report.id, project, JSON.stringify(report));
+
+    forecast?.authorize();
+    const ref = 'refs/dualstate/integrations/' + report.id;
+    if (report.candidate) await git(repo, 'update-ref', ref, report.candidate, '');
+    try {
+      // Membership can change while Git is pinning the candidate.
+      forecast?.authorize();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.prepare('INSERT INTO integrations VALUES (?,?,?)').run(report.id, project, JSON.stringify(report));
+        if (forecast) {
+          this.db.prepare('INSERT INTO forecasts VALUES (?,?,?,?)').run(project, forecast.forecastKey, report.id, Date.now());
+        }
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    } catch (error) {
+      if (report.candidate) await git(repo, 'update-ref', '-d', ref, report.candidate);
+      throw error;
+    }
     return publicIntegration(report);
   }
 
@@ -1028,9 +1093,16 @@ export class Workspace {
     }
   }
 
-  async previewRevision(project: string, target: { state: string } | { report: string; input?: string }, expectedRevision?: string) {
+  async previewRevision(project: string, target: PreviewRef, expectedRevision?: string) {
     let revision: string | null;
-    if ('state' in target) revision = await this.revision(project,target.state);
+    if ('state' in target) {
+      revision=await this.revision(project,target.state);
+      if(target.checkpoint) {
+        try {await git(this.repo(project),'merge-base','--is-ancestor',target.checkpoint,revision);}
+        catch {throw new InputError('Checkpoint is outside this state history',404);}
+        revision=target.checkpoint;
+      }
+    }
     else {
       const report=this.integration(project,target.report);
       if(!target.input) revision=report.candidate;
@@ -1056,7 +1128,7 @@ export class Workspace {
     return repositoryProfile(revision, files.map(file => file.path), text);
   }
 
-  async previewLocation(project:string,target:{state:string}|{report:string;input?:string},revision:string,location:{path:string;line:number;oid:string;tag:string}) {
+  async previewLocation(project:string,target:PreviewRef,revision:string,location:{path:string;line:number;oid:string;tag:string}) {
     sourcePath(location.path);
     await this.previewRevision(project,target,revision);
     const repo=this.repo(project);
@@ -1067,12 +1139,12 @@ export class Workspace {
     if(line===undefined) return null;
     return {path:location.path,line:location.line,tag:location.tag,snippet:line.slice(0,320),revision};
   }
-  async previewArchive(project:string,target:{state:string}|{report:string;input?:string},expected:string) {
+  async previewArchive(project:string,target:PreviewRef,expected:string) {
     const revision=await this.previewRevision(project,target,expected);
     return this.boundedCheckArchive(this.repo(project),revision);
   }
 
-  async applicationRuntime(project: string, target: { state: string } | { report: string; input?: string }, expectedRevision: string) {
+  async applicationRuntime(project: string, target: PreviewRef, expectedRevision: string) {
     const revision = await this.previewRevision(project, target, expectedRevision);
     const repo = this.repo(project);
     const files = (await tree(repo, revision, ['package.json', 'package-lock.json'])).filter(file => ['100644', '100755'].includes(file.mode));
@@ -1081,7 +1153,7 @@ export class Workspace {
     return previewRuntime(revision, text, files.some(file => file.path === 'package-lock.json'));
   }
 
-  async applicationPreview(project: string, target: { state: string } | { report: string; input?: string }, entry: string, expectedRevision?: string) {
+  async applicationPreview(project: string, target: PreviewRef, entry: string, expectedRevision?: string) {
     const revision = await this.previewRevision(project, target, expectedRevision);
     const path = previewEntry(entry);
     const repo = this.repo(project);
