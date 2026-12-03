@@ -1,0 +1,133 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+import { createApi } from '../apps/api/src/server.ts';
+
+test('organization owners share one project through a team and two browser sessions discuss its code', async ({
+  browser,
+  page,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), 'team-ui-'));
+  const admin = randomBytes(32).toString('hex');
+  const api = await createApi({ root, token: admin, webRoot: resolve('apps/web/dist') });
+  const guest = await browser.newContext();
+  try {
+    const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+    const headers = { authorization: 'Bearer ' + admin };
+    const personal = await (
+      await page.request.post(origin + '/api/projects', { headers, data: { name: 'Onboarding' } })
+    ).json();
+    const member = await (
+      await page.request.post(origin + '/api/projects/' + personal.id + '/members', {
+        headers,
+        data: { name: 'Reviewer', role: 'reader' },
+      })
+    ).json();
+    await page.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), admin);
+    await guest.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), member.token);
+    const second = await guest.newPage();
+    await page.goto(origin + '/#team');
+    await page.getByLabel('Organization name').fill('Studio');
+    await page.getByRole('button', { name: 'Create organization', exact: true }).click();
+    await page.getByRole('button', { name: 'Create invitation' }).click();
+    const invite = page.getByLabel(/Share once/);
+    await expect(invite).toBeVisible();
+    await second.goto(origin + '/#team');
+    await second.getByLabel('Invitation code').fill(await invite.inputValue());
+    await second.getByRole('button', { name: 'Join organization' }).click();
+    await expect(second.getByRole('heading', { name: 'Studio members' })).toBeVisible();
+    await page.getByLabel('Team name').fill('Engineers');
+    await page.getByRole('button', { name: 'Create team', exact: true }).click();
+    await page.getByLabel('Reviewer', { exact: true }).click();
+    await expect(page.getByLabel('Reviewer', { exact: true })).toBeChecked();
+    await page.getByLabel('Project name', { exact: true }).fill('Release');
+    await page.getByRole('button', { name: 'Create organization project' }).click();
+    await page.getByLabel('Engineers access').selectOption('contributor');
+    await expect(page.getByLabel('Engineers access')).toHaveValue('contributor');
+    const project = (await (await page.request.get(origin + '/api/projects', { headers })).json()).find(
+      (p: { name: string }) => p.name === 'Release',
+    );
+    const base = origin + '/api/projects/' + project.id;
+    await page.request.post(base + '/states', { headers, data: { name: 'Feature', owner: 'Reviewer' } });
+    await second.goto(origin + '/#builder?project=' + project.id);
+    await second.getByLabel('Conversation title').fill('Change review');
+    await second.getByRole('button', { name: 'Start conversation' }).click();
+    await second.getByLabel('Message', { exact: true }).fill('The state is ready for review.');
+    await second.getByRole('button', { name: 'Post message' }).click();
+    await page.goto(origin + '/#builder?project=' + project.id);
+    await expect(page.getByText('The state is ready for review.', { exact: true })).toBeVisible();
+    await page.goto(origin + '/#team');
+    await page.getByLabel('Engineers access').selectOption('');
+    await expect(page.getByLabel('Engineers access')).toHaveValue('');
+    await second.reload();
+    await expect(second.getByText(/linked project is unavailable/)).toBeVisible();
+    await expect(second.getByText('The state is ready for review.', { exact: true })).toHaveCount(0);
+  } finally {
+    await guest.close();
+    await page.close();
+    await api.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a provider replacement goes through Monaco analysis and an explicit state commit', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'builder-ui-')),
+    token = randomBytes(24).toString('hex');
+  const app = await createApi({
+    root,
+    token,
+    webRoot: resolve('apps/web/dist'),
+    builderKey: randomBytes(32).toString('base64'),
+    providerTransport: async (url) =>
+      String(url).endsWith('/models')
+        ? Response.json({ data: [{ id: 'controlled-model' }] })
+        : new Response('data: {"choices":[{"delta":{"content":"export const reviewed = 2;"}}]}\n\ndata: [DONE]\n\n'),
+  });
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 }),
+      headers = { authorization: 'Bearer ' + token };
+    const request = async (path: string, data: object) => {
+      const result = await page.request.post(origin + '/api' + path, { headers, data });
+      expect(result.ok(), await result.text()).toBe(true);
+      return result.json();
+    };
+    const project = await request('/projects', {
+      name: 'Review flow',
+      files: [{ path: 'contract.ts', content: 'export const reviewed = 1;' }],
+    });
+    const base = '/projects/' + project.id;
+    const state = await request(base + '/states', { name: 'Proposal', owner: 'Engineer' });
+    await page.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), token);
+    await page.goto(origin + '/#builder?project=' + project.id);
+    await page.getByLabel('Conversation title').fill('Review the contract');
+    await page.getByLabel('Audience').selectOption('assistant');
+    await page.getByRole('button', { name: 'Start conversation' }).click();
+    await page.getByLabel('Personal API key').fill(randomBytes(24).toString('hex'));
+    await page.getByRole('button', { name: 'Connect provider' }).click();
+    await page.getByLabel('Request', { exact: true }).fill('Update the contract.');
+    await page.getByLabel('Source path (optional)').fill('contract.ts');
+    await page.getByLabel('Propose replacement for the selected file').check();
+    await page.getByRole('button', { name: 'Send to provider' }).click();
+    await page.getByRole('button', { name: 'Review draft in Code Studio' }).click();
+    const file = async () =>
+      (
+        await page.request.get(origin + '/api' + base + '/states/' + state.id + '/file?path=contract.ts', { headers })
+      ).json();
+    expect((await file()).revision).toBe(state.head);
+    await expect(page.getByRole('button', { name: 'Accept & save' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Analyze draft' }).click();
+    await page.getByRole('button', { name: 'Accept & save' }).click();
+    await expect.poll(async () => (await file()).content).toBe('export const reviewed = 2;');
+    await page.goto(origin + '/#builder?project=' + project.id);
+    await page.getByRole('button', { name: 'Review draft in Code Studio' }).click();
+    await expect(page.getByText('The state advanced. Request a fresh proposal.')).toBeVisible();
+    const stable = await page.request.get(origin + '/api' + base, { headers });
+    expect((await stable.json()).stable).toBe(project.stable);
+  } finally {
+    await page.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

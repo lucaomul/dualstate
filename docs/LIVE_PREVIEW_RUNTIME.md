@@ -1,7 +1,53 @@
-# Live preview runtime
+# Preview runtime
 
-The runtime currently renders sanitized static HTML, CSS and bounded raster images from an exact state or candidate revision. The reference UI displays the result in a sandboxed frame with scripts disabled. The preview adapter detects Vite or React with Vite based on root package metadata and reports the isolated worker unavailable.
+The reference client can display sanitized static HTML, CSS and bounded raster images from Git. The optional isolated renderer additionally loads a real React default export with Vite and renders its output with ReactDOM. Supported roots are src/App.tsx, src/App.jsx, App.tsx and App.jsx. The worker supplies its pinned React/Vite versions. Repository package installation, arbitrary framework configuration and browser hydration are outside this renderer's profile.
 
-The team smoke checks both independent states and the combined candidate with actual committed HTML and CSS. Chromium also renders state and candidate previews. No React/Vite development server, HMR, application console or DOM-to-source mapping has been verified.
+## Start the isolated renderer
 
-Active preview hosting needs a separate worker lifecycle with pinned profiles, bounded startup and idle leases, locked-down dependencies, CPU and memory quotas, and dedicated credential-free preview origins. Keep the existing gVisor check worker separate from preview ingress. Require explicit browser and runner validation before advertising an active runtime. [Deployment gaps](REMAINING_WORK_AND_BLOCKERS.md)
+Use Linux with Node 24, Docker and gVisor registered as runsc. Run these commands from the repository after npm ci. Keep Docker access with the operator worker. The API only receives a loopback port and credential.
+
+```bash
+docker build -t dualstate-check-runner:local runner
+node runner/react/build-image.mjs dualstate-check-runner:local
+export DUALSTATE_PREVIEW_IMAGE="$(docker image inspect dualstate-react:local --format '{{.Id}}')"
+export DUALSTATE_PREVIEW_TOKEN="$(openssl rand -hex 32)"
+node runner/react/broker.mjs
+```
+
+Start the authenticated API with that same preview token and port. Use Render React component in Code Studio, the Team gallery or an integration report. Readers can use View shared React output for a previously rendered revision. Changing the selected state head selects a fresh revision. Integration comparisons can use each frozen input and its original stable baseline even after the development states advance.
+
+Each render uses a fresh network-disabled, non-root gVisor container with a read-only root, a bounded writable filesystem, 1 CPU, 768 MiB RAM, 96 processes and a 30-second broker deadline. Output is bounded and sanitized again by the API before it is embedded in an opaque sandboxed frame. The broker and API each limit concurrency to two. The API caches up to 16 outputs for five minutes and rechecks authorization and the target SHA on reads.
+
+POST /api/projects/:project/states/:state/react-preview requires contributor access and a JSON revision. GET with a revision query reads a recent result under reader access. Replace states/:state with integrations/:report or integrations/:report/inputs/:input to render a candidate or frozen input. The stable input uses the literal stable. A stale revision yields 409, a component failure 422 and an unavailable worker 503.
+
+Run the browser and Git integration smoke with:
+
+```bash
+npm run build
+PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-react-preview.mjs "$DUALSTATE_PREVIEW_IMAGE"
+```
+
+The smoke generates independent Git states, renders each state and the actual combined candidate, verifies a reader can compare outputs, then exercises stale heads, an exception and immutable inputs. A rendered result establishes component output for the selected revision. Test outcomes and approval evidence are tracked separately.
+
+## Interactive Vite and Chromium profile
+
+The separate live worker runs both Vite and a sandboxed Chromium inside one network-disabled gVisor container per session. The reference client receives JPEG frames and forwards bounded pointer, text, navigation-key and scroll input. Application JavaScript runs entirely inside the disposable sandbox. This profile needs a Linux Docker host with runsc and enough capacity for up to two 1.25 GiB sessions. Building the trusted image needs Debian package connectivity for Chromium. Runtime dependency downloads and project lifecycle scripts are disabled. Keep the two worker tokens and images distinct.
+
+```bash
+node runner/live/build.mjs dualstate-react:local
+export DUALSTATE_LIVE_IMAGE="$(docker image inspect dualstate-live:local --format '{{.Id}}')"
+export DUALSTATE_LIVE_TOKEN="$(openssl rand -hex 32)"
+node runner/live/broker.mjs
+```
+
+Set the same live token on the authenticated API. The default loopback port is 3318. In Code Studio, Team or Integration, choose Start interactive preview. Click inside the app, send keyboard input, choose a viewport and expand runtime diagnostics. Stop closes the container. A session expires after three minutes and the broker also reclaims idle sessions. Session controls are bound to the initiating contributor and project. A reader can inspect a previously shared server render.
+
+A project index.html or a supported React App is the entry. For the managed React entry, editing that component triggers a real Vite hot update. Other changes refresh the page from the new archive. A new component identity may reset component state. Only committed changes are synchronized. Source inspection instruments intrinsic JSX in local JSX/TSX modules. Selecting an element resolves its recorded token, then the API verifies the source blob against the chosen Git tree before returning the line. This identifies a source hint for the element or its nearest mapped ancestor. Libraries, generated DOM and unsupported transforms can return no location. A repository controls its own UI. Rendered content and console messages cannot serve as validation or approval evidence.
+
+Run the live regression after building the web app and image:
+
+```bash
+PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-live-browser.mjs "$DUALSTATE_LIVE_IMAGE"
+```
+
+POST a revision to the same state, candidate or frozen-input path ending in /live-preview. The result gives a session ID, expiry and first frame. POST /api/projects/:project/live-sessions/:session with revision and a bounded action, POST /sync with previous and revision to replace files from the same authorized target, or DELETE the session. HTTP 403 denies insufficient roles, 404 hides unrelated sessions, 409 reports revision mismatches and 429 reports capacity. Renderer and interactive browser availability are advertised separately in application-preview/runtime.

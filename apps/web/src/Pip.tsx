@@ -24,8 +24,8 @@ function preferences(): Preferences {
 }
 
 type Props = { project: Project; actor: string; report?: string; state?: string; coordinator: boolean; proactive?: boolean;
-  canEdit: boolean; openAction: (action: PipAction) => void; openActivity: () => void };
-export default function Pip({ project, actor, report, coordinator, proactive = false, canEdit, openAction, openActivity, state }: Props) {
+  canEdit: boolean; fix?: (finding:PipFinding)=>Promise<void>; openAction: (action: PipAction) => void; openActivity: () => void };
+export default function Pip({ project, actor, report, coordinator, proactive = false, canEdit, fix, openAction, openActivity, state }: Props) {
   const client = useQueryClient();
   const url = '/projects/' + project.id + '/pip';
   const queryKey = ['pip', project.id, actor];
@@ -129,6 +129,8 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
       <div className="actions"><button onClick={() => go(item.action)}>
         {item.action.kind === 'comparison' ? 'Compare changes' : item.action.kind === 'report' ? 'Open integration report' : 'Open Coordinator'} <ArrowUpRight size={13} />
       </button>
+        {fix && canEdit && item.evidence.some(e=>e.state && e.revision && e.paths?.length) &&
+          <button disabled={!!pending} onClick={()=>void mutate('Opening proposal…',async()=>{await fix(item);if(!coordinator) close();})}>Fix with Pip</button>}
         {!item.disposition && <button disabled={!!pending} onClick={() => void mutate('Acknowledging…',
           () => api(url + '/findings/' + item.id, 'PUT', { disposition: 'acknowledged' }))}>Acknowledge</button>}
         {item.severity !== 'blocker' && !item.disposition && <button disabled={!!pending} onClick={() => void mutate('Dismissing…',

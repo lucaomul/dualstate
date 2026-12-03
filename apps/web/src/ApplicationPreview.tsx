@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Maximize2, Monitor, RefreshCw, X } from 'lucide-react';
 import type { ApplicationPreview as Preview, PreviewRuntimeAvailability } from '../../../packages/shared/src/index';
+import { LiveBrowser } from './LiveBrowser';
 import { api } from './api';
 
 export interface PreviewTarget { label: string; url: string; revision: string; branch?: string; owner?: string }
@@ -10,20 +11,29 @@ const viewports = { desktop: 1280, tablet: 768, phone: 375 } as const;
 type Viewport = keyof typeof viewports;
 
 function PreviewFrame({ target, entry, viewport, expanded = false }: { target: PreviewTarget; entry: string; viewport: Viewport; expanded?: boolean }) {
+  const [renderReact,setRenderReact]=useState(false);
   const report = useQuery({ queryKey: ['application-preview', target.url, target.revision, entry],
     queryFn: () => api<Preview>(target.url + '/application-preview?entry=' + encodeURIComponent(entry) + '&revision=' + encodeURIComponent(target.revision)),
     staleTime: Infinity });
   const runtime = useQuery({ queryKey: ['preview-runtime', target.url, target.revision],
     queryFn: () => api<PreviewRuntimeAvailability>(target.url + '/application-preview/runtime?revision=' + encodeURIComponent(target.revision)),
     staleTime: Infinity, retry: false });
+  const component=useQuery({queryKey:['react-render',target.url,target.revision,runtime.data?.canRenderReact],enabled:renderReact&&!!runtime.data,retry:false,
+    queryFn:()=> runtime.data?.canRenderReact ? api<{document:string;entry:string;revision:string}>(target.url+'/react-preview','POST',{revision:target.revision})
+    : api<{document:string;entry:string;revision:string}>(target.url+'/react-preview?revision='+target.revision),staleTime:Infinity});
   return <section className={'preview-frame' + (expanded ? ' expanded' : '')} aria-label={target.label + ' preview'}>
     <header><strong>{target.label}</strong><code title={target.revision}>{target.revision.slice(0, 8)}</code>
-      <button aria-label={'Refresh ' + target.label + ' preview'} disabled={report.isFetching} onClick={() => void report.refetch()}><RefreshCw size={15} /></button></header>
+      <button aria-label={'Refresh ' + target.label + ' preview'} disabled={renderReact ? component.isFetching : report.isFetching} onClick={() => void (renderReact ? component.refetch() : report.refetch())}><RefreshCw size={15} /></button></header>
+    {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
-    {runtime.data?.status === 'worker_unavailable' && <p className="notice">{runtime.data.framework} detected. Live execution requires an isolated preview worker.{!runtime.data.lockfile && ' No root npm lockfile was found.'}</p>}
-    {report.isPending && <p role="status">Preparing static preview…</p>}
-    {report.error && <p role="alert" className="notice error">{report.error.message}</p>}
-    {report.data && <>
+    {runtime.data?.reactRendererConfigured && <div className="actions"><button aria-pressed={renderReact} onClick={()=>setRenderReact(!renderReact)}>{renderReact?'Show static HTML':runtime.data.canRenderReact?'Render React component':'View shared React output'}</button>
+      </div>}
+    {renderReact && (component.isFetching ? <p role="status">{runtime.data?.canRenderReact?'Rendering in the isolated worker…':'Loading shared output…'}</p> : component.error ? <p role="alert">{component.error.message}</p> :
+      component.data && <><p>{component.data.entry} · server-rendered at {component.data.revision.slice(0,8)}</p><div className="preview-viewport" tabIndex={0} role="region" aria-label={target.label+' React viewport'}><iframe sandbox="" referrerPolicy="no-referrer" style={{'--viewport-width':viewports[viewport]+'px'} as CSSProperties} title={target.label+' React output'} srcDoc={component.data.document}/></div></>)}
+    {!runtime.data?.reactRendererConfigured && runtime.data?.status === 'worker_unavailable' && <p className="notice">{runtime.data.framework} detected. Live execution requires an isolated preview worker.{!runtime.data.lockfile && ' No root npm lockfile was found.'}</p>}
+    {!renderReact && report.isPending && <p role="status">Preparing static preview…</p>}
+    {!renderReact && report.error && <p role="alert" className="notice error">{report.error.message}</p>}
+    {!renderReact && report.data && <>
       <div className="preview-viewport" tabIndex={0} role="region" aria-label={target.label + ' ' + viewport + ' viewport'}>
         <iframe title={target.label + ' application output'} sandbox="" referrerPolicy="no-referrer"
           style={{ '--viewport-width': viewports[viewport] + 'px' } as CSSProperties} srcDoc={report.data.document} />

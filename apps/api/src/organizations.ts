@@ -1,0 +1,203 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { InputError } from './git.ts';
+import type { ProjectRole } from '../../../packages/shared/src/index.ts';
+
+type Actor = { id: string; name: string };
+export class Organizations {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS org_people(org TEXT REFERENCES organizations, actor TEXT, name TEXT NOT NULL,
+        PRIMARY KEY(org,actor));
+      CREATE TABLE IF NOT EXISTS org_admins(org TEXT, actor TEXT, PRIMARY KEY(org,actor),
+        FOREIGN KEY(org,actor) REFERENCES org_people ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS teams(org TEXT REFERENCES organizations, id TEXT, name TEXT NOT NULL,
+        PRIMARY KEY(org,id), UNIQUE(org,name COLLATE NOCASE));
+      CREATE TABLE IF NOT EXISTS team_people(org TEXT, team TEXT, actor TEXT,
+        PRIMARY KEY(org,team,actor), FOREIGN KEY(org,team) REFERENCES teams ON DELETE CASCADE,
+        FOREIGN KEY(org,actor) REFERENCES org_people ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS owned_projects(org TEXT REFERENCES organizations,id TEXT UNIQUE,name TEXT NOT NULL,PRIMARY KEY(org,id));
+      CREATE TABLE IF NOT EXISTS team_grants(org TEXT,team TEXT,project TEXT,role TEXT CHECK(role IN ('reader','contributor','maintainer')),
+        PRIMARY KEY(org,team,project), FOREIGN KEY(org,team) REFERENCES teams ON DELETE CASCADE,
+        FOREIGN KEY(org,project) REFERENCES owned_projects ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS org_invites(id TEXT PRIMARY KEY, org TEXT REFERENCES organizations, digest TEXT UNIQUE, expires INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS org_actor ON org_people(actor,org);
+      CREATE VIEW IF NOT EXISTS effective_project_roles AS
+        SELECT project,member,CASE MAX(power) WHEN 3 THEN 'maintainer' WHEN 2 THEN 'contributor' ELSE 'reader' END role FROM (
+          SELECT project,member,CASE role WHEN 'maintainer' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END power FROM project_roles
+          WHERE project NOT IN (SELECT id FROM owned_projects)
+          UNION ALL SELECT g.project,p.actor,CASE g.role WHEN 'maintainer' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END
+          FROM team_grants g JOIN team_people p ON p.org=g.org AND p.team=g.team
+        ) GROUP BY project,member;
+    `);
+  }
+  private one(sql: string, ...args: string[]) {
+    return this.db.prepare(sql).get(...args);
+  }
+  private transaction<T>(work: () => T) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (issue) {
+      this.db.exec('ROLLBACK');
+      throw issue;
+    }
+  }
+  list(actor: string) {
+    return this.db
+      .prepare('SELECT o.* FROM organizations o JOIN org_people p ON p.org=o.id WHERE p.actor=? ORDER BY o.name,o.id')
+      .all(actor);
+  }
+  create(name: string, actor: Actor) {
+    if (Number(this.one('SELECT count(*) n FROM organizations WHERE owner=?', actor.id)?.n) >= 20)
+      throw new InputError('Organization limit reached', 429);
+    return this.transaction(() => {
+      const id = randomUUID();
+      this.db.prepare('INSERT INTO organizations VALUES(?,?,?)').run(id, name, actor.id);
+      this.db.prepare('INSERT INTO org_people VALUES(?,?,?)').run(id, actor.id, actor.name);
+      return { id, name, owner: actor.id };
+    });
+  }
+  isOwner(org: string, actor: string) {
+    return Boolean(this.one('SELECT 1 FROM organizations WHERE id=? AND owner=?', org, actor));
+  }
+  owner(org: string, actor: string) {
+    if (!this.isOwner(org, actor)) throw new InputError('Organization owner access required', 403);
+  }
+  isAdmin(org: string, actor: string) {
+    return Boolean(this.one('SELECT 1 FROM org_admins WHERE org=? AND actor=?', org, actor));
+  }
+  manage(org: string, actor: string) {
+    if (!this.isOwner(org, actor) && !this.isAdmin(org, actor))
+      throw new InputError('Organization administrator access required', 403);
+  }
+  delegate(org: string, actor: string, enabled: boolean) {
+    if (this.isOwner(org, actor)) throw new InputError('The owner already manages this organization', 409);
+    if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
+      throw new InputError('Organization member not found', 404);
+    if (enabled) this.db.prepare('INSERT OR IGNORE INTO org_admins VALUES(?,?)').run(org, actor);
+    else this.db.prepare('DELETE FROM org_admins WHERE org=? AND actor=?').run(org, actor);
+  }
+  detail(org: string, actor: string) {
+    if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
+      throw new InputError('Organization not found', 404);
+    const managed = this.isOwner(org, actor) || this.isAdmin(org, actor);
+    return {
+      manages: managed,
+      people: this.db
+        .prepare(
+          'SELECT p.actor,p.name,EXISTS(SELECT 1 FROM org_admins a WHERE a.org=p.org AND a.actor=p.actor) AS administrator FROM org_people p WHERE p.org=? ORDER BY p.name,p.actor',
+        )
+        .all(org),
+      teams: this.db.prepare('SELECT id,name FROM teams WHERE org=? ORDER BY name,id').all(org),
+      assignments: this.db.prepare('SELECT team,actor FROM team_people WHERE org=?').all(org),
+      projects: this.db
+        .prepare(
+          'SELECT id,name FROM owned_projects WHERE org=? AND (? OR id IN (SELECT project FROM effective_project_roles WHERE member=?))',
+        )
+        .all(org, Number(managed), actor),
+      grants: managed ? this.db.prepare('SELECT team,project,role FROM team_grants WHERE org=?').all(org) : [],
+      invitations: managed
+        ? this.db
+            .prepare('SELECT id,expires FROM org_invites WHERE org=? AND expires>? ORDER BY expires')
+            .all(org, Date.now())
+        : [],
+    };
+  }
+  invite(org: string) {
+    this.db.prepare('DELETE FROM org_invites WHERE expires<=?').run(Date.now());
+    if (Number(this.one('SELECT count(*) n FROM org_invites WHERE org=?', org)?.n) >= 25)
+      throw new InputError('Invitation limit reached', 429);
+    const id = randomUUID(),
+      code = randomBytes(32).toString('base64url'),
+      expires = Date.now() + 86_400_000;
+    this.db
+      .prepare('INSERT INTO org_invites VALUES(?,?,?,?)')
+      .run(id, org, createHash('sha256').update(code).digest('hex'), expires);
+    return { id, code, expires };
+  }
+  revoke(org: string, id: string) {
+    if (!this.db.prepare('DELETE FROM org_invites WHERE org=? AND id=?').run(org, id).changes)
+      throw new InputError('Invitation not found', 404);
+  }
+  join(code: string, resolveActor: () => Actor) {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare('DELETE FROM org_invites WHERE digest=? AND expires>? RETURNING org')
+        .get(createHash('sha256').update(code).digest('hex'), Date.now());
+      if (!row) throw new InputError('Invitation expired, revoked or already used', 404);
+      const actor = resolveActor();
+      this.db.prepare('INSERT OR IGNORE INTO org_people VALUES(?,?,?)').run(row.org, actor.id, actor.name);
+      return { org: row.org };
+    });
+  }
+  remove(org: string, member: string) {
+    if (this.one('SELECT 1 FROM organizations WHERE id=? AND owner=?', org, member))
+      throw new InputError('The organization owner cannot be removed', 409);
+    if (!this.db.prepare('DELETE FROM org_people WHERE org=? AND actor=?').run(org, member).changes)
+      throw new InputError('Member not found', 404);
+  }
+  team(org: string, name: string) {
+    if (Number(this.one('SELECT count(*) n FROM teams WHERE org=?', org)?.n) >= 100)
+      throw new InputError('Organization team limit reached', 429);
+    if (this.one('SELECT 1 FROM teams WHERE org=? AND name=? COLLATE NOCASE', org, name))
+      throw new InputError('Team name already used', 409);
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO teams VALUES(?,?,?)').run(org, id, name);
+    return { id, name };
+  }
+  teamProjects(org: string, team: string) {
+    return this.db
+      .prepare('SELECT project FROM team_grants WHERE org=? AND team=?')
+      .all(org, team)
+      .map((row) => String(row.project));
+  }
+  assign(org: string, team: string, actor: string, enabled: boolean) {
+    if (
+      !this.one('SELECT 1 FROM teams WHERE org=? AND id=?', org, team) ||
+      !this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor)
+    )
+      throw new InputError('Team or organization member not found', 404);
+    if (enabled) this.db.prepare('INSERT OR IGNORE INTO team_people VALUES(?,?,?)').run(org, team, actor);
+    else this.db.prepare('DELETE FROM team_people WHERE org=? AND team=? AND actor=?').run(org, team, actor);
+  }
+  reconcileProjects(projects: ReadonlySet<string>) {
+    // At startup the exclusive workspace lock guarantees no import can be in flight.
+    for (const row of this.db.prepare('SELECT id FROM owned_projects').all()) {
+      if (!projects.has(String(row.id))) this.release(String(row.id));
+    }
+  }
+  reserve(org: string, name: string) {
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO owned_projects VALUES(?,?,?)').run(org, id, name);
+    return id;
+  }
+  release(id: string) {
+    this.db.prepare('DELETE FROM owned_projects WHERE id=?').run(id);
+  }
+  projectOrganization(project: string) {
+    return this.one('SELECT org FROM owned_projects WHERE id=?', project)?.org as string | undefined;
+  }
+  ownsProject(project: string) {
+    return Boolean(this.one('SELECT 1 FROM owned_projects WHERE id=?', project));
+  }
+  grant(org: string, team: string, project: string, role: ProjectRole | null) {
+    if (
+      !this.one('SELECT 1 FROM teams WHERE org=? AND id=?', org, team) ||
+      !this.one('SELECT 1 FROM owned_projects WHERE org=? AND id=?', org, project)
+    )
+      throw new InputError('Team or project not found', 404);
+    if (role)
+      this.db
+        .prepare(
+          'INSERT INTO team_grants VALUES(?,?,?,?) ON CONFLICT(org,team,project) DO UPDATE SET role=excluded.role',
+        )
+        .run(org, team, project, role);
+    else this.db.prepare('DELETE FROM team_grants WHERE org=? AND team=? AND project=?').run(org, team, project);
+  }
+}

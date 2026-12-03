@@ -1,0 +1,286 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as pause } from 'node:timers/promises';
+import { expect, it } from 'vitest';
+import { createApi } from './server.ts';
+import { KeyVault } from './builder-provider.ts';
+
+async function fixture(transport?: typeof fetch) {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-team-'));
+  const admin = randomBytes(24).toString('hex');
+  const api = await createApi({
+    root,
+    token: admin,
+    builderKey: randomBytes(32).toString('base64'),
+    providerTransport: transport,
+  });
+  async function call(
+    token: string,
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
+    path: string,
+    body?: object,
+    status = 200,
+  ) {
+    const response = await api.inject({
+      method,
+      url: '/api' + path,
+      headers: { authorization: 'Bearer ' + token },
+      payload: body,
+    });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  }
+  const starter = await call(admin, 'POST', '/projects', { name: 'Personal' });
+  const member = async (name: string) =>
+    (await call(admin, 'POST', '/projects/' + starter.id + '/members', { name, role: 'reader' })).token as string;
+  return {
+    listen: () => api.listen({ host: '127.0.0.1', port: 0 }),
+    root,
+    admin,
+    call,
+    member,
+    close: async () => {
+      await api.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+it('isolates organization and project grants, scoped invitations, team membership and shared discussions', async () => {
+  const f = await fixture();
+  const { call, member } = f;
+  try {
+    const a = await member('Owner'),
+      b = await member('Reviewer'),
+      outsider = await member('Different organization');
+    const org = '/organizations/' + (await call(a, 'POST', '/organizations', { name: 'Release engineering' })).id;
+    const foreign = '/organizations/' + (await call(outsider, 'POST', '/organizations', { name: 'Other team' })).id;
+    await call(outsider, 'GET', org, undefined, 404);
+    const invite = await call(a, 'POST', org + '/invitations');
+    await call(b, 'POST', '/organizations/join', { code: invite.code });
+    await call(outsider, 'POST', '/organizations/join', { code: invite.code }, 404);
+    const revoked = await call(a, 'POST', org + '/invitations');
+    await call(a, 'DELETE', org + '/invitations/' + revoked.id);
+    await call(outsider, 'POST', '/organizations/join', { code: revoked.code }, 404);
+    const team = (await call(a, 'POST', org + '/teams', { name: 'Editors' })).id;
+    const otherTeam = (await call(outsider, 'POST', foreign + '/teams', { name: 'Other' })).id;
+    const person = (await call(b, 'GET', '/access/session')).actor.id;
+    const project = await call(a, 'POST', org + '/projects', { name: 'Private release' });
+    const base = '/projects/' + project.id;
+    await call(b, 'GET', base, undefined, 404);
+    await call(a, 'PUT', org + '/teams/' + otherTeam + '/members', { actor: person, enabled: true }, 404);
+    await call(a, 'PUT', org + '/teams/' + team + '/members', { actor: person, enabled: true });
+    const roleRoute = org + '/members/' + person + '/administrator';
+    await call(b, 'PUT', roleRoute, { enabled: true }, 403);
+    await call(a, 'PUT', roleRoute, { enabled: true });
+    await call(b, 'POST', org + '/teams', { name: 'Documentation' });
+    await call(b, 'GET', org + '/github', undefined, 403);
+    await call(b, 'GET', base, undefined, 404);
+    await call(a, 'PUT', roleRoute, { enabled: false });
+    await call(b, 'POST', org + '/teams', { name: 'Denied' }, 403);
+    const grant = org + '/teams/' + team + '/projects/' + project.id;
+    await call(b, 'PUT', grant, { role: 'maintainer' }, 403);
+    await call(a, 'PUT', grant, { role: 'reader' });
+    await call(b, 'GET', base);
+    await call(b, 'POST', base + '/states', { name: 'Feature', owner: 'Reviewer' }, 403);
+    await call(a, 'PUT', grant, { role: 'contributor' });
+    const state = await call(b, 'POST', base + '/states', { name: 'Feature', owner: 'Reviewer' });
+    const room = await call(b, 'POST', base + '/spaces', {
+      state: state.id,
+      revision: state.head,
+      title: 'Contract review',
+      kind: 'discussion',
+    });
+    const post = base + '/spaces/' + room.id + '/messages';
+    const unauthorized = (await call(outsider, 'GET', '/access/session')).actor.id;
+    await call(b, 'POST', post, { text: 'Unrelated project member', mention: unauthorized }, 400);
+    await call(b, 'POST', post, { text: 'Please review this revision.', mention: person });
+    expect(await call(b, 'GET', base + '/spaces/mentions')).toEqual([
+      expect.objectContaining({ room: room.id, revision: state.head, name: 'Reviewer' }),
+    ]);
+    await call(outsider, 'GET', base + '/spaces/mentions', undefined, 404);
+    await call(outsider, 'GET', base + '/spaces/' + room.id, undefined, 404);
+    await call(a, 'DELETE', org + '/members/' + person);
+    await call(b, 'GET', base + '/spaces/' + room.id, undefined, 404);
+    await call(b, 'GET', base + '/spaces/mentions', undefined, 404);
+    expect((await call(b, 'GET', '/access/session')).roles[project.id]).toBeUndefined();
+  } finally {
+    await f.close();
+  }
+});
+
+it('streams a credential-scoped draft from a controlled provider, retains its SHA and protects the private conversation', async () => {
+  const secret = randomBytes(25).toString('hex');
+  const f = await fixture(async (url, init) => {
+    expect(init?.headers).toMatchObject({ Authorization: 'Bearer ' + secret });
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled-model' }] });
+    expect(String(url)).toBe('https://api.openai.com/v1/chat/completions');
+    expect(JSON.parse(String(init?.body)).messages.at(-1).content).toContain('original source');
+    return new Response('data: {"choices":[{"delta":{"content":"replacement"}}]}\n\ndata: [DONE]\n\n');
+  });
+  const { call, admin } = f;
+  try {
+    const viewer = await f.member('Viewer');
+    const project = await call(admin, 'POST', '/projects', {
+      name: 'Builder',
+      files: [{ path: 'demo.ts', content: '// original source' }],
+    });
+    const base = '/projects/' + project.id;
+    const state = await call(admin, 'POST', base + '/states', { name: 'Draft state', owner: 'Owner' });
+    const room = await call(admin, 'POST', base + '/spaces', {
+      state: state.id,
+      revision: state.head,
+      title: 'Draft',
+      kind: 'assistant',
+    });
+    const route = base + '/spaces/' + room.id;
+    const send = {
+      provider: 'openai',
+      model: 'controlled-model',
+      text: 'Propose a replacement',
+      path: 'demo.ts',
+      draft: true,
+    };
+    await call(admin, 'POST', route + '/messages', send, 409);
+    await call(admin, 'PUT', '/builder/providers/openai', { key: secret });
+    expect(await call(viewer, 'GET', '/builder/providers')).toMatchObject({ connected: [] });
+    const db = new DatabaseSync(join(f.root, 'builder.sqlite'));
+    try {
+      expect(String(db.prepare('SELECT cipher FROM credentials').get()?.cipher)).not.toContain(secret);
+    } finally {
+      db.close();
+    }
+    const reader = await call(admin, 'POST', base + '/members', { name: 'Reader', role: 'reader' });
+    await call(reader.token, 'GET', route, undefined, 404);
+    await call(admin, 'POST', route + '/messages', send);
+    let status = '';
+    for (let i = 0; i < 50; i++) {
+      const row = (await call(admin, 'GET', route)).messages.at(-1);
+      status = row.status;
+      if (status === 'draft') {
+        expect(row).toMatchObject({ revision: state.head, text: 'replacement', path: 'demo.ts' });
+        break;
+      }
+      await pause(20);
+    }
+    expect(status).toBe('draft');
+    expect((await call(admin, 'GET', base + '/states/' + state.id + '/file?path=demo.ts')).content).toBe(
+      '// original source',
+    );
+    await call(admin, 'DELETE', '/builder/providers/openai');
+    await call(admin, 'POST', route + '/messages', send, 409);
+  } finally {
+    await f.close();
+  }
+});
+it('binds encrypted credentials to the actor and provider', () => {
+  const vault = new KeyVault(randomBytes(32).toString('base64'));
+  const cipher = vault.seal('secret', 'first/openrouter');
+  expect(vault.open(cipher, 'first/openrouter')).toBe('secret');
+  expect(() => vault.open(cipher, 'second/openrouter')).toThrow('unavailable');
+});
+
+it('records exact Git file preservation evidence, enforces maintainer roles and blocks only the constrained candidate', async () => {
+  const f = await fixture();
+  const { call, admin } = f;
+  try {
+    const project = await call(admin, 'POST', '/projects', {
+      name: 'Review',
+      files: [
+        { path: 'contract.ts', content: 'export const version=1' },
+        { path: 'readme.md', content: 'guide' },
+      ],
+    });
+    const base = '/projects/' + project.id;
+    const contributor = await call(admin, 'POST', base + '/members', { name: 'Contributor', role: 'contributor' });
+    const state = await call(admin, 'POST', base + '/states', { name: 'Version two', owner: 'Designer' });
+    await call(admin, 'PUT', base + '/states/' + state.id + '/file', {
+      path: 'contract.ts',
+      content: 'export const version=2',
+      revision: state.head,
+    });
+    const candidate = await call(admin, 'POST', base + '/integrations', { states: [state.id] });
+    const url = base + '/integrations/' + candidate.id;
+    const body = { candidate: candidate.candidate, path: 'contract.ts', description: 'Clients depend on this version' };
+    await call(contributor.token, 'POST', url + '/intents', body, 403);
+    await call(admin, 'POST', url + '/intents', { ...body, candidate: '0'.repeat(40) }, 409);
+    await call(admin, 'POST', url + '/intents', { ...body, path: 'absent.ts' }, 404);
+    await call(admin, 'POST', url + '/intents', { ...body, path: 'readme.md' });
+    await call(admin, 'POST', url + '/intents', body);
+    const passport = await call(admin, 'GET', url + '/passport');
+    expect(passport.pathIntents.map((r: { status: string }) => r.status)).toEqual(['preserved', 'changed']);
+    expect(passport.pathIntents[1]).toMatchObject({ base: project.stable, revision: candidate.candidate });
+    const pip = await call(admin, 'GET', base + '/pip');
+    expect(pip.findings).toContainEqual(
+      expect.objectContaining({
+        rule: 'intent',
+        severity: 'blocker',
+        evidence: [expect.objectContaining({ revision: candidate.candidate, paths: ['contract.ts'] })],
+      }),
+    );
+    await call(admin, 'POST', url + '/approve', { candidate: candidate.candidate }, 409);
+    expect((await call(admin, 'GET', base)).stable).toBe(project.stable);
+  } finally {
+    await f.close();
+  }
+});
+
+it('cancels a streaming response on command and again when a contributor loses project access', async () => {
+  let stops = 0;
+  const f = await fixture(async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled' }] });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+        init!.signal!.addEventListener(
+          'abort',
+          () => {
+            stops++;
+            controller.error(new Error('aborted'));
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(body);
+  });
+  const { call, admin } = f;
+  try {
+    const project = await call(admin, 'POST', '/projects', { name: 'Limited' });
+    const base = '/projects/' + project.id;
+    const person = await call(admin, 'POST', base + '/members', { name: 'Engineer', role: 'contributor' });
+    const state = await call(person.token, 'POST', base + '/states', { name: 'Active', owner: 'Engineer' });
+    const room = await call(person.token, 'POST', base + '/spaces', {
+      state: state.id,
+      revision: state.head,
+      title: 'Live review',
+      kind: 'assistant',
+    });
+    const route = base + '/spaces/' + room.id;
+    await call(person.token, 'PUT', '/builder/providers/openrouter', { key: randomBytes(24).toString('hex') });
+    const start = () =>
+      call(person.token, 'POST', route + '/messages', { text: 'Review', provider: 'openrouter', model: 'controlled' });
+    await start();
+    await expect.poll(async () => (await call(person.token, 'GET', route)).messages.at(-1)?.text).toBe('partial');
+    const origin = await f.listen();
+    const response = await fetch(origin + '/api' + route + '/live', {
+      headers: { authorization: 'Bearer ' + person.token },
+      signal: AbortSignal.timeout(3000),
+    });
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain('"snapshot":"partial"');
+    await call(person.token, 'POST', route + '/cancel');
+    expect((await reader.read()).done).toBe(true);
+    await expect.poll(async () => (await call(person.token, 'GET', route)).messages.at(-1)?.status).toBe('cancelled');
+    await start();
+    await call(admin, 'PATCH', base + '/members/' + person.member.id, { role: null });
+    await expect.poll(() => stops).toBe(2);
+    await call(person.token, 'GET', route, undefined, 404);
+  } finally {
+    await f.close();
+  }
+});

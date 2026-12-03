@@ -3,7 +3,9 @@ import { Activity, ArrowDown, ArrowRight, ArrowUp, Box, Braces, CheckCircle2, Co
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import type { AnalysisJob, ImpactNotice, CandidateCheck, CandidateCheckStatus, Change, FileOperation, Impact, Integration, IntegrationPassport, Project, SourceFile, State, StateComparison, StateHistory, WorkspaceAccess, IntegrationApproval } from '../../../packages/shared/src/index';
-import type { PipAction } from '../../../packages/shared/src/pip';
+import type { PipAction, PipFinding } from '../../../packages/shared/src/pip';
+import { TeamGallery } from './TeamGallery';
+import { TeamSpace } from './TeamSpace';
 import { Brand, Startup } from './Brand';
 import { ActivityTimeline } from './ActivityTimeline';
 import { CandidateChecks } from './CandidateChecks';
@@ -28,6 +30,7 @@ import { api, subscribeToWorkspace } from './api';
 import { readDrafts, writeDraft } from './drafts';
 import type { EditorDraft } from './drafts';
 
+const Builder = lazy(() => import('./Builder').then(module=>({default:module.Builder})));
 const Pip = lazy(() => import('./Pip'));
 const Editor = lazy(() => import('./Editor'));
 const SharedEditor = lazy(() => import('./SharedEditor'));
@@ -35,8 +38,8 @@ const ApplicationPreview = lazy(() => import('./ApplicationPreview'));
 const Graph = lazy(() => import('./Graph'));
 const nav = [
   ['Home', 'Home', House], ['Project Overview', 'Projects', Database], ['Live Workspace', 'Workspace', GitBranch],
-  ['Code Studio', 'Code Studio', CodeXml], ['Impact Intelligence', 'Impact Analysis', Layers3],
-  ['Integration Sandbox', 'Integration', Box], ['Activity', 'Activity', Activity], ['Settings', 'Settings', Settings],
+  ['Builder','Builder',Braces], ['Code Studio', 'Code Studio', CodeXml], ['Impact Intelligence', 'Impact Analysis', Layers3],
+  ['Integration Sandbox', 'Integration', Box], ['Team', 'Team', Users], ['Activity', 'Activity', Activity], ['Settings', 'Settings', Settings],
 ] as const;
 const tools = [
   ['Sources & Imports', 'Sources & Imports', Database], ['Independent States', 'Independent States', GitBranch],
@@ -62,6 +65,7 @@ function Changes({ changes, open }: { changes: Change[]; open?: (path: string) =
 export function App() {
   const client = useQueryClient();
   const [location, setLocation] = useState(readLocation);
+  const [fixContext,setFixContext]=useState<{room:string;project:string;request:string;path:string;revision:string}>();
   const booted = useRef(false);
   const pageFocus = useRef(false);
   const mobileToggle = useRef<HTMLButtonElement>(null);
@@ -141,6 +145,8 @@ export function App() {
   const state = page === 'Code Studio' && stateId ? requestedState
     : requestedState && !requestedState.archived ? requestedState : liveStates[0];
   const base = project ? '/projects/' + project.id : '';
+  const githubCapabilities = useQuery({ queryKey: ['github-capabilities', base, tokenEpoch], enabled: Boolean(project?.github),
+    queryFn: () => api<{canManage:boolean;publish:boolean}>(base + '/github/capabilities') });
   const identity = access.data?.actor.id;
   const presence = useProjectPresence(project?.id, stateId === 'stable' ? undefined : state?.id,
     page === 'Code Studio' ? selectedFile || undefined : undefined, identity, Boolean(location.shared && selectedFile && page === 'Code Studio' && canEdit));
@@ -168,7 +174,7 @@ export function App() {
   });
   const checksPassed = checkStatus.data?.check?.status === 'passed';
   const canApprove = Boolean(canIntegrate && integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
-    !integration.approved && !stale && (page !== 'Integration Sandbox' ||
+    !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') && !stale && (page !== 'Integration Sandbox' ||
       (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed))));
   const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
   const quickFiles = useQuery({ queryKey: ['quick-files', tokenEpoch, project?.id, quickBranch, state?.head, project?.stable],
@@ -218,6 +224,15 @@ export function App() {
     const reviewPage = next === 'Integration Sandbox' || next === 'Alignment Room';
     navigate({ page: next, project: project?.id, state: stateId || state?.id,
       report: reviewPage && integrationId ? integrationId : undefined });
+  }
+  async function fixFinding(finding:PipFinding) {
+    const evidence=finding.evidence.find(e=>e.state && e.revision && e.paths?.length);
+    if(!project || !evidence?.state || !evidence.revision || !evidence.paths?.[0]) throw new Error('Current file evidence is required');
+    const room=await api<{id:string}>('/projects/'+project.id+'/spaces','POST',{
+      kind:'assistant',state:evidence.state,revision:evidence.revision,title:'Pip · '+finding.ruleId,
+    });
+    setFixContext({room:room.id,project:project.id,request:finding.conclusion+' '+finding.recommendation,path:evidence.paths[0],revision:evidence.revision});
+    go('Builder');
   }
   function openPipAction(action: PipAction) {
     if (!project) return;
@@ -396,6 +411,11 @@ export function App() {
         <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
       {page === 'Join project' ? <Panel title="Use a project invitation"><JoinProject signIn={applyToken}
         open={id => navigate({ page: 'Live Workspace', project: id })} /><p className="muted">Already have an access token? <button className="link" onClick={() => go('Settings')}>Open access settings</button></p></Panel>
+      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
+      : page === 'Team' && access.data ? <div className="stack">
+        {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
+        <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
+      </div>
       : page === 'Settings' ? <div className="stack">
         <Panel title="Appearance"><div className="actions"><button aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Executive Monochrome Dark</button><button aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Executive Monochrome Light</button></div></Panel>
         <Panel title="Workspace access"><form className="actions" onSubmit={event => {
@@ -440,8 +460,8 @@ export function App() {
           {project.origin && <p>Source <a className="link" href={project.origin.url} target="_blank" rel="noreferrer">{project.origin.url}</a> <code>{project.origin.branch}</code></p>}
           {project.githubUpdate && <Notice>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</Notice>}
           <div className="actions"><button onClick={() => go('Independent States')}>Manage development states</button><button onClick={() => go('Activity')}>View project activity</button></div>
-        </Panel>{project.github && access.data?.admin && <GitHubProject key={project.id} project={project}
-          owner={access.data.actor.name} theme={theme} changed={refresh} open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
+        </Panel>{project.github && githubCapabilities.data?.canManage && <GitHubProject key={project.id} project={project}
+          owner={access.data?.actor.name ?? "Project member"} theme={theme} changed={refresh} open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
         </div> : page === 'Sources & Imports' && access.data?.admin ? <div className="source-layout">
           <SourceChoices selected={sourceMode} select={showSource} />
           {(sourceMode === 'create' || sourceMode === 'archive') && <Panel title={sourceMode === 'archive' ? 'Import a ZIP archive' : 'Create a project'}>
@@ -524,7 +544,7 @@ export function App() {
           initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined} /> }
       </div> : page === 'Coordinator' && pipProject && identity ? <Suspense fallback={<Notice>Opening Coordinator…</Notice>}>
         <Pip key={pipProject.id + ':' + identity} project={pipProject} actor={identity} state={state?.id} coordinator
-          canEdit={canEdit} openAction={openPipAction} openActivity={() => go('Activity')} />
+          canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
       </Suspense> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
@@ -584,6 +604,26 @@ export function App() {
           extra={<span className="badge">{integration.approved ? 'Integrated' : integration.conflicts.length ? 'Conflicts found' : 'Pending approval'}</span>}>
           <p>Stable <code>{short(integration.stable)}</code> · Candidate <code>{short(integration.candidate ?? undefined)}</code></p>
           <p>State revisions {integration.states.map(row => short(row.head)).join(', ')}</p>
+          {page === 'Integration Sandbox' && integration.candidate && <details>
+            <summary>File preservation requirements ({integration.pathIntents?.length ?? 0})</summary>
+            {integration.pathIntents?.map(item => <p key={item.path}><strong>{item.status === 'preserved' ? 'Preserved' : 'Approval blocked'}</strong> · <code>{item.path}</code> · {item.description} · recorded by {item.actor.name}</p>)}
+            {canIntegrate && !integration.approved && !stale && <form className="form" onSubmit={event => {
+              event.preventDefault();
+              const form = event.currentTarget, fields = new FormData(form);
+              void action('Checking file against stable…', async () => {
+                await api(base + '/integrations/' + integration.id + '/intents', 'POST', {
+                  candidate: integration.candidate, path: fields.get('path'), description: fields.get('reason'),
+                });
+                form.reset();
+                await refresh();
+              });
+            }}>
+              <p>Require a stable file to remain identical in this candidate. A changed or removed file blocks approval of this report.</p>
+              <label>Stable file to preserve<input name="path" required maxLength={240} /></label>
+              <label>Reason for preserving this file<input name="reason" required maxLength={200} /></label>
+              <button disabled={!!busy}>Add requirement to this candidate</button>
+            </form>}
+          </details>}
           {page === 'Integration Sandbox' && <button disabled={!!busy} onClick={() => void action('Exporting integration passport…', async () => {
             const passport = await api<IntegrationPassport>(base + '/integrations/' + integration.id + '/passport');
             const url = URL.createObjectURL(new Blob([JSON.stringify(passport, null, 2) + '\n'], { type: 'application/json' }));
@@ -599,12 +639,13 @@ export function App() {
             </button>
             {previewCandidate === integration.id && <Suspense fallback={<p>Loading application preview…</p>}>
               <ApplicationPreview current={{ label: 'Integration candidate', url: base + '/integrations/' + integration.id, revision: integration.candidate }}
-                alternatives={[{ label: 'Stable', url: stateUrl(project.id, 'stable'), revision: project.stable }]} />
+                alternatives={[{ label: 'Stable', url: base+'/integrations/'+integration.id+'/inputs/stable', revision: integration.stable },
+                  ...integration.states.map(input=>({label: project.states.find(s=>s.id===input.id)?.name??input.id,url:base+'/integrations/'+integration.id+'/inputs/'+input.id,revision:input.head}))]} />
             </Suspense>}
           </>}
 
           {page === 'Integration Sandbox' && <GitHubPublish key={integration.id} project={project}
-            integration={integration} admin={access.data?.admin === true} changed={refresh} />}
+            integration={integration} admin={githubCapabilities.data?.canManage === true} publish={githubCapabilities.data?.publish === true} changed={refresh} />}
           {integration.states.some(row => row.paths) && <ul className="file-list">{integration.states.filter(row => row.paths).flatMap(row =>
             row.paths!.map(path => <li key={row.id + path}><code>{path}</code> · {short(row.head)}</li>))}</ul>}
           {integration.conflicts.length > 0 && <Changes changes={integration.conflicts.map(path => ({ path, status: 'U' }))} />}
@@ -671,7 +712,7 @@ export function App() {
     {pipProject && identity && page !== 'Coordinator' && <Suspense fallback={null}><Pip key={pipProject.id + ':' + identity}
       project={pipProject} actor={identity} state={state?.id}
       report={page === 'Integration Sandbox' || page === 'Alignment Room' ? integration?.id : undefined}
-      coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} canEdit={canEdit} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
+      coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
     {quickOpen && <CommandMenu commands={commands} close={() => setQuickOpen(false)} />}
     {approvalId && integration?.id === approvalId && <ConfirmDialog title="Advance stable to this candidate?"
       close={() => setApprovalId('')} confirmDisabled={!canApprove} confirm={() => {

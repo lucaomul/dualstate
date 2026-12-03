@@ -41,3 +41,13 @@ export async function writeDraft(workspace: string, path: string, value: EditorD
     transaction.onabort = () => reject(transaction.error);
   });
 }
+
+export async function insertProposalDraft(workspace: string, path: string, value: EditorDraft) {
+  const db = await database();
+  return new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('drafts', 'readwrite');
+    transaction.objectStore('drafts').add({ workspace, path, ...value });
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(new Error('An editor draft already exists or could not be stored. Review it in Code Studio.'));
+  });
+}

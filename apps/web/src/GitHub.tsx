@@ -156,10 +156,10 @@ export function GitHubProject({ project, owner, changed, open, theme }: {
   </section>;
 }
 
-export function GitHubPublish({ project, integration, admin, changed }: {
-  project: Project; integration: Integration; admin: boolean; changed: () => Promise<unknown>;
+export function GitHubPublish({ project, integration, admin, publish, changed }: {
+  project: Project; integration: Integration; admin: boolean; publish:boolean; changed: () => Promise<unknown>;
 }) {
-  const status = useGitHubStatus(admin && project.github === true);
+
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -185,8 +185,7 @@ export function GitHubPublish({ project, integration, admin, changed }: {
   const revision = integration.candidate;
   return <section className="resolution-review" aria-label="GitHub publication">
     <h3>GitHub pull request</h3>
-    {status.isPending ? <p role="status">Checking GitHub publication settings…</p> : status.error
-      ? <p className="notice error" role="alert">{status.error.message}</p> : status.data?.publish
+    {publish
       ? <><p className="muted">Publish the approved revision on a new branch and open a pull request against <code>{project.origin?.branch}</code>.</p>
         <button disabled={busy || project.stable !== revision} onClick={() => setConfirm(true)}>
           {busy ? 'Publishing candidate…' : 'Publish GitHub pull request'}

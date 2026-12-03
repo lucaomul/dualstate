@@ -40,3 +40,11 @@ Run `node scripts/preflight-benchmark.ts 40 400`. Each column contains three wal
 | Clean Git candidate and compiler evidence | 496, 401, 361 | 672, 522, 513 |
 
 These samples measure operations directly through the workspace service. They exclude HTTP, browser and GitHub latency. For the preflight measurements see the [performance baseline](PERFORMANCE_BASELINE.md).
+
+## Team workspaces continuation
+
+The continuation from 139f504 passed lint, strict type checking, production builds and 67 Vitest cases across 21 files. Coverage includes real Git candidates, file-preservation blockers, signed Supabase-compatible identities, persistent team grants, private conversations, credential isolation and cancellation during streaming. GitHub device authorization and all four provider dialects use controlled protocol fixtures. No external account or paid model call was used.
+
+28 Chromium tests passed. Two additional workflows cover team sharing and removal with separate browser sessions, and a private assistant replacement through Monaco analysis, explicit save and stale proposal rejection. The separate gVisor React smoke uses two real Git states, a combined candidate and a read-only Chromium client. Both the isolated check runner smoke and signed-user Integration Passport smoke passed. See the [runtime instructions](LIVE_PREVIEW_RUNTIME.md).
+
+The interactive gVisor smoke executed a stateful React click, observed a Vite hot update, rejected a stale session revision, enforced reader permissions and opened the combined candidate. A second Chromium process drove the DualState client, clicked the remote app, inspected its JSX file and line, and stopped the worker.

@@ -55,7 +55,18 @@ export interface GitHubPublication {
 }
 export type GitHubPublicationStatus = GitHubPublication & { observedAt: string };
 
+export interface PathIntent {
+  path: string;
+  description: string;
+  base: string;
+  revision: string;
+  status: 'preserved' | 'changed';
+  actor: IntegrationApproval['actor'];
+  at: string;
+}
+
 export interface Integration {
+  pathIntents?: PathIntent[];
   id: string;
   stable: string;
   states: { id: string; head: string; paths?: string[] }[];
@@ -81,6 +92,7 @@ export interface IntegrationPassport {
   version: 1;
   project: string;
   report: string;
+  pathIntents?: PathIntent[];
   previousReport: string | null;
   createdAt: string | null;
   observedAt: string;
@@ -187,7 +199,7 @@ export interface SharedDocument {
   people: WorkspacePresence[];
 }
 
-export type PreviewRuntimeAvailability = { revision: string } & (
+export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
   | { runtime: null; status: 'unsupported' }
 );

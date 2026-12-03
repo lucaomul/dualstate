@@ -148,6 +148,9 @@ export class Workspace {
     return { projects: Number(row?.projects), states: Number(row?.states) };
   }
 
+  projectIds() {
+    return new Set(this.db.prepare('SELECT id FROM projects').all().map(row => String(row.id)));
+  }
   async list(allowed?: ReadonlySet<string>) {
     const rows = this.db.prepare('SELECT id,name FROM projects ORDER BY rowid DESC LIMIT 100').all() as unknown as ProjectRow[];
     const selected = rows.filter(row => !allowed || allowed.has(row.id));
@@ -184,8 +187,7 @@ export class Workspace {
     return { ...row, origin, stable, states: result, github, githubUpdate };
   }
 
-  async create(name: string, files: { path: string; content: string }[]) {
-    const id = randomUUID();
+  async create(name: string, files: { path: string; content: string }[], id = randomUUID()) {
     const repo = this.repo(id);
     const initial = this.work(id, 'initial');
     if (new Set(files.map(file => sourcePath(file.path).toLowerCase())).size !== files.length) throw new InputError('Duplicate source paths');
@@ -214,13 +216,12 @@ export class Workspace {
     return this.project(id);
   }
 
-  async importGit(name: string, url: string, branch: string, github?: GitHubImport) {
+  async importGit(name: string, url: string, branch: string, github?: GitHubImport, id = randomUUID()) {
     const source = remoteSource(url, branch);
     return this.mutation('remote-import', async () => {
       if (Number(this.db.prepare('SELECT count(*) AS count FROM projects').get()?.count) >= 100) {
         throw new InputError('Workspace project limit reached');
       }
-      const id = randomUUID();
       const repo = this.repo(id);
       try {
         await mkdir(repo, { recursive: true, mode: 0o700 });
@@ -980,7 +981,7 @@ export class Workspace {
       affected: impact.affected, tests: impact.tests, unsupported: impact.unsupported,
     };
     return {
-      version: 1, project, report: id, previousReport: report.previousReport ?? null, createdAt: report.createdAt ?? null,
+      version: 1, project, report: id, pathIntents: report.pathIntents ?? [], previousReport: report.previousReport ?? null, createdAt: report.createdAt ?? null,
       observedAt: new Date().toISOString(), stable: { base: report.stable, current }, inputs,
       freshness: report.approved ? 'integrated' : stale ? 'stale' : 'current',
       merge: { status: candidate ? 'candidate' : 'conflict', revision: candidate, conflicts: report.conflicts,
@@ -1027,8 +1028,19 @@ export class Workspace {
     }
   }
 
-  private async previewRevision(project: string, target: { state: string } | { report: string }, expectedRevision?: string) {
-    const revision = 'state' in target ? await this.revision(project, target.state) : this.integration(project, target.report).candidate;
+  async previewRevision(project: string, target: { state: string } | { report: string; input?: string }, expectedRevision?: string) {
+    let revision: string | null;
+    if ('state' in target) revision = await this.revision(project,target.state);
+    else {
+      const report=this.integration(project,target.report);
+      if(!target.input) revision=report.candidate;
+      else if(target.input==='stable') revision=report.stable;
+      else {
+        const input=report.states.find(state=>state.id===target.input);
+        if(!input) throw new InputError('State is outside this integration report',404);
+        revision=input.head;
+      }
+    }
     if (!revision) throw new InputError('Build a clean integration candidate first', 409);
     if (expectedRevision && expectedRevision !== revision) throw new InputError('The preview target changed. Open the latest revision to refresh.', 409);
     return revision;
@@ -1044,7 +1056,23 @@ export class Workspace {
     return repositoryProfile(revision, files.map(file => file.path), text);
   }
 
-  async applicationRuntime(project: string, target: { state: string } | { report: string }, expectedRevision: string) {
+  async previewLocation(project:string,target:{state:string}|{report:string;input?:string},revision:string,location:{path:string;line:number;oid:string;tag:string}) {
+    sourcePath(location.path);
+    await this.previewRevision(project,target,revision);
+    const repo=this.repo(project);
+    const entry=(await tree(repo,revision,[location.path])).find(file=>file.path===location.path && file.oid===location.oid && file.size<=MAX_FILE);
+    if(!entry) return null;
+    const content=await git(repo,'cat-file','blob',entry.oid);
+    const line=content.split('\n')[location.line-1];
+    if(line===undefined) return null;
+    return {path:location.path,line:location.line,tag:location.tag,snippet:line.slice(0,320),revision};
+  }
+  async previewArchive(project:string,target:{state:string}|{report:string;input?:string},expected:string) {
+    const revision=await this.previewRevision(project,target,expected);
+    return this.boundedCheckArchive(this.repo(project),revision);
+  }
+
+  async applicationRuntime(project: string, target: { state: string } | { report: string; input?: string }, expectedRevision: string) {
     const revision = await this.previewRevision(project, target, expectedRevision);
     const repo = this.repo(project);
     const files = (await tree(repo, revision, ['package.json', 'package-lock.json'])).filter(file => ['100644', '100755'].includes(file.mode));
@@ -1053,7 +1081,7 @@ export class Workspace {
     return previewRuntime(revision, text, files.some(file => file.path === 'package-lock.json'));
   }
 
-  async applicationPreview(project: string, target: { state: string } | { report: string }, entry: string, expectedRevision?: string) {
+  async applicationPreview(project: string, target: { state: string } | { report: string; input?: string }, entry: string, expectedRevision?: string) {
     const revision = await this.previewRevision(project, target, expectedRevision);
     const path = previewEntry(entry);
     const repo = this.repo(project);
@@ -1155,7 +1183,7 @@ export class Workspace {
     return status;
   }
 
-  async publishGitHub(project: string, id: string, revision: string, app: GitHubApp) {
+  async publishGitHub(project: string, id: string, revision: string, app: GitHubApp, authorize?: () => void) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (!report.approved || report.approval?.revision !== revision || report.candidate !== revision) {
@@ -1176,9 +1204,14 @@ export class Workspace {
       catch { throw new InputError('The remote branch has advanced or diverged. Fetch it and review a new candidate first.', 409); }
       const existing = await app.revision(source.name, branch, source.credential, true);
       if (existing && existing !== revision) throw new InputError('The GitHub review branch already points to a different commit', 409);
-      if (!existing) await this.pushGitHub(repo, source.url, revision, branch, await app.writeAccess(link.repository));
+      if (!existing) {
+        const credential = await app.writeAccess(link.repository);
+        authorize?.();
+        await this.pushGitHub(repo, source.url, revision, branch, credential);
+      }
+      authorize?.();
       let published;
-      try { published = await app.openPullRequest(source, origin.branch, branch, revision); }
+      try { published = await app.openPullRequest(source, origin.branch, branch, revision, authorize); }
       catch (error) {
         if (error instanceof InputError) throw new InputError('The review branch is on GitHub. Pull request creation failed. ' + error.message, error.statusCode);
         throw error;
@@ -1189,6 +1222,29 @@ export class Workspace {
     });
   }
 
+  async addPathIntent(project: string, id: string, revision: string, path: string, description: string,
+    actor: IntegrationApproval['actor'], authorize: () => void) {
+    sourcePath(path);
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      if (report.approved || report.approvalIntent || report.candidate !== revision) throw new InputError('Select an open candidate at this revision', 409);
+      const intents = report.pathIntents ?? [];
+      if (intents.some(item => item.path === path)) throw new InputError('This file already has a constraint', 409);
+      if (intents.length >= 24) throw new InputError('Candidate constraint limit reached', 429);
+      const repo = this.repo(project);
+      const [baseTree, futureTree] = await Promise.all([tree(repo, report.stable, [path]), tree(repo, revision, [path])]);
+      const base = baseTree.find(entry => entry.path === path);
+      if (!base) throw new InputError('Choose an existing stable file', 404);
+      const future = futureTree.find(entry => entry.path === path);
+      authorize();
+      // Notes can be added during the asynchronous Git reads.
+      const current = this.integration(project, id);
+      const status = base.oid === future?.oid && base.mode === future.mode ? 'preserved' : 'changed';
+      current.pathIntents = [...intents, { path, description, base: report.stable, revision, status, actor, at: new Date().toISOString() }];
+      return this.update(project, current);
+    });
+  }
+
   async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], verifyApproval?: () => ApprovalCheckEvidence) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
@@ -1196,6 +1252,9 @@ export class Workspace {
         throw new InputError('Only the reviewed candidate with passing supported static checks can be approved', 409);
       }
       if (report.approved) return publicIntegration(report);
+      if (report.pathIntents?.some(intent => intent.status !== 'preserved' || intent.revision !== candidate)) {
+        throw new InputError('The candidate changes a file required to remain unchanged. Review it and build a new candidate.', 409);
+      }
       const repo = this.repo(project);
       const stable = await this.head(repo, 'main');
       // An existing intent distinguishes a recoverable partial approval from another report reaching the same revision.

@@ -1,5 +1,8 @@
 # Frontend and backend contract
 
+The continuation from `139f504` adds team-owned projects, GitHub device authorization, private Builder conversations, scoped BYOK, reviewed proposals and constrained candidates. [Current setup, access rules and API changes](TEAM_WORKSPACES.md)
+
+
 Use the [preflight API reference](FRONTEND_INTEGRATION_CONTRACT.md) for all existing endpoints. Send the session access token as a bearer header on same-origin requests. Project membership controls repository, revision and report access. Fetch or refetch after an authorization change.
 
 | Method and route | Access | Request | Response |

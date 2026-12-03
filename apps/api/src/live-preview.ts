@@ -1,0 +1,204 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { InputError } from './git.ts';
+import type { ProjectRole } from '../../../packages/shared/src/index.ts';
+import type { Workspace } from './workspace.ts';
+import type { PreviewBroker } from './react-preview.ts';
+
+const rev = z.string().regex(/^[a-f0-9]{40}$/),
+  sid = z.union([z.uuid(), z.literal('stable')]);
+const params = z.object({
+  project: z.uuid(),
+  state: sid.optional(),
+  report: z.uuid().optional(),
+  input: sid.optional(),
+});
+const verb = (action: string) => z.object({ action: z.literal(action) });
+const input = z.discriminatedUnion('action', [
+  verb('frame'),
+  verb('refresh'),
+  z.object({ action: z.literal('inspect'), x: z.number().int().min(0).max(1440), y: z.number().int().min(0).max(900) }),
+  z.object({ action: z.literal('click'), x: z.number().int().min(0).max(1440), y: z.number().int().min(0).max(900) }),
+  z.object({
+    action: z.literal('key'),
+    key: z.enum(['Tab', 'Enter', 'Space', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Escape']),
+  }),
+  z.object({ action: z.literal('text'), text: z.string().min(1).max(240) }),
+  z.object({ action: z.literal('scroll'), dy: z.number().int().min(-900).max(900) }),
+  z.object({
+    action: z.literal('resize'),
+    width: z.number().int().min(320).max(1440),
+    height: z.number().int().min(240).max(900),
+  }),
+]);
+const location = z.object({
+  path: z.string().min(1).max(240),
+  tag: z.string().max(80),
+  line: z.number().int().positive().max(262144),
+  oid: rev,
+});
+const frame = z.object({
+  revision: rev,
+  location: location.nullable(),
+  update: z.enum(['initial', 'reload', 'vite-hmr']),
+  width: z.number().int().min(320).max(1440),
+  height: z.number().int().min(240).max(900),
+  image: z
+    .string()
+    .max(720000)
+    .regex(/^\/9j\/[A-Za-z0-9+/=]+$/),
+  diagnostics: z.array(z.string().max(600)).max(10),
+  text: z.string().max(1500),
+});
+type Ref = { state: string } | { report: string; input?: string };
+type Session = {
+  project: string;
+  actor: string;
+  ref: Ref;
+  revision: string;
+  remote?: string;
+  expires: number;
+  verify: () => void;
+};
+export function livePreviewRoutes(
+  api: FastifyInstance,
+  workspace: Workspace,
+  broker: PreviewBroker | undefined,
+  authorize: (req: FastifyRequest, p: string, r: ProjectRole) => void,
+) {
+  const sessions = new Map<string, Session>();
+  async function remote(path: string, method: string, body?: Uint8Array<ArrayBuffer> | object) {
+    if (!broker) throw new InputError('Isolated live browser is unavailable', 503);
+    const binary = body instanceof Uint8Array;
+    const res = await fetch('http://127.0.0.1:' + broker.port + '/sessions' + path, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + broker.token,
+        'Content-Type': binary ? 'application/octet-stream' : 'application/json',
+      },
+      body: binary ? body : body && JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(35000),
+    }).catch(() => {
+      throw new InputError('Live browser worker is unavailable', 503);
+    });
+    if (!res.ok)
+      throw new InputError(
+        res.status === 404
+          ? 'Live browser expired. Start a new session.'
+          : res.status === 429
+            ? 'Live browser capacity reached.'
+            : 'Browser build or action failed',
+        res.status,
+      );
+    return res.json();
+  }
+  async function stop(id: string) {
+    const s = sessions.get(id);
+    sessions.delete(id);
+    if (s?.remote) await remote('/' + s.remote, 'DELETE').catch(() => undefined);
+  }
+  const sweep = setInterval(() => {
+    for (const [id, s] of sessions) {
+      try {
+        s.verify();
+        if (Date.now() >= s.expires) void stop(id);
+      } catch {
+        void stop(id);
+      }
+    }
+  }, 1000).unref();
+  api.addHook('onClose', async () => {
+    clearInterval(sweep);
+    await Promise.allSettled([...sessions.keys()].map(stop));
+  });
+  const base = '/api/projects/:project';
+  for (const path of ['/states/:state', '/integrations/:report', '/integrations/:report/inputs/:input'])
+    api.post(base + path + '/live-preview', async (req) => {
+      if (!broker) throw new InputError('Isolated live browser is unavailable', 503);
+      const p = params.parse(req.params),
+        { revision } = z.object({ revision: rev }).parse(req.body),
+        actor = req.access!.actor.id;
+      if (sessions.size >= 2) throw new InputError('Stop an existing live browser first', 429);
+      const id = randomUUID(),
+        ref = p.state ? { state: p.state } : { report: p.report!, input: p.input };
+      const s: Session = {
+        project: p.project,
+        actor,
+        ref,
+        revision,
+        expires: Date.now() + 180000,
+        verify: () => authorize(req, p.project, 'contributor'),
+      };
+      sessions.set(id, s);
+      try {
+        const archive = await workspace.previewArchive(p.project, ref, revision);
+        s.verify();
+        const data = z
+          .object({ id: z.uuid(), expires: z.number(), frame })
+          .parse(await remote('?revision=' + revision, 'POST', new Uint8Array(archive)));
+        s.remote = data.id;
+        s.expires = data.expires;
+        if (!sessions.has(id)) {
+          await remote('/' + data.id, 'DELETE');
+          throw new InputError('Session ended', 409);
+        }
+        s.verify();
+        if (data.frame.revision !== revision) throw new InputError('Browser revision mismatch', 409);
+        return { id, expires: s.expires, frame: data.frame };
+      } catch (error) {
+        await stop(id);
+        throw error;
+      }
+    });
+  const control = base + '/live-sessions/:session';
+  function session(req: FastifyRequest) {
+    const { project, session: id } = z.object({ project: z.uuid(), session: z.uuid() }).parse(req.params);
+    const s = sessions.get(id);
+    if (!s?.remote || s.actor !== req.access!.actor.id || s.project !== project)
+      throw new InputError('Live browser not found', 404);
+    s.verify();
+    authorize(req, project, 'contributor');
+    return { s, id };
+  }
+  api.delete(control, async (req) => {
+    const { id } = session(req);
+    await stop(id);
+    return { stopped: true };
+  });
+  api.post(control, async (req) => {
+    const { s, id } = session(req);
+    const body = z.object({ revision: rev, action: input }).parse(req.body);
+    if (body.revision !== s.revision) throw new InputError('Preview revision changed', 409);
+    try {
+      const data = z.object({ frame }).parse(await remote('/' + s.remote, 'POST', body.action));
+      s.verify();
+      authorize(req, s.project, 'contributor');
+      if (data.frame.revision !== body.revision) throw new InputError('Preview revision mismatch', 409);
+      const source =
+        body.action.action === 'inspect' && data.frame.location
+          ? await workspace.previewLocation(s.project, s.ref, s.revision, data.frame.location)
+          : null;
+      authorize(req, s.project, 'contributor');
+      return { ...data.frame, location: undefined, source };
+    } catch (error) {
+      if (error instanceof InputError && error.statusCode === 404) await stop(id);
+      throw error;
+    }
+  });
+  api.post(control + '/sync', async (req) => {
+    const { s } = session(req),
+      body = z.object({ previous: rev, revision: rev }).parse(req.body);
+    if (s.revision !== body.previous) throw new InputError('Preview revision changed', 409);
+    const archive = await workspace.previewArchive(s.project, s.ref, body.revision);
+    s.verify();
+    const data = z
+      .object({ frame })
+      .parse(await remote('/' + s.remote + '/sync?revision=' + body.revision, 'POST', new Uint8Array(archive)));
+    s.verify();
+    if (data.frame.revision !== body.revision) throw new InputError('Preview revision mismatch', 409);
+    s.revision = body.revision;
+    return data.frame;
+  });
+}

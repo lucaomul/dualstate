@@ -1,0 +1,392 @@
+import { PassThrough } from 'node:stream';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { InputError, sourcePath } from './git.ts';
+import { discoverModels, KeyVault, providerNames, streamChat } from './builder-provider.ts';
+import type { Workspace } from './workspace.ts';
+import type { Impact, ProjectRole } from '../../../packages/shared/src/index.ts';
+
+const id = z.uuid(),
+  rev = z.string().regex(/^[0-9a-f]{40}$/),
+  label = z.string().trim().min(1).max(100);
+const root = '/api/projects/:project/spaces';
+const projectParams = z.object({ project: id }),
+  roomParams = projectParams.extend({ room: id });
+interface Room {
+  id: string;
+  project: string;
+  state: string;
+  revision: string;
+  owner: string;
+  kind: 'discussion' | 'assistant';
+  title: string;
+}
+interface Message {
+  id: number;
+  actor: string;
+  name: string;
+  role: string;
+  text: string;
+  path: string | null;
+  revision: string;
+  status: string;
+}
+export function builderRoutes(
+  api: FastifyInstance,
+  database: string,
+  workspace: Workspace,
+  authorize: (req: FastifyRequest, project: string, role: ProjectRole) => void,
+  evidence: {
+    people(project: string): { id: string; name: string }[];
+    impact(project: string, state: string, revision: string): Impact | null;
+  },
+  requireActiveSession: (req: FastifyRequest) => void,
+  vault?: KeyVault,
+  transport = fetch,
+) {
+  const db = new DatabaseSync(database);
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,project TEXT,state TEXT,revision TEXT,owner TEXT,kind TEXT,title TEXT);
+    CREATE INDEX IF NOT EXISTS rooms_project ON rooms(project,owner);
+    CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,room TEXT,actor TEXT,name TEXT,role TEXT,text TEXT,path TEXT,revision TEXT,status TEXT);
+    CREATE INDEX IF NOT EXISTS messages_room ON messages(room,id);
+    CREATE TABLE IF NOT EXISTS mentions(message INTEGER PRIMARY KEY, actor TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS mentions_actor ON mentions(actor,message);
+    CREATE TABLE IF NOT EXISTS credentials(actor TEXT,provider TEXT,cipher TEXT,PRIMARY KEY(actor,provider));
+    UPDATE messages SET status='interrupted' WHERE status='streaming';`);
+  type Run = {
+    subscribers: Map<PassThrough, () => void>;
+    controller: AbortController;
+    text: string;
+    actor: string;
+    provider: string;
+    done: Promise<void>;
+  };
+  const runs = new Map<string, Run>();
+  api.addHook('preClose', async () => {
+    for (const r of runs.values()) {
+      r.controller.abort();
+      for (const stream of r.subscribers.keys()) stream.end();
+    }
+  });
+  api.addHook('onClose', async () => {
+    for (const r of runs.values()) r.controller.abort();
+    await Promise.allSettled([...runs.values()].map((r) => r.done));
+    db.close();
+  });
+  function signed(req: FastifyRequest) {
+    if (!req.access?.membershipEnabled) throw new InputError('Sign in to use project spaces', 403);
+    return req.access.actor;
+  }
+  function room(req: FastifyRequest) {
+    const actor = signed(req),
+      { project, room } = roomParams.parse(req.params);
+    const row = db
+      .prepare("SELECT * FROM rooms WHERE id=? AND project=? AND (kind='discussion' OR owner=?)")
+      .get(room, project, actor.id) as unknown as Room | undefined;
+    if (!row) throw new InputError('Conversation not found', 404);
+    return row;
+  }
+  const providerRoot = '/api/builder/providers';
+  const scoped = { config: { builderAccount: true } };
+  function credentialActor(req: FastifyRequest) {
+    const actor = signed(req);
+    return req.principal?.kind === 'supabase'
+      ? JSON.stringify([req.principal.identity.issuer, req.principal.identity.subject])
+      : JSON.stringify(['local', actor.id]);
+  }
+  function credentials(req: FastifyRequest) {
+    const actor = credentialActor(req),
+      { provider } = z.object({ provider: providerNames }).parse(req.params);
+    return { actor, provider, scope: JSON.stringify([actor, provider]) };
+  }
+  api.get(providerRoot, scoped, (req) => ({
+    enabled: !!vault,
+    connected: db
+      .prepare('SELECT provider FROM credentials WHERE actor=?')
+      .all(credentialActor(req))
+      .map((r) => r.provider),
+  }));
+  api.put(providerRoot + '/:provider', scoped, async (req) => {
+    const { actor, provider, scope } = credentials(req);
+    if (!vault) throw new InputError('Provider vault is not configured', 503);
+    const key = z.object({ key: z.string().regex(/^[!-~]{12,500}$/) }).parse(req.body).key;
+    await discoverModels(provider, key, transport);
+    requireActiveSession(req);
+    db.prepare('INSERT OR REPLACE INTO credentials VALUES(?,?,?)').run(actor, provider, vault.seal(key, scope));
+    return { connected: true };
+  });
+  api.delete(providerRoot + '/:provider', scoped, (req) => {
+    const { actor, provider } = credentials(req);
+    for (const run of runs.values()) if (run.actor === actor && run.provider === provider) run.controller.abort();
+    db.prepare('DELETE FROM credentials WHERE actor=? AND provider=?').run(actor, provider);
+    return { deleted: true };
+  });
+  function key(actor: string, provider: string) {
+    const row = db.prepare('SELECT cipher FROM credentials WHERE actor=? AND provider=?').get(actor, provider);
+    if (!vault || !row) throw new InputError('Connect a personal provider key first', 409);
+    return vault.open(String(row.cipher), JSON.stringify([actor, provider]));
+  }
+  api.get(providerRoot + '/:provider/models', scoped, (req) => {
+    const { actor, provider } = credentials(req);
+    return discoverModels(provider, key(actor, provider), transport);
+  });
+  api.get(root + '/people', (req) => {
+    signed(req);
+    return evidence.people(projectParams.parse(req.params).project);
+  });
+  api.get(root + '/mentions', (req) => {
+    const actor = signed(req),
+      { project } = projectParams.parse(req.params);
+    return db
+      .prepare(
+        `SELECT m.id,m.room,r.title,r.state,m.revision,m.path,m.name,m.text
+      FROM mentions n JOIN messages m ON m.id=n.message JOIN rooms r ON r.id=m.room
+      WHERE n.actor=? AND r.project=? AND r.kind='discussion' ORDER BY m.id DESC LIMIT 50`,
+      )
+      .all(actor.id, project);
+  });
+  api.get(root, (req) => {
+    const { project } = projectParams.parse(req.params);
+    return db
+      .prepare("SELECT * FROM rooms WHERE project=? AND (kind='discussion' OR owner=?) ORDER BY rowid DESC LIMIT 100")
+      .all(project, signed(req).id);
+  });
+  api.post(root, async (req) => {
+    const actor = signed(req),
+      { project } = projectParams.parse(req.params);
+    const input = z
+      .object({ kind: z.enum(['discussion', 'assistant']), title: label, state: id, revision: rev })
+      .parse(req.body);
+    const target = await workspace.analysisTarget(project, input.state);
+    authorize(req, project, 'contributor');
+    if (target.revision !== input.revision) throw new InputError('The selected state changed. Reload first.', 409);
+    if (Number(db.prepare('SELECT count(*) n FROM rooms WHERE project=? AND owner=?').get(project, actor.id)?.n) >= 50)
+      throw new InputError('Conversation limit reached', 429);
+    const room = randomUUID();
+    db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(
+      room,
+      project,
+      input.state,
+      input.revision,
+      actor.id,
+      input.kind,
+      input.title,
+    );
+    return { id: room };
+  });
+  api.get(root + '/:room', (req) => {
+    const row = room(req);
+    const { before } = z
+      .object({ before: z.coerce.number().int().positive().safe().default(Number.MAX_SAFE_INTEGER) })
+      .parse(req.query);
+    const history = db
+      .prepare(
+        'SELECT id,actor,name,role,text,path,revision,status FROM messages WHERE room=? AND id<? ORDER BY id DESC LIMIT 26',
+      )
+      .all(row.id, before) as unknown as Message[];
+    const messages = history.slice(0, 25).reverse();
+    const run = runs.get(row.id);
+    return {
+      room: row,
+      before: history.length > 25 ? messages[0].id : null,
+      active: !!run,
+      messages: messages.map((m) => (m.status === 'streaming' && run ? { ...m, text: run.text } : m)),
+    };
+  });
+  api.get(root + '/:room/live', (req, reply) => {
+    const row = room(req),
+      run = runs.get(row.id);
+    if (!run) return reply.code(204).send();
+    if (run.subscribers.size >= 4) throw new InputError('Conversation stream limit reached', 429);
+    const stream = new PassThrough({ highWaterMark: 96 * 1024 });
+    const verify = () => authorize(req, row.project, 'reader');
+    verify();
+    run.subscribers.set(stream, verify);
+    stream.once('close', () => run.subscribers.delete(stream));
+    reply.raw.once('close', () => stream.destroy());
+    stream.write('data: ' + JSON.stringify({ snapshot: run.text }) + '\n\n');
+    return reply.type('text/event-stream').header('X-Accel-Buffering', 'no').send(stream);
+  });
+  api.post(root + '/:room/cancel', (req) => {
+    const row = room(req);
+    const run = runs.get(row.id);
+    if (!run) throw new InputError('No active response', 409);
+    run.controller.abort();
+    return { cancelled: true };
+  });
+  api.post(root + '/:room/messages', async (req) => {
+    const row = room(req),
+      actor = signed(req);
+    const input = z
+      .object({
+        text: z.string().trim().min(1).max(4000),
+        path: z.string().max(240).optional(),
+        provider: providerNames.optional(),
+        model: z.string().min(1).max(200).optional(),
+        expectedRevision: rev.optional(),
+        draft: z.boolean().default(false),
+        mention: id.optional(),
+        includeImpact: z.boolean().default(false),
+      })
+      .parse(req.body);
+    if (input.draft && !input.path) throw new InputError('Select a file for a replacement draft');
+    const target = await workspace.analysisTarget(row.project, row.state);
+    const file = input.path ? await workspace.file(row.project, row.state, sourcePath(input.path)) : undefined;
+    authorize(req, row.project, 'contributor');
+    const revision = file?.revision ?? target.revision;
+    if (input.expectedRevision && revision !== input.expectedRevision)
+      throw new InputError('The evidence revision changed. Review the current finding.', 409);
+    const insert = db.prepare(
+      'INSERT INTO messages(room,actor,name,role,text,path,revision,status) VALUES(?,?,?,?,?,?,?,?)',
+    );
+    if (Number(db.prepare('SELECT count(*) n FROM messages WHERE room=?').get(row.id)?.n) >= 198)
+      throw new InputError('Start a new conversation', 429);
+    if (row.kind === 'discussion') {
+      if (input.mention && !evidence.people(row.project).some((person) => person.id === input.mention))
+        throw new InputError('Mention a current project member');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const saved = insert.run(
+          row.id,
+          actor.id,
+          actor.name,
+          'user',
+          input.text,
+          input.path ?? null,
+          revision,
+          'complete',
+        );
+        if (input.mention) db.prepare('INSERT INTO mentions VALUES(?,?)').run(saved.lastInsertRowid, input.mention);
+        db.exec('COMMIT');
+      } catch (issue) {
+        db.exec('ROLLBACK');
+        throw issue;
+      }
+      return { accepted: true };
+    }
+    if (!input.provider || !input.model) throw new InputError('Choose a connected provider and model');
+    if (file && Buffer.byteLength(file.content) > 48 * 1024)
+      throw new InputError('Selected file exceeds the provider context limit', 413);
+    const credentialId = credentialActor(req);
+    if (runs.has(row.id) || runs.size >= 4 || [...runs.values()].some((r) => r.actor === credentialId))
+      throw new InputError('Another provider request is active', 409);
+    const credential = key(credentialId, input.provider);
+    const history = db
+      .prepare(
+        "SELECT role,text FROM messages WHERE room=? AND status='complete' AND role IN ('user','assistant') ORDER BY id DESC LIMIT 8",
+      )
+      .all(row.id)
+      .reverse();
+    const report = input.includeImpact ? evidence.impact(row.project, row.state, revision) : null;
+    const tools: string[] = [];
+    if (file) tools.push('Read ' + file.path + ' from the selected state.');
+    if (input.includeImpact)
+      tools.push(
+        report
+          ? 'Read the completed static analysis for this revision.'
+          : 'Checked for static analysis. No completed report for this revision.',
+      );
+    const analysis = report && {
+      changed: report.changed.slice(0, 20),
+      symbols: report.symbols.slice(0, 20),
+      affected: report.affected.slice(0, 20),
+      diagnostics: report.diagnostics.slice(0, 10).map((d) => ({ ...d, message: d.message.slice(0, 300) })),
+    };
+    const messages = [
+      {
+        role: 'system',
+        content: input.draft
+          ? 'Return only the complete replacement file as plain text. You cannot apply changes or run commands.'
+          : 'Review the supplied project context. You cannot execute commands or change files.',
+      },
+      ...history.map((m) => ({ role: String(m.role), content: String(m.text).slice(0, 4000) })),
+      {
+        role: 'user',
+        content: JSON.stringify({
+          request: input.text,
+          staticAnalysis: input.includeImpact ? { available: !!report, sample: analysis } : undefined,
+          revision,
+          file: file && { path: file.path, content: file.content },
+        }),
+      },
+    ];
+    insert.run(row.id, actor.id, actor.name, 'user', input.text, input.path ?? null, revision, 'complete');
+    if (tools.length)
+      insert.run(row.id, actor.id, 'Context tools', 'tool', tools.join(' '), input.path ?? null, revision, 'complete');
+    const result = insert.run(
+      row.id,
+      actor.id,
+      input.provider,
+      'assistant',
+      '',
+      input.path ?? null,
+      revision,
+      'streaming',
+    );
+    const controller = new AbortController();
+    const run: Run = {
+      subscribers: new Map(),
+      controller,
+      text: '',
+      actor: credentialId,
+      provider: input.provider,
+      done: Promise.resolve(),
+    };
+    runs.set(row.id, run);
+    const guard = setInterval(() => {
+      try {
+        authorize(req, row.project, 'contributor');
+        for (const [stream, verify] of run.subscribers) {
+          try {
+            verify();
+          } catch {
+            stream.destroy();
+          }
+        }
+      } catch {
+        controller.abort();
+      }
+    }, 500);
+    run.done = (async () => {
+      let status = 'complete';
+      try {
+        await streamChat(
+          input.provider!,
+          credential,
+          input.model!,
+          messages,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+          (chunk) => {
+            authorize(req, row.project, 'contributor');
+            if (run.text.length + chunk.length <= 65536) {
+              run.text += chunk;
+              for (const [stream, verify] of run.subscribers) {
+                try {
+                  verify();
+                  if (!stream.write('data: ' + JSON.stringify({ chunk }) + '\n\n')) stream.destroy();
+                } catch {
+                  stream.destroy();
+                }
+              }
+            } else throw new InputError('Output limit reached', 413);
+          },
+          transport,
+        );
+        authorize(req, row.project, 'contributor');
+        if (!run.text.trim()) throw new Error('Empty response');
+        if (input.draft) status = 'draft';
+      } catch {
+        status = controller.signal.aborted ? 'cancelled' : 'failed';
+      } finally {
+        clearInterval(guard);
+        for (const stream of run.subscribers.keys()) stream.end();
+        db.prepare('UPDATE messages SET text=?,status=? WHERE id=?').run(run.text, status, result.lastInsertRowid);
+        runs.delete(row.id);
+      }
+    })();
+    return { accepted: true };
+  });
+}

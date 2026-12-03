@@ -1,6 +1,8 @@
 export const pages = {
   Home: 'home',
   Activity: 'activity',
+  Team: 'team',
+  Builder: 'builder',
   'Join project': 'join',
   'Live Workspace': 'workspace',
   'Project Overview': 'project',

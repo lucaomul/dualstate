@@ -3,7 +3,7 @@
 Start from your frontend work and create a review branch in your repository. Use this branch as the backend reference. Keep the backend deployable independently and route the client through same-origin `/api`.
 
 ```bash
-git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-2-integration-intelligence
+git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-team-workspaces
 git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
 ```
 
@@ -13,4 +13,6 @@ git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
 4. In Review, load the Passport for the selected report, render available checks and evidence alongside the existing diff, and allow authenticated download. Wire Pip to existing findings. Refresh upstream PR status as an operator action. [Review evidence](INTEGRATION_INTELLIGENCE.md)
 5. Use exact input and candidate SHA labels in preview comparisons. Show the real preview adapter limitations. Run the signed-user team smoke and the browser suite before requesting review. [Test results](TEST_EXECUTION_RESULTS.md)
 
-The reference client adds only the Passport download and GitHub status refresh. Preserve your navigation, wordmark and design system. Review the backend changes independently before adopting either control. The original `feat/project-pip` branch remains the Pip reference.
+The continuation adds Team, Builder, scoped GitHub connection and publication controls, isolated React component previews, candidate requirements and a Fix with Pip draft handoff. Preserve your navigation, wordmark and design system. Review the backend changes independently before adopting either control. The original `feat/project-pip` branch remains the Pip reference.
+
+Start with two authenticated sessions, join an organization and explicitly grant the team project access. Verify a mention, a private proposal, an analyzed state commit and reader access to the combined render before connecting external accounts. [Team and Builder integration](TEAM_WORKSPACES.md)

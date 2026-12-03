@@ -13,6 +13,7 @@ export const pipRules: Record<PipRule, { id: string; version: number; input: str
   integrated: { id: 'PIP-INTEGRATION-002', version: 1, input: 'Approval record matches the current stable candidate', recommendation: 'Open the integration record to review what was approved.' },
   static: { id: 'PIP-STATIC-001', version: 1, input: 'Current candidate with new static diagnostics', recommendation: 'Review and fix the reported diagnostics before approving.' },
   checks_required: { id: 'PIP-TEST-002', version: 1, input: 'Current candidate with required checks and no passing exact-revision result', recommendation: 'Run the configured check profile and review its result.' },
+  intent: { id: 'PIP-INTENT-001', version: 1, input: 'Candidate violates a maintainer file preservation requirement', recommendation: 'Review the affected files and prepare a revised candidate.' },
   scope: { id: 'PIP-SCOPE-001', version: 1, input: 'Active milestone and open work outside it', recommendation: 'Confirm whether this work belongs to the current milestone.' },
   task: { id: 'PIP-TASK-001', version: 1, input: 'Open work items with matching implementation paths', recommendation: 'Review assignments and split the work or choose a shared owner.' },
 };
@@ -106,6 +107,11 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
     if (report.conflicts.length) add('conflict', report.id, {
       severity: 'blocker', conclusion: 'Git recorded ' + report.conflicts.length + ' unresolved conflict paths.', action, evidence: items,
     });
+    const violated = report.pathIntents?.filter(intent => intent.status === 'changed' && intent.revision === report.candidate).map(intent => intent.path).sort() ?? [];
+    if (violated.length) add('intent', [report.id, report.candidate, violated], {
+      severity: 'blocker', conclusion: 'The candidate changed a file required to remain identical to stable.',
+      action, evidence: [evidence('integration', report.id, 'File preservation requirement', report.candidate!, violated)],
+    });
     const check = checks.get(report.id);
     if (report.candidate && check?.revision === report.candidate && check.status === 'failed') {
       add('check', check.id, { severity: checksRequired ? 'blocker' : 'warning',
@@ -121,7 +127,7 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
         severity: 'blocker', conclusion: 'Required checks have no passing result for this candidate.', action, evidence: items,
       });
     }
-    if (report.candidate && report.impact && !report.impact.diagnostics.length && !report.conflicts.length) add('approval', report.id, {
+    if (report.candidate && report.impact && !report.impact.diagnostics.length && !report.conflicts.length && !violated.length) add('approval', report.id, {
       severity: 'blocker', conclusion: 'Human approval is required before local stable can advance.', action, evidence: items,
     });
   }

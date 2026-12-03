@@ -259,3 +259,46 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
     expect((await project(linked.id)).githubUpdate).toBeUndefined();
   } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
 });
+
+it('routes two organizations to distinct installations and restricts repository discovery to each owner', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-installation-'));
+  const bindings = new Map<string, GitHubApp>();
+  const api = await createApi({root, token:admin, installations:bindings});
+  const provider = (installation:number, repository:number) => new GitHubApp('100',installation,pem,async url => {
+    const path = new URL(String(url)).pathname;
+    if(path === '/app/installations/'+installation+'/access_tokens') return Response.json({token:providerCredential});
+    if(path === '/installation/repositories') return Response.json({repositories:[{...repo,id:repository}]});
+    throw new Error('Unexpected installation request');
+  });
+  async function call(token:string,method:'POST'|'GET',url:string,payload?:object,status=200) {
+    const res=await api.inject({method,url:'/api'+url,payload,headers:{authorization:'Bearer '+token}});
+    expect(res.statusCode,res.body).toBe(status);
+    return res.json();
+  }
+  try {
+    const start=await call(admin,'POST','/projects',{name:'Start'});
+    const member=await call(admin,'POST','/projects/'+start.id+'/members',{name:'Other owner',role:'reader'});
+    const a=await call(admin,'POST','/organizations',{name:'One'}), b=await call(member.token,'POST','/organizations',{name:'Two'});
+    bindings.set(a.id,provider(201,701));bindings.set(b.id,provider(202,702));
+    const repos=(id:string)=>'/organizations/'+id+'/github/repositories';
+    expect((await call(admin,'GET',repos(a.id))).items[0].id).toBe(701);
+    expect((await call(member.token,'GET',repos(b.id))).items[0].id).toBe(702);
+    await call(member.token,'GET',repos(a.id),undefined,403);
+    await call(admin,'GET',repos(b.id),undefined,403);
+  } finally {await api.close();await rm(root,{recursive:true,force:true});}
+});
+
+it('requires the signing secret belonging to the claimed organization installation',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'dualstate-tenant-webhooks-'));
+  const keys=['organization-a-fixture-secret','organization-b-fixture-secret'];
+  const installations=new Map(keys.map((key,i)=>[randomUUID(),new GitHubApp('100',300+i,pem,fetch,key)]));
+  const api=await createApi({root,token:admin,installations});
+  try {
+    const payload=JSON.stringify({ref:'refs/heads/main',after:'b'.repeat(40),deleted:false,repository:{id:110},installation:{id:301}});
+    for(const [index,key] of keys.entries()){
+      const response=await api.inject({method:'POST',url:'/api/github/webhooks',payload,headers:{'content-type':'application/json',
+        'x-github-event':'push','x-github-delivery':randomUUID(),'x-hub-signature-256':'sha256='+createHmac('sha256',key).update(payload).digest('hex')}});
+      expect(response.statusCode).toBe(index===1?204:401);
+    }
+  } finally {await api.close();await rm(root,{recursive:true,force:true});}
+});
