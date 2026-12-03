@@ -3,13 +3,15 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ConflictDetail, ConflictResolution, FileOperation, Impact, Integration, IntegrationApproval, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { previewImageBudget, previewImageBytes } from './preview-images.ts';
+import { previewRuntime } from './preview-runtime.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
-import { delta, fetchRemote, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
+import type { GitHubApp } from './github.ts';
+import { delta, fetchRemote, pushReview, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
 
 interface RebaseRecord extends RebasePreview { resolutions?: Record<string, ConflictResolution[]> }
 
@@ -18,10 +20,21 @@ interface IntegrationRecord extends Integration {
   approvalIntent?: IntegrationApproval;
   resolutions?: Record<string, ConflictResolution[]>;
 }
+interface GitHubLink { installation: number; repository: number }
+interface GitHubImport extends GitHubLink { credential: string }
 interface ProjectRow { id: string; name: string }
 const branch = (id: string) => 'state/' + id;
 const safeAttributes = '* -filter -text -ident !working-tree-encoding !diff !merge\n';
 const analysisLimit = 12 * 1024 * 1024;
+
+function stateCommits(log: string): StateCommit[] {
+  const fields = log.split('\0');
+  const commits: StateCommit[] = [];
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    commits.push({ revision: fields[index], at: fields[index + 1], subject: fields[index + 2] });
+  }
+  return commits;
+}
 
 function publicRebase({ resolutions, ...report }: RebaseRecord): RebasePreview {
   void resolutions;
@@ -43,9 +56,11 @@ export class Workspace {
   private cachedPaths = 0;
 
   private fetchSource: typeof fetchRemote;
+  private pushGitHub: typeof pushReview;
 
-  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote) {
+  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote, pushGitHub = pushReview) {
     this.fetchSource = fetchSource;
+    this.pushGitHub = pushGitHub;
     this.root = root;
     this.db = new DatabaseSync(database);
     this.db.exec(`
@@ -53,6 +68,11 @@ export class Workspace {
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS origins(project TEXT PRIMARY KEY REFERENCES projects(id), url TEXT NOT NULL, branch TEXT NOT NULL, revision TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS github_links(project TEXT PRIMARY KEY REFERENCES projects(id), installation INTEGER NOT NULL, repository INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS github_repositories ON github_links(installation, repository);
+      CREATE TABLE IF NOT EXISTS github_updates(project TEXT PRIMARY KEY REFERENCES github_links(project) ON DELETE CASCADE,
+        revision TEXT NOT NULL, receivedAt TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS github_deliveries(delivery TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS states(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, owner TEXT NOT NULL, base TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS states_project ON states(project);
       CREATE TABLE IF NOT EXISTS state_archives(id TEXT PRIMARY KEY REFERENCES states(id));
@@ -155,7 +175,10 @@ export class Workspace {
         return this.stateInfo(id, state, head);
       })));
     }
-    return { ...row, origin, stable, states: result };
+    const github = this.githubLink(id) ? true : undefined;
+    const githubUpdate = github ? this.db.prepare('SELECT revision, receivedAt FROM github_updates WHERE project=?').get(id) as
+      unknown as Project['githubUpdate'] : undefined;
+    return { ...row, origin, stable, states: result, github, githubUpdate };
   }
 
   async create(name: string, files: { path: string; content: string }[]) {
@@ -188,7 +211,7 @@ export class Workspace {
     return this.project(id);
   }
 
-  async importGit(name: string, url: string, branch: string) {
+  async importGit(name: string, url: string, branch: string, github?: GitHubImport) {
     const source = remoteSource(url, branch);
     return this.mutation('remote-import', async () => {
       if (Number(this.db.prepare('SELECT count(*) AS count FROM projects').get()?.count) >= 100) {
@@ -202,14 +225,17 @@ export class Workspace {
         await writeFile(join(repo, 'info', 'attributes'), safeAttributes);
         try { await git(repo, 'check-ref-format', 'refs/heads/' + source.branch); }
         catch { throw new InputError('Invalid source branch'); }
-        try { await this.fetchSource(repo, source.url, source.branch); }
-        catch { throw new InputError('Git import failed. Check that the public branch is accessible and within import limits.', 422); }
+        try { await this.fetchSource(repo, source.url, source.branch, github?.credential); }
+        catch { throw new InputError(github
+          ? 'GitHub import failed. Check repository permissions, branch access and import limits.'
+          : 'Git import failed. Check that the public branch is accessible and within import limits.', 422); }
         const revision = await this.head(repo, 'refs/heads/main^{commit}');
         validateRemoteTree(await tree(repo, revision));
         this.db.exec('BEGIN');
         try {
           this.db.prepare('INSERT INTO projects VALUES (?,?)').run(id, name);
           this.db.prepare('INSERT INTO origins VALUES (?,?,?,?)').run(id, source.url, source.branch, revision);
+          if (github) this.db.prepare('INSERT INTO github_links VALUES (?,?,?)').run(id, github.installation, github.repository);
           this.db.exec('COMMIT');
         } catch (error) {
           this.db.exec('ROLLBACK');
@@ -220,6 +246,112 @@ export class Workspace {
         throw error;
       }
       return this.project(id);
+    });
+  }
+
+  githubLink(project: string) {
+    return this.db.prepare('SELECT installation, repository FROM github_links WHERE project=?').get(project) as
+      unknown as GitHubLink | undefined;
+  }
+
+  private linkedGitHub(project: string, expected: GitHubLink) {
+    const link = this.githubLink(project);
+    if (!link || link.installation !== expected.installation || link.repository !== expected.repository) {
+      throw new InputError('This project is no longer connected to this GitHub installation', 409);
+    }
+    return this.db.prepare('SELECT branch, revision FROM origins WHERE project=?').get(project) as
+      unknown as Pick<ProjectOrigin, 'branch' | 'revision'>;
+  }
+
+  recordGitHubUpdate(installation: number, repository: number, branch: string, revision: string, delivery: string) {
+    const rows = this.db.prepare(`SELECT link.project FROM github_links AS link
+      JOIN origins ON origins.project=link.project
+      WHERE link.installation=? AND link.repository=? AND origins.branch=?`).all(installation, repository, branch);
+    if (!rows.length) return [];
+    this.db.exec('BEGIN');
+    try {
+      const claimed = this.db.prepare('INSERT OR IGNORE INTO github_deliveries VALUES (?)').run(delivery);
+      if (claimed.changes === 0) { this.db.exec('COMMIT'); return []; }
+      this.db.exec('DELETE FROM github_deliveries WHERE rowid <= (SELECT rowid FROM github_deliveries ORDER BY rowid DESC LIMIT 1 OFFSET 10000)');
+      const upsert = this.db.prepare(`INSERT INTO github_updates VALUES (?,?,?)
+        ON CONFLICT(project) DO UPDATE SET revision=excluded.revision, receivedAt=excluded.receivedAt`);
+      const receivedAt = new Date().toISOString();
+      const projects = rows.map(row => String(row.project));
+      for (const project of projects) upsert.run(project, revision, receivedAt);
+      this.db.exec('COMMIT');
+      return projects;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  async fetchGitHub(project: string, url: string, connection: GitHubImport): Promise<GitHubComparison> {
+    return this.mutation(project, async () => {
+      const origin = this.linkedGitHub(project, connection);
+      const source = remoteSource(url, origin.branch);
+      const repo = this.repo(project);
+      const ref = 'refs/dualstate/github';
+      const stable = await this.head(repo, 'refs/heads/main');
+      // Keep invalid objects and shallow metadata outside the live repository.
+      const scratch = join(this.root, project, 'fetch-' + randomUUID());
+      const pending = this.db.prepare('SELECT revision, receivedAt FROM github_updates WHERE project=?').get(project);
+      try {
+        await mkdir(scratch, { mode: 0o700 });
+        await git(scratch, 'init', '--bare', '--initial-branch=main');
+        try { await this.fetchSource(scratch, source.url, source.branch, connection.credential, 32); }
+        catch { throw new InputError('GitHub fetch failed. Check branch access and import limits.', 422); }
+        const revision = await this.head(scratch, 'refs/heads/main^{commit}');
+        validateRemoteTree(await tree(scratch, revision));
+        const tracked = (await git(repo, 'for-each-ref', '--format=%(objectname)', ref)).trim();
+        const previous = tracked || origin.revision;
+        if (tracked !== revision) {
+          await git(repo, '-c', 'protocol.file.allow=always', 'fetch', '--update-shallow', '--no-tags',
+            '--no-recurse-submodules', '--no-write-fetch-head', scratch, '+refs/heads/main:' + ref);
+        }
+        const [changes, commonBase, log] = await Promise.all([
+          delta(repo, stable, revision),
+          git(repo, 'merge-base', stable, revision).then(value => value.trim()).catch(() => undefined),
+          git(repo, 'log', '--first-parent', '-z', '--format=%H%x00%aI%x00%s', '--max-count=10', revision, '--'),
+        ]);
+        if (pending) this.db.prepare('DELETE FROM github_updates WHERE project=? AND revision=? AND receivedAt=?')
+          .run(project, pending.revision, pending.receivedAt);
+        return { stable, previous, revision, changes, commonBase, commits: stateCommits(log) };
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    });
+  }
+
+  async compareGitHubFile(project: string, link: GitHubLink, stable: string, revision: string, path: string) {
+    this.linkedGitHub(project, link);
+    sourcePath(path);
+    const repo = this.repo(project);
+    const [current, fetched] = await Promise.all([
+      this.head(repo, 'refs/heads/main'),
+      git(repo, 'for-each-ref', '--format=%(objectname)', 'refs/dualstate/github'),
+    ]);
+    if (current !== stable || fetched.trim() !== revision) throw new InputError('The comparison moved. Fetch and compare again.', 409);
+    const [left, right] = await Promise.all([this.comparisonFile(repo, stable, path), this.comparisonFile(repo, revision, path)]);
+    if (left === null && right === null) throw new InputError('File not found in either revision', 404);
+    return { left, right };
+  }
+
+  async branchGitHub(project: string, link: GitHubLink, revision: string, name: string, owner: string) {
+    return this.mutation(project, async () => {
+      this.linkedGitHub(project, link);
+      const current = await git(this.repo(project), 'for-each-ref', '--format=%(objectname)', 'refs/dualstate/github');
+      if (current.trim() !== revision) throw new InputError('Fetched revision changed. Fetch and review the comparison again.', 409);
+      return this.createWorktreeState(project, name, owner, revision);
+    });
+  }
+
+  async disconnectGitHub(project: string) {
+    this.requireProject(project);
+    return this.mutation(project, async () => {
+      await git(this.repo(project), 'update-ref', '-d', 'refs/dualstate/github');
+      this.db.prepare('DELETE FROM github_links WHERE project=?').run(project);
+      return { connected: false };
     });
   }
 
@@ -378,11 +510,7 @@ export class Workspace {
     const head = await this.revision(project, id);
     const log = await git(repo, 'log', '--first-parent', '-z', '--format=%H%x00%aI%x00%s',
       '--skip=' + offset, '--max-count=' + (limit + 1), path ? head : state.base + '..' + head, '--', ...(path ? [sourcePath(path)] : []));
-    const fields = log.split('\0');
-    const commits = [];
-    for (let index = 0; index + 2 < fields.length; index += 3) {
-      commits.push({ revision: fields[index], at: fields[index + 1], subject: fields[index + 2] });
-    }
+    const commits = stateCommits(log);
     return { commits: commits.slice(0, limit), next: commits.length > limit ? offset + limit : null };
   }
 
@@ -418,7 +546,7 @@ export class Workspace {
   }
 
   private async comparisonFile(repo: string, revision: string, path: string) {
-    const file = (await tree(repo, revision)).find(item => item.path === path);
+    const file = (await tree(repo, revision, [path])).find(item => item.path === path);
     if (!file) return null;
     if (!['100644', '100755'].includes(file.mode) || file.size > MAX_FILE) throw new InputError('One version exceeds the inline text comparison limit', 415);
     const text = await git(repo, 'cat-file', 'blob', file.oid);
@@ -851,9 +979,24 @@ export class Workspace {
     }
   }
 
-  async applicationPreview(project: string, target: { state: string } | { report: string }, entry: string) {
+  private async previewRevision(project: string, target: { state: string } | { report: string }, expectedRevision?: string) {
     const revision = 'state' in target ? await this.revision(project, target.state) : this.integration(project, target.report).candidate;
     if (!revision) throw new InputError('Build a clean integration candidate first', 409);
+    if (expectedRevision && expectedRevision !== revision) throw new InputError('The preview target changed. Open the latest revision to refresh.', 409);
+    return revision;
+  }
+
+  async applicationRuntime(project: string, target: { state: string } | { report: string }, expectedRevision: string) {
+    const revision = await this.previewRevision(project, target, expectedRevision);
+    const repo = this.repo(project);
+    const files = (await tree(repo, revision, ['package.json', 'package-lock.json'])).filter(file => ['100644', '100755'].includes(file.mode));
+    const manifest = files.find(file => file.path === 'package.json');
+    const text = manifest && manifest.size <= 64 * 1024 ? await git(repo, 'cat-file', 'blob', manifest.oid) : undefined;
+    return previewRuntime(revision, text, files.some(file => file.path === 'package-lock.json'));
+  }
+
+  async applicationPreview(project: string, target: { state: string } | { report: string }, entry: string, expectedRevision?: string) {
+    const revision = await this.previewRevision(project, target, expectedRevision);
     const path = previewEntry(entry);
     const repo = this.repo(project);
     const fileMap = new Map((await tree(repo, revision)).filter(file => ['100644', '100755'].includes(file.mode)).map(file => [file.path, file]));
@@ -938,6 +1081,40 @@ export class Workspace {
       if (reviews.length >= 100) throw new InputError('This integration has reached the reviewer limit', 429);
       current.reviews = [...reviews, { at: new Date().toISOString(), revision, decision, actor }];
       return this.update(project, current);
+    });
+  }
+
+  async publishGitHub(project: string, id: string, revision: string, app: GitHubApp) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      if (!report.approved || report.approval?.revision !== revision || report.candidate !== revision) {
+        throw new InputError('Explicitly approve this integration revision before publishing it', 409);
+      }
+      const link = this.githubLink(project);
+      if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
+      if (report.publication) return report.publication;
+      const repo = this.repo(project);
+      if (await this.head(repo, 'refs/heads/main') !== revision) throw new InputError('Local stable advanced. Review a new candidate before publishing.', 409);
+      await this.requireCurrentInputs(project, report);
+      const origin = this.linkedGitHub(project, link);
+      const source = await app.source(link.repository);
+      const branch = 'dualstate/review-' + report.id;
+      const remote = await app.revision(source.name, origin.branch, source.credential);
+      if (!remote || remote === revision) throw new InputError('There are no candidate commits to publish against this remote branch', 409);
+      try { await git(repo, 'merge-base', '--is-ancestor', remote, revision); }
+      catch { throw new InputError('The remote branch has advanced or diverged. Fetch it and review a new candidate first.', 409); }
+      const existing = await app.revision(source.name, branch, source.credential, true);
+      if (existing && existing !== revision) throw new InputError('The GitHub review branch already points to a different commit', 409);
+      if (!existing) await this.pushGitHub(repo, source.url, revision, branch, await app.writeAccess(link.repository));
+      let published;
+      try { published = await app.openPullRequest(source, origin.branch, branch, revision); }
+      catch (error) {
+        if (error instanceof InputError) throw new InputError('The review branch is on GitHub. Pull request creation failed. ' + error.message, error.statusCode);
+        throw error;
+      }
+      report.publication = { ...published, branch, revision, at: new Date().toISOString() };
+      this.update(project, report);
+      return report.publication;
     });
   }
 
