@@ -5,6 +5,8 @@ The continuation from `139f504` adds team-owned projects, GitHub device authoriz
 
 DualState gives a project multiple independent Git-backed development states. Review a proposed edit, inspect the modules it affects, and validate a temporary integration candidate before advancing stable. The workspace runs without AI credentials.
 
+From Integration, simulate an ordered combination of states. From Activity, open an earlier checkpoint and compare it with the current application. Builder supports project discussions, private member messages and optional private model conversations. [Review workbench and account setup](docs/REVIEW_WORKBENCH.md)
+
 ## Local development
 
 Use Node.js 24 and Git. Remote Git import and publication require Linux and `prlimit` from util-linux. The repository pins Node in `.nvmrc`.
@@ -33,7 +35,7 @@ Configure an administrator token to use distinct user accounts. The invitation p
 
 Use **Code**, **Preview** or **Split** in Code Studio. Split has a keyboard-adjustable width control on desktop. Compare two committed revisions and choose desktop, tablet or phone viewport widths. Shared edits appear in the preview after a collaborator selects **Commit shared draft**. Integration Sandbox can preview the committed candidate alongside stable.
 
-DualState detects a root Vite manifest and shows when an isolated live worker is required. React/Vite runtime execution and HMR are currently unavailable. Use the existing isolated checks for a supported build or test profile. The [runner guide](runner/README.md) lists its lockfile, cache, image and script requirements.
+A configured offline React/Vite worker can render the committed application, accept interactive browser input and hot-update supported changes. The availability panel reports when the worker or dependency profile is missing. [Isolated live runtime](docs/LIVE_PREVIEW_RUNTIME.md) Use the existing isolated checks for a supported build or test profile. The [runner guide](runner/README.md) lists its lockfile, cache, image and script requirements.
 
 ### Pip and Coordinator
 

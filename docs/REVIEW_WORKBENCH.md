@@ -1,0 +1,57 @@
+# Review workbench
+
+The Integration screen can combine selected development states, preserve the resulting evidence and take a reviewer back to the code and application output they reviewed. The same branch includes hosted account entry, private developer conversations and a personal Builder request budget.
+
+## Try it with two people
+
+1. Run `npm ci`, `npm run build` and `npm run dev` with Node 24. Use two named project members and an HTML or supported React project. Give both contributor access. A third member with read access is useful for checking the review experience. [Project and team setup](TEAM_WORKSPACES.md)
+2. In Workspace create two independent states. Commit a change on each. In Builder select **One project member**, choose the other contributor, select the state and start a conversation. A message can reference a source path. The message records the state revision at send time. Replies and inbox entries are visible only to the two people with current project access. Workspace administration alone does not grant access to the conversation. A shared operator credential represents one identity and cannot start a direct conversation.
+3. In Integration expand **Compatibility forecast**, select two to four states in the desired merge order and choose **Simulate combination**. Open **Review this combination** to inspect Git conflicts, static impact, isolated checks and the Integration Passport. In Pip choose **Explain this combined candidate**. Simulation leaves the stable ref in place. Approval and GitHub publication remain separate authorized actions.
+4. Commit another change to one of the source states. In Activity inspect the earlier checkpoint and choose **Compare with → Current state**. For a supported HTML entry each pane shows its own Git revision. A checkpoint also links to up to twenty reports that actually referenced it. Available analysis and check results are specific to the selected revision.
+5. On a configured renderer choose **Render React component**, then **Save this render for seven days**. A reader can later open the saved output from the checkpoint, including after an API restart with the renderer disconnected. A maintainer can remove the saved render. The stored document contains sanitized server-rendered markup. The interactive worker's browser process, JavaScript state and network history are ephemeral. [Worker setup and supported profiles](LIVE_PREVIEW_RUNTIME.md)
+6. In a private assistant conversation open **Personal provider → My daily request limit**. Set a limit from zero to one hundred. The default is twenty-five requests per UTC day. Each provider dispatch reserves one request, including failures and cancellations. Output bytes and serialized context bytes are available by provider and status. Provider billing and token counts are separate.
+
+## Hosted sign-in
+
+The reference client uses the official Supabase Auth library with PKCE. Configure the API with `DUALSTATE_AUTH_MODE=supabase`, the canonical HTTPS `DUALSTATE_SUPABASE_ISSUER` ending in `/auth/v1`, the expected audience, and the project's `sb_publishable_` browser key as `DUALSTATE_SUPABASE_PUBLISHABLE_KEY`. Configure optional `DUALSTATE_SUPABASE_LOGIN_PROVIDERS=github,google` only for enabled providers. Set Supabase's allowed web redirect to the application origin and pathname, and configure each provider's Supabase callback. Access and refresh tokens stay in the tab's session storage. Short-lived, issuer-scoped PKCE verifiers can be consumed by an email callback in another tab of the same browser profile. Shay can also use his existing Supabase client and send its access token to the API.
+
+Settings supports email links, password sign-in, signup, reset and recovery, account sign-out and configured social providers. DualState verifies the signed token using the configured issuer and JWKS, then evaluates project grants. GitHub sign-in and GitHub App repository installation are separate authorizations. Live mail delivery, OAuth callbacks and refresh against a real issuer need staging verification.
+
+## Contracts
+
+Paths below start at `/api`. All project routes require current membership. Project and state identifiers are server-issued. Revisions are full Git commit SHAs.
+
+| Operation | Request and permission | Result |
+| --- | --- | --- |
+| Discover account UI | Public GET `/auth/config` | `{hosted:null}` or trusted issuer, publishable key and enabled provider names |
+| Simulate | POST `/projects/:project/forecasts` as contributor with `{stable, states:[{id,head}, …]}` | `{report,reused}`. Changed inputs return 409. Duplicate inputs or invalid counts return 400. Each project can generate twelve fresh combinations per rolling hour. Existing exact combinations can be reused. |
+| Read recent forecasts | GET the same path as reader | Latest twelve, each with frozen inputs, candidate or conflicts, diagnostic count when available, approval and check status |
+| Inspect checkpoint | GET `/projects/:project/states/:state/checkpoints/:sha` as reader | Commit date, subject, up to 200 changed paths, retained analysis/checks and linked reports. A commit outside this state’s history returns 404. |
+| Historical preview | Append `/application-preview`, `/application-preview/runtime`, `/react-preview` or the supported live session endpoint to the checkpoint path | Same contracts and permissions as current state preview. A mismatched requested revision returns 409. |
+| Retain SSR output | POST `/react-preview/saved` on a supported preview target, with `{revision}`, as contributor | Stores recent server-generated sanitized output. Missing fresh output returns 409. Browser-provided HTML is never accepted. |
+| Read or remove retained output | GET `/react-preview/saved?revision=<sha>` as reader, DELETE the same path with `{revision}` as maintainer | Exact document or 404. Deletion is immediate. The reference UI confirms removal. |
+| Private conversation | POST `/projects/:project/spaces` with `{kind:"direct",recipient,title,state,revision}` | Two distinct named members. Creator requires contributor. The conversation, history, file references and recipient inbox use the existing spaces endpoints. Each reply checks both participants’ project access. |
+| Personal request budget | GET or PUT `/builder/usage` as a signed identity. PUT takes `{maximum}`. | UTC date, configured limit, used count and per-provider totals. Limit violations return 429 before conversation append or dispatch. |
+
+## Storage and recovery
+
+Forecast records are additive to `workspace.sqlite`. Each cache key includes the ordered state IDs and SHAs, stable SHA and key format version. The report and catalog entry commit together. A failed catalog write releases its temporary Git pin. The normal integration engine verifies current revisions and approvals again before advancing stable. No automatic enumeration of every possible combination runs.
+
+`saved-previews.sqlite` stores at most 16 documents per project, 128 across the runtime, with a 512 KiB per-document cap. Older documents may be evicted early. Expired entries stop being served immediately and are purged at startup, at save and hourly. The offline backup utility includes this database when present. Backup retention is a separate operator policy. Restore the complete data directory and separately protected operator keys as described in [Operations](../OPERATIONS.md).
+
+Direct-message recipient bindings, inbox entries and personal request counters live in `builder.sqlite`. Existing project discussions keep their original audience. Assistant sessions remain private to their creator. This deployment uses a single writer per data root. A multi-region or shared-database deployment requires a separate design.
+
+## Desktop screenshots
+
+Captured in Chromium using a temporary local project with two real Git worktrees. The example HTML headings make it easy to distinguish the historical revision from the current revision.
+
+| Compare and review | Inspect and collaborate |
+| --- | --- |
+| [Select a state combination](screenshots/review/forecast.png) | [Compare a checkpoint to the current app](screenshots/review/checkpoint.png) |
+| [Ask Pip about the combined candidate](screenshots/review/candidate-pip.png) | [Exchange a private revision-linked message](screenshots/review/private-conversation.png) |
+
+To regenerate these four screenshots after building the reference client, run the focused workbench test suite.
+
+```bash
+DUALSTATE_REVIEW_SCREENSHOTS=docs/screenshots/review PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/review-workbench.spec.ts --workers=1
+```

@@ -1,5 +1,24 @@
 # DualState 2 execution results
 
+## Review workbench release verification
+
+Verified implementation commit `b312fcf4885dd67df5d89776adf39e6867bfda5a` with Node 24.22.3, Git, Chromium and Docker/gVisor. Earlier milestone counts appear below for comparison.
+
+| Command | Observed result |
+| --- | --- |
+| `npm run lint`, `npm run typecheck`, `npm run build` | All passed. Vite reports its existing large lazy-loaded Monaco bundle. |
+| `npm test` | 87 passed across 23 files, zero failed or skipped. |
+| `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npm run test:e2e -- --workers=2` | 33 passed, zero failed or skipped. |
+| `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/review-workbench.spec.ts --repeat-each=3 --workers=2` | All 9 repeat runs passed. These repeat three of the 33 journeys. |
+| `npm ci --ignore-scripts --prefer-offline` in a fresh directory with workspace manifests and lockfile, then `npm audit --omit=dev` | Installation succeeded. The production dependency audit reported zero known vulnerabilities. |
+| `node scripts/benchmark-forecast.mjs` | Measured cold and cached two-, three- and four-state Git combinations. [Raw measurements](PERFORMANCE_BASELINE.md) |
+
+The two-browser conversation test sends a file-linked message and reply through the real API. API tests additionally verify third-party denial, an administrator's lack of room access, revocation, inbox isolation and restart persistence. Another journey creates a real Git forecast, opens Pip's explanation, advances a state and lets a reader compare an earlier checkpoint. The hosted account test uses an actual SDK and signed JWT, a controlled token endpoint that validates the PKCE challenge from another tab, password authentication, sign-out and a real project grant. Testing used no paid AI credentials, live GitHub installation, hosted identity tenant or delivered email.
+
+Pre-release browser runs exposed an ambiguous conversation selector, a short assertion timeout during candidate compilation and failures during a concurrent rebuild of the served assets. The release runs used the final production bundle, an explicit accessible selector and a compilation-aware assertion window. The production dependency audit also identified a Monaco transitive advisory; the lockfile now pins DOMPurify 3.4.18.
+
+## Earlier integration baseline
+
 Local environment used Node.js 24.22.3, Git 2.56.1, Chromium and Docker with the gVisor runtime. The starting preflight commit passed lint, type-checking, both builds, 53 Vitest cases and 26 Chromium cases.
 
 | Check | Result |
@@ -54,3 +73,9 @@ The interactive gVisor smoke executed a stateful React click, observed a Vite ho
 On Node 24.22.3 the continuation passed lint, strict TypeScript checks, production builds, **80 Vitest cases across 22 files**, and **30 Chromium journeys**, with zero failures and zero skips in the final runs. The API tests use real SQLite, independent users and Git commits. The browser test follows a finding while a user is away, reopens the exact historical file, drafts an explicitly sent team question and applies a controlled-provider replacement through Monaco. Mobile Chromium covers quiet hours, scheduled analysis and versioned memory controls.
 
 The isolated check runner, team Passport, React SSR and interactive Chromium/Vite smoke scripts all passed with Docker and gVisor. The interactive smoke also queries Pip against a real inspected JSX source. Provider responses in the repair and GitHub smoke scenarios are controlled fixtures. The isolated-approval browser journey passed five additional consecutive local runs after an initial GitHub push check timed out. Both platform PR checks subsequently passed.
+
+## Worker verification on the review branch
+
+The SSR smoke started real React components in the isolated worker, rendered a combined Git candidate and saved one revision. After restarting the API with no renderer, a reader reopened that checkpoint in Chromium. A maintainer's cancellation preserved the saved output and confirmed removal made subsequent reader retrieval return 404. The interactive worker smoke observed a real button click, Vite source update, combined candidate and JSX source inspection. See the [runtime setup and commands](LIVE_PREVIEW_RUNTIME.md).
+
+Both remaining worker scripts passed on this branch. `node scripts/smoke-runner.mjs <check-image-id>` ran passing and deliberately failing repository checks, enforced the candidate approval gate and recorded Pip evidence. `node scripts/smoke-team-passport.mjs <check-image-id>` used two signed clients, real Git and gVisor, state and candidate previews, human review and a controlled GitHub/AI provider boundary.

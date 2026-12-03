@@ -18,3 +18,5 @@ Source discovery detects filename conventions and explicit dependencies in the r
 Show Passport freshness separately from historical results. An integrated record stays integrated when the source branches advance. A stale record can keep its historical check outcome. Approval check evidence is optional for older persisted records. A static entry signal means the Git tree contains a regular, bounded HTML file. The dedicated preview route determines whether it renders. A recorded publication is the last persisted publication event. The separate GitHub status route performs the provider lookup.
 
 Shared interfaces live in `packages/shared/src/index.ts`. Present empty and unavailable states explicitly. Keep advisory maintainer feedback separate from local stable approval and GitHub's review requirements.
+
+For private developer conversations, hosted account config, personal request limits, historical checkpoints, retained output and ordered combinations, use the [review workbench contracts](REVIEW_WORKBENCH.md).
