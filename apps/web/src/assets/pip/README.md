@@ -1,11 +1,15 @@
-# Approved Pip poses
+# Pip starter expressions
 
-Keep the original design reference in the project’s design archive as `pip-reference.png`. Use a layered character master or individually approved transparent stills to produce the in-app assets. The reference board contains labels, other poses and backdrop graphics and should stay in the archive.
+The approved [reference board](../../../../../design/pip/pip-approved-reference.png) is preserved byte-for-byte in the design archive alongside the [starter pack notes](../../../../../design/pip/starter-pack-notes.md).
 
-Export twenty-four-bit RGB with alpha on identical 256 × 256 canvases. Center the body on each canvas and use the same head and foot anchors for every expression. Use transparent WebP at 256 px and inspect the alpha edges against both Executive Monochrome themes. Keep the original masters lossless. An artwork editor can export the layers directly. ImageMagick can produce the final WebP from an approved transparent square master.
+The ten square 260 px WebP files in `poses/` are derivative head crops from the supplied transparent PNGs. They preserve the source proportions and alpha channel. Some original mask edges and clipped decorative details remain visible. The set totals about 81 KiB before HTTP compression, and the browser fetches poses as they are displayed. Vite fingerprints the files through the typed `pip-assets.ts` manifest.
+
+Idle uses the happy crop, with a brief swap to the sleepy crop for blinking. The remaining expressions use their matching crops. Motion respects the OS setting and both the in-app reduction and quiet preferences.
+
+Future renders can replace these files with the same names. Keep the same square transparent canvas and align the antenna, face opening and eyes across poses. Inspect edges against the portrait plate and both application themes. The original board stays in the design archive. Full-body movement, original 3D geometry and dedicated eyelid frames need approved production assets.
+
+To reproduce the web copies from the supplied transparent PNGs, run this command for each pose and preserve its name.
 
 ```sh
-magick idle.png -strip -define webp:alpha-quality=100 -quality 88 idle.webp
+magick happy.png -strip -define webp:alpha-quality=100 -define webp:method=6 -quality 88 poses/happy.webp
 ```
-
-Name the files `idle.webp`, `happy.webp`, `focused.webp`, `curious.webp`, `concerned.webp`, `excited.webp`, `warning.webp`, `sad.webp`, `thinking.webp`, `proud.webp`, and `sleepy.webp`. Put only approved files beside this README. Vite discovers and fingerprints them automatically. Missing poses use the approved idle pose when available, otherwise a text-only Pip label. The approved DUALSTATE wordmark lives separately.

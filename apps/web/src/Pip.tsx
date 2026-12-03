@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ListTodo, X } from 'lucide-react';
 import type { FormEvent } from 'react';
 import type { Project } from '../../../packages/shared/src/index';
-import type { PipAction, PipExpression, PipFinding, PipSnapshot, PipTask } from '../../../packages/shared/src/pip';
+import type { PipAction, PipFinding, PipSnapshot, PipTask } from '../../../packages/shared/src/pip';
 import { api } from './api';
+import { PipCharacter } from './PipCharacter';
 import { commandFindings, parsePipCommand, pipCommands, pipDialogue, pipMood, selectPipIssue } from './pip-dialogue';
 import type { PipCommand } from './pip-dialogue';
 
-const assets = import.meta.glob('./assets/pip/*.webp', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
 const preferencesKey = 'dualstate-pip-preferences';
 const activityNames = {
   state_created: 'created a development state', file_saved: 'committed a file', file_changed: 'changed a file path',
@@ -21,14 +21,6 @@ function preferences(): Preferences {
     const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? '{}');
     return { quiet: saved.quiet === true, personality: saved.personality !== false, reduced: saved.reduced === true };
   } catch { return { quiet: false, personality: true, reduced: false }; }
-}
-
-function Character({ expression, reduced }: { expression: PipExpression; reduced: boolean }) {
-  const [unavailable, setUnavailable] = useState(false);
-  const source = assets['./assets/pip/' + expression + '.webp'] ?? assets['./assets/pip/idle.webp'];
-  if (!source || unavailable) return <span className="pip-text-avatar" aria-hidden="true">Pip</span>;
-  return <img className="pip-character" src={source} alt="" data-expression={expression}
-    data-reduced={reduced} width={64} height={64} onError={() => setUnavailable(true)} />;
 }
 
 type Props = { project: Project; actor: string; report?: string; state?: string; coordinator: boolean; proactive?: boolean;
@@ -53,6 +45,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   const [followUp, setFollowUp] = useState('');
   const activityKey = 'pip-activity:' + actor + ':' + project.id;
   const [seen] = useState(() => Number(localStorage.getItem(activityKey) ?? 0));
+  const quietMotion = prefs.reduced || prefs.quiet;
   const observing = expanded || coordinator || proactive;
   const snapshot = useQuery({ queryKey, queryFn: () => api<PipSnapshot>(url), enabled: observing,
     refetchInterval: expanded || coordinator ? 15_000 : proactive ? 60_000 : false,
@@ -173,7 +166,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   </form>;
   const panel = <section className={coordinator ? 'panel pip-coordinator' : 'pip-panel'} aria-label={coordinator ? 'Project coordination' : 'Pip companion'}
     onKeyDown={event => { if (!coordinator && event.key === 'Escape') { event.stopPropagation(); close(); } }}>
-    <header className="pip-heading"><Character key={issue?.id} expression={mood} reduced={prefs.reduced} />
+    <header className="pip-heading"><PipCharacter expression={mood} reduced={quietMotion} />
       <div><h2 ref={heading} tabIndex={-1}>{coordinator ? 'Pip Coordinator' : 'Pip'}</h2><small>{project.name}</small></div>
       {!coordinator && <button className="icon" aria-label="Close Pip" onClick={close}><X size={17} /></button>}</header>
     <form className="pip-command actions" onSubmit={event => {
@@ -248,11 +241,11 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
     </div></details>
   </section>;
   if (coordinator) return panel;
-  return <div className="pip-overlay">
+  return <div className="pip-overlay" data-reduced={quietMotion}>
     {expanded ? panel : <>
       {alert && alert.id === alertId && !prefs.quiet && <p className="pip-bubble" role="status">{alert.text}</p>}
       <button ref={trigger} className="pip-launcher" aria-label="Open Pip" aria-expanded={false} onClick={() => { setExpanded(true); setAlert(undefined); }}>
-        <Character expression={mood} reduced={prefs.reduced} />
+        <PipCharacter expression={mood} reduced={quietMotion} />
         {issue && !prefs.quiet && <span className="pip-dot" aria-label="Project needs attention" />}
       </button>
     </>}

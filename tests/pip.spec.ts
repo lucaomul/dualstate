@@ -49,6 +49,10 @@ test('Pip explains real exported-symbol overlap, opens the exact comparison, and
     await page.getByRole('button', { name: 'Open Pip' }).press('Enter');
     const panel = page.getByRole('region', { name: 'Pip companion' });
     await expect(panel.getByRole('heading', { name: 'Pip' })).toBeFocused();
+    const concerned = panel.locator('[data-expression="concerned"] .pip-character-image');
+    await expect(concerned).toHaveAttribute('src', /concerned.*\.webp$/);
+    await expect.poll(() => concerned.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(260);
+    await expect(panel.locator('.pip-character')).toHaveCSS('animation-name', 'none');
     await panel.getByLabel('Ask Pip').fill('Show overlapping work');
     await panel.getByRole('button', { name: 'Ask', exact: true }).click();
     await panel.getByText('Show evidence', { exact: true }).click();
@@ -93,4 +97,64 @@ test('Pip explains real exported-symbol overlap, opens the exact comparison, and
     await expect(panel.getByRole('checkbox', { name: 'Quiet mode' })).toBeChecked();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   } finally { await Promise.all([a.close(), b.close()]); await api.close(); await rm(root, { force: true, recursive: true }); }
+});
+
+test('Pip animates the supplied idle eyes and blocker notification until motion or quiet preferences apply', async ({ page }) => {
+  const response = await page.request.post('/api/projects', { data: {
+    name: 'Pip character preferences', files: [{ path: 'example.ts', content: 'export const count = 0;\n' }],
+  } });
+  expect(response.ok()).toBe(true);
+  const project = await response.json();
+  const base = '/api/projects/' + project.id;
+  const workspace = '/#workspace?project=' + project.id;
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto(workspace);
+  const launcher = page.getByRole('button', { name: 'Open Pip' });
+  const idle = launcher.locator('[data-expression="idle"]');
+  await expect(idle.locator('.pip-character-image')).toHaveAttribute('src', /happy.*\.webp$/);
+  await expect(idle.locator('.pip-character-blink')).toHaveAttribute('src', /sleepy.*\.webp$/);
+  await expect(idle).toHaveCSS('animation-name', 'pip-breathe');
+  await expect(idle.locator('.pip-character-blink')).toHaveCSS('animation-name', 'pip-blink');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(idle).toHaveCSS('animation-name', 'none');
+  await expect(idle.locator('.pip-character-blink')).toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  await launcher.click();
+  const panel = page.getByRole('region', { name: 'Pip companion' });
+  await panel.getByLabel('Ask Pip').fill('Show conflicts');
+  await panel.getByRole('button', { name: 'Ask', exact: true }).click();
+  const focused = panel.locator('[data-expression="focused"] .pip-character-image');
+  await expect(focused).toHaveAttribute('src', /focused.*\.webp$/);
+  await expect(panel.locator('.pip-character-pose')).toHaveCSS('animation-name', 'pip-pose-in');
+  await panel.getByText('Pip preferences', { exact: true }).click();
+  const reduce = panel.getByRole('checkbox', { name: 'Reduce character motion' });
+  await reduce.check();
+  await expect(panel.locator('.pip-character-pose')).toHaveCSS('animation-name', 'none');
+  await reduce.uncheck();
+  await panel.getByRole('button', { name: 'Close Pip' }).click();
+
+  const created = await page.request.post(base + '/states', { data: { name: 'Candidate state', owner: 'Tester' } });
+  expect(created.ok()).toBe(true);
+  const state = await created.json();
+  expect((await page.request.put(base + '/states/' + state.id + '/file', { data: {
+    path: 'example.ts', revision: state.head, content: 'export const count = 1;\n',
+  } })).ok()).toBe(true);
+  expect((await page.request.post(base + '/integrations', { data: { states: [state.id] } })).ok()).toBe(true);
+  await page.reload();
+  const bubble = page.locator('.pip-bubble');
+  await expect(bubble).toContainText('Human approval is required');
+  await expect(bubble).toHaveCSS('animation-name', 'pip-bubble-in');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(bubble).toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  await launcher.click();
+  await panel.getByText('Pip preferences', { exact: true }).click();
+  await panel.getByRole('checkbox', { name: 'Quiet mode' }).check();
+  await page.reload();
+  await expect(launcher.locator('[data-expression="focused"] .pip-character-image')).toHaveAttribute('src', /focused.*\.webp$/);
+  await expect(launcher.locator('.pip-character-pose')).toHaveCSS('animation-name', 'none');
+  await expect(launcher.locator('.pip-dot')).toHaveCount(0);
+  await expect(bubble).toHaveCount(0);
 });

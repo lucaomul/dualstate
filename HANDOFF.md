@@ -21,8 +21,8 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Isolated state and candidate checks | Implemented and tested for one runner profile | Exact Git revision, lease, bounded archive, offline npm installation, stage results, elapsed time, retries, and cancellation. Per-test counts and raw repository logs are not collected. |
 | Alignment and integration | Implemented and tested | Real conflict stages, notes with authors, advisory maintainer feedback pinned to the candidate, separate review and approval, and stale-input checks. |
 | Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
-| Pip companion and Coordinator | Implemented and tested with the text-only fallback | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
-| Approved Pip imagery and complete pose animation | Blocked by production assets | The supplied reference board was visible in the conversation. Transparent individual poses were unavailable as files. The app loads approved WebP poses when added. |
+| Pip companion and Coordinator | Implemented and tested | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
+| Pip starter imagery and motion | Implemented and tested | Approved board archived unchanged. Ten supplied transparent head crops drive eleven moods, with CSS floating, blinking, pose transitions, and notification entrances. Full-body and final 3D assets remain pending. |
 | AI providers | Not implemented | Core workflows require no provider or model token. |
 
 ## Run the application
@@ -56,6 +56,8 @@ Open a project and select the Pip button or **Project tools → Coordinator**. T
 The rule benchmark ran 30 timed in-process evaluations of 12 overlapping states with 500 changed paths each on Node 24.22.3. It measured 15.76 ms p50 and 54.47 ms p95 on this machine while other checks were active. The measurement excludes Git, the network, analysis jobs and browser rendering.
 
 Local verification passed lint, strict TypeScript, both production builds, 43 Vitest tests, and all 24 Chromium Playwright tests. The browser suite covers two project members, real exported-interface overlap, exact comparison navigation, independent acknowledgements, milestone completion constraints, keyboard access, phone layout, quiet mode and project isolation. The shared Playwright API fixture uses a separate request allowance for concurrent loopback browsers. The API rate limit is still tested independently.
+
+The starter artwork follow-up passed lint, strict TypeScript, both production builds, 44 Vitest tests, and all 25 Chromium Playwright tests. Character coverage includes manifest completeness, real mood selection, decoded artwork, blinking, floating, transitions, notification animation, both reduced-motion controls and quiet mode. The production pose images total 82,728 bytes and the original approved reference is preserved byte-for-byte.
 
 The gVisor smoke test exercised real passing and failing isolated test stages. It checked the required failure shown by Pip at the exact candidate revision and the successful approval finding. Per-test counts remain unavailable in the runner contract. See [PIP.md](PIP.md) for rule conditions, supported commands, provenance, asset drop-in, and scope boundaries.
 
