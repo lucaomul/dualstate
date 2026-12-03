@@ -19,16 +19,16 @@ export function Builder({
   project,
   access,
   open,
-  initial,
+  initial, roomLink,
 }: {
-  initial?: { room: string; request: string; path: string; revision: string };
+  roomLink?: string; initial?: { room: string; request: string; path: string; revision: string };
   project: Project;
   access: WorkspaceAccess;
   open: (state: string, path: string) => void;
 }) {
   const client = useQueryClient();
   const base = '/projects/' + project.id + '/spaces';
-  const [selected, select] = useState(initial?.room ?? ''),
+  const [selected, select] = useState(roomLink ?? initial?.room ?? ''),
     [provider, setProvider] = useState('openai'),
     [model, setModel] = useState('');
   const [error, setError] = useState(''),

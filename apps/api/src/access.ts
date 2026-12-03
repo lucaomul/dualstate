@@ -55,6 +55,10 @@ export class WorkspaceMembers {
 
   hasMembers() { return Boolean(this.db.prepare('SELECT 1 FROM members UNION ALL SELECT 1 FROM organizations LIMIT 1').get()); }
 
+  sessionEpoch(member: string) {
+    const row=this.db.prepare('SELECT token_hash FROM members WHERE id=?').get(member);
+    return row && tokenHash('pip-grant:' + String(row.token_hash));
+  }
   authenticate(authorization?: string): MemberRow | undefined {
     const token = authorization?.match(/^Bearer (ds_[A-Za-z0-9_-]{43})$/)?.[1];
     if (!token) return;

@@ -50,7 +50,7 @@ const short = (sha?: string) => sha?.slice(0, 8) ?? '—';
 const stateUrl = (p: string, s: string) => '/projects/' + p + '/states/' + s;
 
 function Panel({ title, children, extra, className = '' }: { title: string; children: ReactNode; extra?: ReactNode; className?: string }) {
-  return <section className={'panel ' + className}><header><h2>{title}</h2>{extra}</header>{children}</section>;
+  return <section className={'panel ' + className} data-panel={title}><header><h2>{title}</h2>{extra}</header>{children}</section>;
 }
 function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
   return <p className={error ? 'notice error' : 'notice'} role={error ? 'alert' : 'status'}>{children}</p>;
@@ -66,6 +66,12 @@ export function App() {
   const client = useQueryClient();
   const [location, setLocation] = useState(readLocation);
   const [fixContext,setFixContext]=useState<{room:string;project:string;request:string;path:string;revision:string}>();
+  const [pipTarget,setPipTarget]=useState<PipAction['kind']>();
+  useEffect(()=>{
+    if(!pipTarget)return;
+    const timer=window.setTimeout(()=>setPipTarget(undefined),6000);
+    return ()=>window.clearTimeout(timer);
+  },[pipTarget,location]);
   const booted = useRef(false);
   const pageFocus = useRef(false);
   const mobileToggle = useRef<HTMLButtonElement>(null);
@@ -225,17 +231,18 @@ export function App() {
     navigate({ page: next, project: project?.id, state: stateId || state?.id,
       report: reviewPage && integrationId ? integrationId : undefined });
   }
-  async function fixFinding(finding:PipFinding) {
+  async function fixFinding(finding:PipFinding,discussion=false) {
     const evidence=finding.evidence.find(e=>e.state && e.revision && e.paths?.length);
     if(!project || !evidence?.state || !evidence.revision || !evidence.paths?.[0]) throw new Error('Current file evidence is required');
     const room=await api<{id:string}>('/projects/'+project.id+'/spaces','POST',{
-      kind:'assistant',state:evidence.state,revision:evidence.revision,title:'Pip · '+finding.ruleId,
+      kind:discussion?'discussion':'assistant',state:evidence.state,revision:evidence.revision,title:'Pip · '+finding.ruleId,
     });
-    setFixContext({room:room.id,project:project.id,request:finding.conclusion+' '+finding.recommendation,path:evidence.paths[0],revision:evidence.revision});
+    setFixContext({room:room.id,project:project.id,request:(discussion?'Can we review this together? ':'')+finding.conclusion+' '+finding.recommendation,path:evidence.paths[0],revision:evidence.revision});
     go('Builder');
   }
   function openPipAction(action: PipAction) {
     if (!project) return;
+    setPipTarget(action.kind);
     if (action.kind === 'coordination') go('Coordinator');
     else if (action.kind === 'report') navigate({ page: 'Integration Sandbox', project: project.id, report: action.report });
     else if (action.kind === 'comparison') navigate({ page: 'Independent States', project: project.id,
@@ -377,7 +384,7 @@ export function App() {
       </nav>
       {project && <div className="sidebar-project"><small>Current project</small><strong>{project.name}</strong><span><GitBranch size={13} /> main · {short(project.stable)}</span></div>}
     </aside>
-    <main id="main-content" tabIndex={-1}>
+    <main id="main-content" tabIndex={-1} data-pip-target={pipTarget}>
       {page !== 'Home' && <div className="page-header"><div>{page === 'Live Workspace' && state && <div className="page-context"><GitBranch size={13} /><span>{project?.name} / {state.name} · {short(state.head)}</span></div>}<h1>{pageLabels[page] ?? page}</h1>{page === 'Live Workspace' && <p>Pick a state, build your changes, then review their impact.</p>}</div>
         {page === 'Live Workspace' && project && <div className="actions workspace-actions">
           {state ? <button className="primary" onClick={() => openFile(state.id, '')}><CodeXml size={16} /> Open Code Studio</button>
@@ -411,7 +418,7 @@ export function App() {
         <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
       {page === 'Join project' ? <Panel title="Use a project invitation"><JoinProject signIn={applyToken}
         open={id => navigate({ page: 'Live Workspace', project: id })} /><p className="muted">Already have an access token? <button className="link" onClick={() => go('Settings')}>Open access settings</button></p></Panel>
-      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
+      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
       : page === 'Team' && access.data ? <div className="stack">
         {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
         <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
@@ -544,7 +551,7 @@ export function App() {
           initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined} /> }
       </div> : page === 'Coordinator' && pipProject && identity ? <Suspense fallback={<Notice>Opening Coordinator…</Notice>}>
         <Pip key={pipProject.id + ':' + identity} project={pipProject} actor={identity} state={state?.id} coordinator
-          canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
+          signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
       </Suspense> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
@@ -712,7 +719,7 @@ export function App() {
     {pipProject && identity && page !== 'Coordinator' && <Suspense fallback={null}><Pip key={pipProject.id + ':' + identity}
       project={pipProject} actor={identity} state={state?.id}
       report={page === 'Integration Sandbox' || page === 'Alignment Room' ? integration?.id : undefined}
-      coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
+      coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
     {quickOpen && <CommandMenu commands={commands} close={() => setQuickOpen(false)} />}
     {approvalId && integration?.id === approvalId && <ConfirmDialog title="Advance stable to this candidate?"
       close={() => setApprovalId('')} confirmDisabled={!canApprove} confirm={() => {

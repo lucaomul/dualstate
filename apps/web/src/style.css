@@ -492,3 +492,11 @@ dialog::backdrop { background: rgb(5 8 15 / .68); backdrop-filter: blur(4px); }
 .remote-frame { display:block; padding:0; border:0; width:100%; overflow:hidden; background:var(--shell); line-height:0; }
 .remote-frame img {display:block;width:100%;height:auto;}
 .live-browser { padding:.65rem; display:grid; gap:.7rem; }
+
+.pip-notebook, .pip-desk > .stack { padding-block: .7rem; }
+.pip-notebook .pip-finding, .pip-desk .pip-finding { display: grid; gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
+.pip-notebook .form { border-top: 1px solid var(--border); padding-top: .75rem; }
+main[data-pip-target="comparison"] [data-panel="Compare states"],
+main[data-pip-target="report"] [data-panel="Candidate review"],
+main[data-pip-target="coordination"] .pip-coordinator,
+main[data-pip-target="state"] [data-panel="Branch"] { outline: 2px solid currentColor; outline-offset: 3px; }

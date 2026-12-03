@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { MemoryNotebook } from './CompanionMemory';
 import { GitHubDevice } from './GitHubDevice';
 import { api } from './api';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index';
@@ -212,6 +213,7 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
                     ))}
                   </select>
                 </label>
+                {data.assignments.some(a=>a.team===team.id&&a.actor===access.actor.id) && <MemoryNotebook key={team.id} title="Shared team memory" url={base+'/teams/'+team.id+'/pip/memories'} actor={access.actor.id} write/>}
                 {data.people.map((person) => (
                   <label key={person.actor} className="checkbox">
                     <input

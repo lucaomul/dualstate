@@ -28,6 +28,8 @@ import { InputError, sourcePath } from './git.ts';
 import { Collaboration } from './collaboration.ts';
 import type { PipSnapshot } from '../../../packages/shared/src/pip.ts';
 import { evaluatePip } from './pip-rules.ts';
+import { CompanionStore } from './companion-store.ts';
+import { companionRoutes } from './companion.ts';
 import { PipStore } from './pip-store.ts';
 import { ProjectTimeline } from './project-activity.ts';
 import { MAX_ARCHIVE, readZip } from './archive.ts';
@@ -152,8 +154,15 @@ export async function createApi(options: { root: string; token?: string; webRoot
   catch(issue){members.close();unlock();throw issue;}
   const workspace = new Workspace(options.root, undefined, options.fetchSource, options.pushSource);
   members.organizations.reconcileProjects(workspace.projectIds());
-  const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
-    workspace.runAnalysis(job.project, job.base, job.revision, signal));
+  const companion=new CompanionStore(join(options.root,'companion.sqlite'));
+  if(companion.db.prepare('PRAGMA user_version').get()?.user_version===0) {
+    for(const project of workspace.projectIds()) companion.dirty(project);
+    companion.db.exec('PRAGMA user_version=1');
+  }
+  const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), async (job, signal) => {
+    const result=await workspace.runAnalysis(job.project, job.base, job.revision, signal);
+    companion.dirty(job.project); return result;
+  });
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
   const collaboration = new Collaboration(join(options.root, 'collaboration.sqlite'));
   const pip = new PipStore(join(options.root, 'pip.sqlite'));
@@ -175,7 +184,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { try { await jobs.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -206,8 +215,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const access = auth.access(request.principal);
     if (!access) throw new InputError('Workspace session expired', 401);
     request.access = access;
-    const config=request.routeOptions.config as {organization?:boolean;builderAccount?:boolean};
-    if(config.organization || config.builderAccount) return;
+    const config=request.routeOptions.config as {organization?:boolean;builderAccount?:boolean;companionAccount?:boolean;readerPreference?:boolean};
+    if(config.organization || config.builderAccount || config.companionAccount) return;
     const scoped = (request.params as {project?:string})?.project;
     if (scoped && (route === invitationRoute || route?.startsWith(invitationRoute + '/') || route?.includes('/:project/members')) && members.organizations.ownsProject(scoped)) {
       throw new InputError('Manage project access from the owning organization',409);
@@ -217,7 +226,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const project = (request.params as { project?: string } | undefined)?.project;
     const role = project && Object.hasOwn(access.roles, project) ? access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
-    const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute || route === pipResponseRoute ? 'reader'
+    const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute || route === pipResponseRoute || config.readerPreference ? 'reader'
       : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review' || route === integrationsRoute + '/:report/intents') ? 'maintainer' : 'contributor';
     if (rolePower[role] < rolePower[minimum]) throw new InputError('Your project role cannot perform this action', 403);
   });
@@ -245,6 +254,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const revision = result.revision ?? result.head ?? result.candidate;
     if (state && (action === 'file_saved' || action === 'file_changed')) scheduleAnalysis(params.project, state);
     try {
+      companion.dirty(params.project);
       timeline.add({ project: params.project, actor: request.access.actor.name, action, state, report,
         path: input?.path, revision: revision ?? undefined });
     } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }
@@ -255,9 +265,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     else if (reply.statusCode >= 400) responses.clientError++;
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
+        !(request.routeOptions.config as {companionAccount?:boolean;readerPreference?:boolean}).companionAccount && !(request.routeOptions.config as {readerPreference?:boolean}).readerPreference &&
         request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
+      if(params?.project && /\/(?:pip\/(?:tasks|milestones)|integrations|states)(?:\/[^/]+\/(?:review|intents))?$/.test(request.routeOptions.url??'')) companion.dirty(params.project);
       events.publish({ project: params?.project, membership: params?.member });
     }
   });
@@ -711,6 +723,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       tasks, milestones, history: pip.history(projectId, actor), people: [adminActor, ...members.projectPeople(projectId)], activity: timeline.list(projectId),
       coverage: { currentReports: reports.size, changedStates: changed.length, checksConfigured: Boolean(profile), required: options.runner?.required === true } };
   }
+  companionRoutes(api,{store:companion,timeline,members,workspace,analysis:jobs,snapshot:pipSnapshot,requireRole:requireCurrentRole,localToken:options.token,supabase:options.supabase});
   api.get(pipRoute, request => pipSnapshot(projectParams.parse(request.params).project, request.access!.actor.id));
   api.put(pipResponseRoute, async request => {
     const { project, finding } = projectParams.extend({ finding: z.string().regex(/^[0-9a-f]{32}$/) }).parse(request.params);
@@ -876,6 +889,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const target = checkTarget(row.report);
     events.publish({ project: row.project });
     try {
+      companion.dirty(row.project);
       timeline.add({ project: row.project, actor: 'Isolated runner', action: 'checks_finished',
         state: target?.state, report: target ? undefined : row.report, revision: row.revision });
     } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }

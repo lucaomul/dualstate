@@ -14,6 +14,7 @@
 | State Radar, Future State and review | Partially implemented | Real isolated Git merges, static analysis, dependency findings, conflict resolution, checks and approval. Cross-project dashboards and candidate-scoped file preservation requirements are enforced. Organization-wide intent policies remain open. |
 | Integration Passport API and export | Implemented and tested | JSON evidence, approval-time check snapshot, private download and reference client |
 | Pip Core and Coordinator | Implemented and tested | Existing deterministic rules, project assignments, navigation, quiet and motion settings |
+| Persistent Pip | Implemented and tested | Scoped notebooks, audited edits, revision-linked event journal, per-user briefing and quiet hours, scheduled static analysis, and a supervised Pip-to-diff browser workflow. See [Persistent Pip](PIP_PERSISTENT_COMPANION.md). |
 | Pip Agent, AI chat, providers and skills | Partially implemented | Personal encrypted credentials, four provider dialects, SSE, scoped file and impact reads, cancellation and user-reviewed proposals. Live provider sign-off and richer skills remain open. |
 | Historical preview retention and Compatibility Forecast | Designed but not implemented | Git history and current candidate previews exist independently. |
 | Vercel integration, billing and production multi-tenancy | Designed but not implemented | No payment or production deployment was performed. |

@@ -97,6 +97,8 @@ try {
     await page.getByRole('button', { name: 'Inspect source', exact: true }).click();
     await surface.click({ position: point });
     await expect(page.getByText('src/App.tsx:1', { exact: true })).toBeVisible();
+    await page.getByText('Pip · evidence for this source', { exact:true }).click();
+    await expect(page.getByText('No current Pip findings reference this file at revision', {exact:false})).toBeVisible();
     await page.getByRole('button', { name: 'Stop live browser' }).click();
     await expect(surface).toHaveCount(0);
     console.log('Reference UI launched the sandbox, forwarded a click, inspected real JSX and stopped the session.');

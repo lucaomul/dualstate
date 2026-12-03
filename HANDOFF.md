@@ -88,3 +88,7 @@ The synthetic SQLite collaboration fixture applied 250 single-client edits and m
 - Run manual screen-reader and cross-device usability checks on a real team workflow.
 
 [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
+
+## Persistent Pip continuation
+
+Fetch `feat/pip-persistent-companion` for the Team/Builder, isolated runtime and persistent companion stack. Run the signed-user browser and gVisor journeys before connecting staging accounts. [Companion contracts and limits](docs/PIP_PERSISTENT_COMPANION.md) · [Test execution](docs/TEST_EXECUTION_RESULTS.md) · [Shay integration](docs/SHAY_INTEGRATION_HANDOFF.md).

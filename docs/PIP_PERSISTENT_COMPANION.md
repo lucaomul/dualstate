@@ -1,0 +1,56 @@
+# Persistent Pip
+
+Pip records observed work on the API host. The companion can collect a finding while everyone has closed their browser. Project members can then inspect the originating states, commit hashes, paths and observation time. An observation can outlive the problem it describes. Open the comparison or current report before deciding what to do.
+
+## Run and integrate
+
+Use Node 24, Git, `npm ci`, `npm run build` and `npm run dev`. Authentication and local runtime setup are documented in [Team workspaces](TEAM_WORKSPACES.md) and [Preview runtime](LIVE_PREVIEW_RUNTIME.md). Opening Pip in a project exposes **Briefing & memory**. Team memory appears under **Team → Selected team** for assigned members. Deterministic monitoring, memory and scheduled analysis need no provider credentials.
+
+1. With two signed-in contributors, create one state per person. Change an exported TypeScript interface in one, then change an importing file in the other. Close one user's browser. Keep the API process running.
+2. Open that user's briefing. Each dependency observation carries source and consumer revisions. Follow **Open related work** to compare current states. **Mark briefing read** advances only that user's cursors through the displayed page. Older observations can refer to revisions that have since moved.
+3. Save a private preference or a shared project decision with a source and retention period. Link the selected state revision if appropriate. Team members can use the separate team notebook without holding a project grant.
+4. Schedule a state analysis now or later. A result includes the exact commit, changed-file count, unsupported-path count and up to 20 compiler diagnostics. The diagnostic file shortcut requires the state to still have that revision. The check is static. Separate isolated candidate tests remain in Integration.
+5. On a current file finding, use **Draft a team question** to open a project discussion, edit the draft and optionally mention a project member. **Post message** sends it. **Fix with Pip** requires a personal provider connection and a contributor role. Confirm the provider request, inspect the replacement in Code Studio, analyze and explicitly accept or discard the draft. The normal candidate, check and approval workflow still applies.
+6. In Integration, open Pip and **Explain this combined candidate** for its current passport. In an isolated browser preview, inspect a JSX element and expand **Pip · evidence for this source**. Only matching paths at the instrumented revision qualify.
+
+## Storage and authorization
+
+`companion.sqlite` lives under the existing runtime data directory. Initialization is additive. The normal workspace backup includes it and checks SQLite integrity at restore. The API's exclusive workspace lock owns the worker.
+
+| Data | Access and lifetime |
+| --- | --- |
+| Personal notes | Signed-in identity only. Supabase scope derives from trusted issuer and immutable subject. Other users, including project maintainers, cannot access the personal notebook through the API. |
+| Project notes | Project readers can read. Contributors can create and edit their own. Maintainers can moderate. A scope and record version protect edits and deletion. |
+| Team notes | Actual current team assignment required for every access. An organization manager must also be on the team to moderate. Removing the assignment denies the next API call. |
+| Notes and their sources | Explicit human entries only. 100 notes per space, up to 600 characters plus a 180-character source, bounded 7/30/90-day retention renewed explicitly on save. Pinning changes sort order. Common key formats are rejected. Arbitrary free text can still contain sensitive information. Never enter credentials. |
+| Memory audit | Create, update and deletion record opaque identity, note ID and time in the same transaction. The audit omits note content. Retained up to 250 recent operations per scope for 30 days. Backups have their own operator-controlled retention. |
+| Watch observations | Up to 250 per project, retained 30 days. A project change queues a durable, coalesced refresh. Git reads and completed analysis feed the existing rule engine. Duplicate observations at the same evidence revisions share one fingerprint. The journal excludes per-user finding dispositions and private chats. |
+| Briefing | Project-authorized observations and the existing 500-entry activity timeline are delivered in chronological pages of up to 25 each. Accounts have independent durable high-water marks. Quiet hours use UTC, support midnight crossings and suppress interruptions. Snooze lasts at most seven days. |
+| Scheduled analysis | One immutable state revision per task. The read-only worker takes one task at a time, with up to 12 pending per principal or project and 100 total. Grants expire within 24 hours or the originating Supabase JWT lifetime. Local token rotation invalidates outstanding grants. Completed task history is retained 30 days. |
+
+The watch queue coalesces bursts. An intermediate change can be superseded before collection. It records the current rule set's highest-priority 100 observations per evaluation. Activity and journal retention bound how far back a returning user can look. Changes made outside DualState need a supported synchronization operation. An offline API resumes queued work at startup. Periodic processing runs in the API and expensive analysis uses the existing bounded compiler worker. Horizontal multi-host scheduling needs a shared execution/lease architecture.
+
+Scheduled work rechecks expiry, project role and identity mapping during execution and before recording success. Moved revisions fail closed. The worker aborts on timeout or cancellation, retries temporary worker saturation up to three attempts, and recovers interrupted work within the same attempt limit. Job history records real status transitions. Scheduled tasks cannot access BYOK credentials, send messages, run repository scripts, approve integrations or publish code.
+
+## Client API
+
+Use the usual bearer header and same-origin project requests. Shared types are in `packages/shared/src/companion.ts`. Authorization errors and stale versions use the existing API error envelope.
+
+| Method and route | Contract |
+| --- | --- |
+| GET /api/pip/memories | List signed-in user's private notes. |
+| GET /api/projects/:project/pip/memories | List project notes and the caller's edit permission. |
+| GET /api/organizations/:org/teams/:team/pip/memories | List member-visible team notes. |
+| POST to any memory collection | Submit note, source, days and pinned. Project notes may include a state ID and its current revision. |
+| PUT or DELETE collection/:memory | Update fields or delete with the displayed integer version. A stale write returns 409. |
+| GET collection/history | Read the authorized scope's 50 latest content-free audit entries. |
+| GET /api/projects/:project/pip/briefing | Returns events, activity, through, more, policy and current quiet state. |
+| PUT …/briefing/acknowledge or …/briefing/policy | Send the displayed through object or start/end UTC hours plus snooze epoch in milliseconds. Readers can change their own settings. |
+| POST or GET …/pip/jobs | Schedule with state, revision and optional delaySeconds, or list the caller's latest 50 tasks. |
+| DELETE …/pip/jobs/:job or GET …/pip/jobs/:job/history | Cancel one's own pending task or inspect recorded transitions. |
+
+## Boundaries for evaluation
+
+Voice is off by default. Only a browser voice reporting local synthesis is eligible. Availability depends on installed system voices. The approved starter head poses remain in use. Full-body movement, recurring schedules, external push/email delivery, automatic preference inference and unattended paid AI repairs remain open. No private notebook is automatically sent to a provider. The reference client is independent of Shay's frontend.
+
+Run `npm test` and `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npm run test:e2e` with the production bundle built first. The two-user browser acceptance uses real authenticated HTTP sessions, Git and compiler analysis. Its generated replacement comes from a controlled provider stream. Live provider sign-off requires a staging account.

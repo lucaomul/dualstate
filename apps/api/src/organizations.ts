@@ -151,6 +151,9 @@ export class Organizations {
     this.db.prepare('INSERT INTO teams VALUES(?,?,?)').run(org, id, name);
     return { id, name };
   }
+  isTeamMember(org: string, team: string, actor: string) {
+    return !!this.one('SELECT 1 FROM team_people WHERE org=? AND team=? AND actor=?',org,team,actor);
+  }
   teamProjects(org: string, team: string) {
     return this.db
       .prepare('SELECT project FROM team_grants WHERE org=? AND team=?')

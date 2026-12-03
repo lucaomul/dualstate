@@ -22,3 +22,7 @@ The Git fixture creates a temporary repository with a linear TypeScript import c
 RSS is a point sample from one benchmark process. The 400-module group followed the 40-module group in the same process, and the values exclude Git child-process memory. Draft analysis and clean candidates include compiler work and the timings vary with process warm-up and runner availability. Initialization measures a Git fixture created locally. Provider network fetch latency is outside this measurement.
 
 The existing in-process collaboration benchmark started with a 50,000-byte document and applied 250 updates. The 31-byte updates took 1.11 ms at p50 and 2.07 ms at p95. This measures the local API collaboration path, excluding Internet transit and browser rendering. Runtime Vite preview startup, external GitHub import, concurrent production traffic and Pip evaluation were not timed.
+
+### Pip evidence journal
+
+`node scripts/benchmark-pip.mjs` uses ten synthetic states with sixteen changed paths apiece, 24 resulting overlap findings, 100 activity records, SQLite on local disk, five warmup iterations and 100 measured iterations. On Node 24.22.3, the rule evaluation measured 0.171 ms p50 and 0.528 ms p95, deduplicating the findings in SQLite measured 0.753 ms p50 and 1.886 ms p95, and reading one briefing page measured 0.279 ms p50 and 0.497 ms p95. This benchmark starts with state summaries in memory and excludes Git, compiler, HTTP and browser time.
