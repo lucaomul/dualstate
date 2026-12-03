@@ -5,6 +5,9 @@ import type { FormEvent } from 'react';
 import type { Project } from '../../../packages/shared/src/index';
 import type { PipAction, PipFinding, PipSnapshot, PipTask } from '../../../packages/shared/src/pip';
 import { api } from './api';
+import { PipFutureState } from './PipContext';
+import { CompanionDesk, briefingKey } from './CompanionDesk';
+import type { Briefing } from '../../../packages/shared/src/companion';
 import { PipCharacter } from './PipCharacter';
 import { commandFindings, parsePipCommand, pipCommands, pipDialogue, pipMood, selectPipIssue } from './pip-dialogue';
 import type { PipCommand } from './pip-dialogue';
@@ -15,17 +18,17 @@ const activityNames = {
   analysis_queued: 'requested analysis', candidate_built: 'prepared a candidate', checks_queued: 'requested checks',
   checks_finished: 'received a check result', candidate_approved: 'approved an integration', resolution_discussed: 'left a resolution note',
 };
-type Preferences = { quiet: boolean; personality: boolean; reduced: boolean };
+type Preferences = { quiet: boolean; personality: boolean; reduced: boolean; minimal?: boolean };
 function preferences(): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? '{}');
-    return { quiet: saved.quiet === true, personality: saved.personality !== false, reduced: saved.reduced === true };
+    return { quiet: saved.quiet === true, personality: saved.personality !== false, minimal:saved.minimal === true, reduced: saved.reduced === true };
   } catch { return { quiet: false, personality: true, reduced: false }; }
 }
 
 type Props = { project: Project; actor: string; report?: string; state?: string; coordinator: boolean; proactive?: boolean;
-  canEdit: boolean; fix?: (finding:PipFinding)=>Promise<void>; openAction: (action: PipAction) => void; openActivity: () => void };
-export default function Pip({ project, actor, report, coordinator, proactive = false, canEdit, fix, openAction, openActivity, state }: Props) {
+  signed:boolean; canEdit: boolean; fix?: (finding:PipFinding,discussion?:boolean)=>Promise<void>; openAction: (action: PipAction) => void; openActivity: () => void };
+export default function Pip({ project, actor, report, coordinator, proactive = false, signed, canEdit, fix, openAction, openActivity, state }: Props) {
   const client = useQueryClient();
   const url = '/projects/' + project.id + '/pip';
   const queryKey = ['pip', project.id, actor];
@@ -43,14 +46,16 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   const [pending, setPending] = useState('');
   const [editing, setEditing] = useState<PipTask>();
   const [followUp, setFollowUp] = useState('');
-  const activityKey = 'pip-activity:' + actor + ':' + project.id;
-  const [seen] = useState(() => Number(localStorage.getItem(activityKey) ?? 0));
   const quietMotion = prefs.reduced || prefs.quiet;
   const observing = expanded || coordinator || proactive;
   const snapshot = useQuery({ queryKey, queryFn: () => api<PipSnapshot>(url), enabled: observing,
     refetchInterval: expanded || coordinator ? 15_000 : proactive ? 60_000 : false,
     refetchOnWindowFocus: false, staleTime: 8_000 });
-  const all = observing ? snapshot.data?.findings ?? [] : [];
+  const inbox=useQuery({queryKey:briefingKey(project.id,actor),queryFn:()=>api<Briefing>(url+'/briefing'),enabled:observing,staleTime:15_000,refetchInterval:observing?30_000:false});
+  const keys=useQuery({queryKey:['provider-keys',actor],queryFn:()=>api<{enabled:boolean;connected:string[]}>('/builder/providers'),enabled:signed && canEdit && (coordinator||expanded)});
+  const canFix=!!keys.data?.enabled && !!keys.data.connected.length && !keys.error;
+  const silent=prefs.quiet || !inbox.data || !!inbox.error || inbox.data.quiet;
+  const all = observing && !snapshot.error ? snapshot.data?.findings ?? [] : [];
   const current = all.filter(item => item.disposition !== 'dismissed');
   const contextual = report ? current.filter(item => item.action.kind === 'report' && item.action.report === report) : current;
   const issue = selectPipIssue(contextual);
@@ -60,13 +65,13 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   const alertMessage = alertId && issue ? pipDialogue(issue, prefs.personality).text : '';
   const alertCooldown = alertId && issue ? pipDialogue(issue, prefs.personality).cooldown : 0;
   const visible = commandFindings(command, all, report);
-  const recent = snapshot.data?.activity ?? [];
+  const recent = inbox.error ? [] : inbox.data?.activity ?? [];
   const activeMilestone = snapshot.data?.milestones.find(item => item.status === 'active');
   useEffect(() => {
     if (expanded) heading.current?.focus();
   }, [expanded]);
   useEffect(() => {
-    if (prefs.quiet || expanded || coordinator || !alertId || notified.current.has(alertId)) return;
+    if (silent || expanded || coordinator || !alertId || notified.current.has(alertId)) return;
     if (Date.now() - lastAlert.current < alertCooldown) return;
     lastAlert.current = Date.now();
     notified.current.add(alertId);
@@ -74,7 +79,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
     const show = window.setTimeout(() => setAlert({ id: alertId, text: alertMessage }), 0);
     const hide = window.setTimeout(() => setAlert(undefined), 6_000);
     return () => { window.clearTimeout(show); window.clearTimeout(hide); };
-  }, [alertId, alertMessage, alertCooldown, expanded, coordinator, prefs.quiet]);
+  }, [alertId, alertMessage, alertCooldown, expanded, coordinator, silent]);
 
   function savePrefs(next: Preferences) {
     setPrefs(next);
@@ -83,7 +88,6 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   }
   function select(next: PipCommand) {
     setCommand(next); setUnknown(false);
-    if (next === 'changes' && recent[0]) localStorage.setItem(activityKey, String(Math.max(seen, recent[0].id)));
   }
   function close() { setExpanded(false); setAlert(undefined); requestAnimationFrame(() => trigger.current?.focus()); }
   function go(action: PipAction) {
@@ -130,7 +134,9 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
         {item.action.kind === 'comparison' ? 'Compare changes' : item.action.kind === 'report' ? 'Open integration report' : 'Open Coordinator'} <ArrowUpRight size={13} />
       </button>
         {fix && canEdit && item.evidence.some(e=>e.state && e.revision && e.paths?.length) &&
-          <button disabled={!!pending} onClick={()=>void mutate('Opening proposal…',async()=>{await fix(item);if(!coordinator) close();})}>Fix with Pip</button>}
+          <button disabled={!!pending || !canFix} title={canFix?'Prepare a reviewed proposal':'Connect your own provider in Builder to prepare a fix'} onClick={()=>void mutate('Opening proposal…',async()=>{await fix(item);if(!coordinator) close();})}>Fix with Pip</button>}
+        {fix && canEdit && item.evidence.some(e=>e.state && e.revision && e.paths?.length) &&
+          <button disabled={!!pending} onClick={()=>void mutate('Opening discussion…',async()=>{await fix(item,true);if(!coordinator)close();})}>Draft a team question</button>}
         {!item.disposition && <button disabled={!!pending} onClick={() => void mutate('Acknowledging…',
           () => api(url + '/findings/' + item.id, 'PUT', { disposition: 'acknowledged' }))}>Acknowledge</button>}
         {item.severity !== 'blocker' && !item.disposition && <button disabled={!!pending} onClick={() => void mutate('Dismissing…',
@@ -168,7 +174,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   </form>;
   const panel = <section className={coordinator ? 'panel pip-coordinator' : 'pip-panel'} aria-label={coordinator ? 'Project coordination' : 'Pip companion'}
     onKeyDown={event => { if (!coordinator && event.key === 'Escape') { event.stopPropagation(); close(); } }}>
-    <header className="pip-heading"><PipCharacter expression={mood} reduced={quietMotion} />
+    <header className="pip-heading">{!prefs.minimal && <PipCharacter expression={mood} reduced={quietMotion} />}
       <div><h2 ref={heading} tabIndex={-1}>{coordinator ? 'Pip Coordinator' : 'Pip'}</h2><small>{project.name}</small></div>
       {!coordinator && <button className="icon" aria-label="Close Pip" onClick={close}><X size={17} /></button>}</header>
     <form className="pip-command actions" onSubmit={event => {
@@ -220,8 +226,8 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
       </li>)}</ul>
       {snapshot.data?.tasks.length === 0 && <p className="muted">No work items yet.</p>}
     </> : command === 'changes' ? <>
-      <p>{seen ? 'Recent project activity since your last activity view.' : 'Recent recorded project activity.'}</p>
-      <ul className="pip-evidence">{recent.filter(item => item.id > seen).map(item =>
+      <p>Recorded activity since your last acknowledged briefing.</p>
+      <ul className="pip-evidence">{recent.map(item =>
         <li key={item.id}><strong>{item.actor}</strong> {activityNames[item.action]} {item.revision && <code>{item.revision.slice(0, 8)}</code>}</li>)}</ul>
       <button onClick={() => { if (!coordinator) close(); openActivity(); }}>Open project activity</button>
     </> : <>
@@ -229,6 +235,8 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
       {snapshot.data && visible.length === 0 && <p className="muted">No recorded findings match this view.</p>}
       <ul className="pip-findings">{visible.slice(0, coordinator ? 150 : 8).map(findingCard)}</ul>
     </>}
+    {report && <PipFutureState key={report} project={project.id} report={report}/>}
+    <CompanionDesk tasks={snapshot.error?[]:snapshot.data?.tasks.filter(t=>t.assignee===actor && t.status!=='done')??[]} project={project} actor={actor} signed={signed} canEdit={canEdit} go={go} state={state} quiet={prefs.quiet} activity={()=>{if(!coordinator)close();openActivity();}}/>
     <details><summary>Pip history</summary><ul className="pip-evidence">
       {snapshot.data?.history.map(item => <li key={item.id}>
         <strong>{snapshot.data.people.find(person => person.id === item.actor)?.name ?? 'Former project member'}</strong>
@@ -238,6 +246,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
     </ul></details>
     <details><summary>Pip preferences</summary><div className="stack">
       <label className="checkbox"><input type="checkbox" checked={prefs.quiet} onChange={event => savePrefs({ ...prefs, quiet: event.target.checked })} /> Quiet mode</label>
+      <label className="checkbox"><input type="checkbox" checked={!!prefs.minimal} onChange={event=>savePrefs({...prefs,minimal:event.target.checked})}/>Text-only companion</label>
       <label className="checkbox"><input type="checkbox" checked={prefs.personality} onChange={event => savePrefs({ ...prefs, personality: event.target.checked })} /> Personality</label>
       <label className="checkbox"><input type="checkbox" checked={prefs.reduced} onChange={event => savePrefs({ ...prefs, reduced: event.target.checked })} /> Reduce character motion</label>
     </div></details>
@@ -245,9 +254,9 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
   if (coordinator) return panel;
   return <div className="pip-overlay" data-reduced={quietMotion}>
     {expanded ? panel : <>
-      {alert && alert.id === alertId && !prefs.quiet && <p className="pip-bubble" role="status">{alert.text}</p>}
+      {alert && alert.id === alertId && !silent && <p className="pip-bubble" role="status">{alert.text}</p>}
       <button ref={trigger} className="pip-launcher" aria-label="Open Pip" aria-expanded={false} onClick={() => { setExpanded(true); setAlert(undefined); }}>
-        <PipCharacter expression={mood} reduced={quietMotion} />
+        {prefs.minimal ? <strong>Pip</strong> : <PipCharacter expression={mood} reduced={quietMotion} />}
         {issue && !prefs.quiet && <span className="pip-dot" aria-label="Project needs attention" />}
       </button>
     </>}

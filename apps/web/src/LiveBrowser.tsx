@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { PipSourceEvidence } from './PipContext';
 import { api } from './api';
 
 type Source = { revision: string; path: string; tag: string; line: number; snippet: string };
@@ -54,6 +55,7 @@ export function LiveBrowser({ url, revision }: { url: string; revision: string }
         return;
       }
       live.current = data;
+      setSource(undefined);
       setSession(data);
     } catch (e) {
       if (mounted.current) setError((e as Error).message);
@@ -224,6 +226,7 @@ export function LiveBrowser({ url, revision }: { url: string; revision: string }
               </code>{' '}
               · {source.revision.slice(0, 8)}
               <pre>{source.snippet}</pre>
+              <PipSourceEvidence key={source.revision+source.path} project={url.split('/')[2]} revision={source.revision} path={source.path}/>
               {/^\/projects\/[^/]+\/states\/[^/]+$/.test(url) && source.revision === revision && (
                 <a
                   href={

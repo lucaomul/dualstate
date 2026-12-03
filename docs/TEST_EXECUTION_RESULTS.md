@@ -48,3 +48,9 @@ The continuation from 139f504 passed lint, strict type checking, production buil
 28 Chromium tests passed. Two additional workflows cover team sharing and removal with separate browser sessions, and a private assistant replacement through Monaco analysis, explicit save and stale proposal rejection. The separate gVisor React smoke uses two real Git states, a combined candidate and a read-only Chromium client. Both the isolated check runner smoke and signed-user Integration Passport smoke passed. See the [runtime instructions](LIVE_PREVIEW_RUNTIME.md).
 
 The interactive gVisor smoke executed a stateful React click, observed a Vite hot update, rejected a stale session revision, enforced reader permissions and opened the combined candidate. A second Chromium process drove the DualState client, clicked the remote app, inspected its JSX file and line, and stopped the worker.
+
+## Persistent companion continuation
+
+On Node 24.22.3 the continuation passed lint, strict TypeScript checks, production builds, **80 Vitest cases across 22 files**, and **30 Chromium journeys**, with zero failures and zero skips in the final runs. The API tests use real SQLite, independent users and Git commits. The browser test follows a finding while a user is away, reopens the exact historical file, drafts an explicitly sent team question and applies a controlled-provider replacement through Monaco. Mobile Chromium covers quiet hours, scheduled analysis and versioned memory controls.
+
+The isolated check runner, team Passport, React SSR and interactive Chromium/Vite smoke scripts all passed with Docker and gVisor. The interactive smoke also queries Pip against a real inspected JSX source. Provider responses in the repair and GitHub smoke scenarios are controlled fixtures. The isolated-approval browser journey passed five additional consecutive local runs after an initial GitHub push check timed out. Both platform PR checks subsequently passed.

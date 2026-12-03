@@ -16,3 +16,5 @@ git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
 The continuation adds Team, Builder, scoped GitHub connection and publication controls, isolated React component previews, candidate requirements and a Fix with Pip draft handoff. Preserve your navigation, wordmark and design system. Review the backend changes independently before adopting either control. The original `feat/project-pip` branch remains the Pip reference.
 
 Start with two authenticated sessions, join an organization and explicitly grant the team project access. Verify a mention, a private proposal, an analyzed state commit and reader access to the combined render before connecting external accounts. [Team and Builder integration](TEAM_WORKSPACES.md)
+
+For the complete companion continuation fetch `feat/pip-persistent-companion` from the same repository. It includes the Team/Builder/interactive runtime commits as ancestors. Bind the memory editor to the server's edit permission and version, use briefing cursors returned by the API, and link findings to immutable revisions. [Persistent companion API](PIP_PERSISTENT_COMPANION.md)

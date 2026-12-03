@@ -1,0 +1,331 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { expect, it } from 'vitest';
+import { createApi } from './server.ts';
+import { CompanionStore, quietAt } from './companion-store.ts';
+import { CompanionJobs } from './companion-jobs.ts';
+import { ProjectTimeline } from './project-activity.ts';
+import type { Briefing } from '../../../packages/shared/src/companion.ts';
+import type { PipFinding } from '../../../packages/shared/src/pip.ts';
+async function session() {
+  const root = await mkdtemp(join(tmpdir(), 'ds-companion-')),
+    admin = randomBytes(32).toString('hex');
+  let api = await createApi({ root, token: admin });
+  async function call(
+    token: string,
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    url: string,
+    payload?: object,
+    status = 200,
+  ) {
+    const res = await api.inject({ method, url: '/api' + url, payload, headers: { authorization: 'Bearer ' + token } });
+    expect(res.statusCode, res.body).toBe(status);
+    return res.json();
+  }
+  const project = await call(admin, 'POST', '/projects', {
+    name: 'Contract team',
+    files: [
+      { path: 'src/session.ts', content: 'export interface Session { user: string }\n' },
+      {
+        path: 'src/view.ts',
+        content: "import type { Session } from './session';\nexport const view = (s:Session) => s.user;\n",
+      },
+    ],
+  });
+  const base = '/projects/' + project.id;
+  const enroll = (name: string, role: string) => call(admin, 'POST', base + '/members', { name, role });
+  const [a, b] = await Promise.all([enroll('Luca', 'contributor'), enroll('Shay', 'contributor')]);
+  return {
+    admin,
+    call,
+    base,
+    a,
+    b,
+    restart: async () => {
+      await api.close();
+      api = await createApi({ root, token: admin });
+    },
+    close: async () => {
+      await api.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+it('isolates private, project and team memories, checks live membership and preserves versioned edits', async () => {
+  const f = await session(),
+    { call, a, b, base, admin } = f;
+  try {
+    const note = { note: 'Check session compatibility', source: 'Contract review', days: 7, pinned: true };
+    const mine = await call(a.token, 'POST', '/pip/memories', note);
+    expect(await call(b.token, 'GET', '/pip/memories')).toEqual([]);
+    await call(b.token, 'DELETE', '/pip/memories/' + mine.id, { version: 1 }, 404);
+    await call(a.token, 'POST', '/pip/memories', note, 409);
+    await call(a.token, 'POST', '/pip/memories', { ...note, note: 'secret=' + randomBytes(16).toString('hex') }, 422);
+    const item = await call(a.token, 'POST', base + '/pip/memories', note);
+    expect((await call(b.token, 'GET', base + '/pip/memories'))[0]).toMatchObject({ id: item.id, editable: false });
+    const route = base + '/pip/memories/' + item.id;
+    await call(b.token, 'PUT', route, { ...note, version: 1 }, 403);
+    await call(a.token, 'PUT', route, { ...note, note: 'Revised decision', version: 1 });
+    await call(a.token, 'DELETE', route, { version: 1 }, 409);
+    await f.restart();
+    expect((await call(a.token, 'GET', '/pip/memories'))[0].id).toBe(mine.id);
+    await call(admin, 'DELETE', route, { version: 2 });
+    const org = '/organizations/' + (await call(a.token, 'POST', '/organizations', { name: 'Systems' })).id;
+    const team = org + '/teams/' + (await call(a.token, 'POST', org + '/teams', { name: 'Platform' })).id;
+    const invite = await call(a.token, 'POST', org + '/invitations');
+    await call(b.token, 'POST', '/organizations/join', { code: invite.code });
+    const teamNotes = team + '/pip/memories';
+    await call(a.token, 'PUT', team + '/members', { actor: b.member.id, enabled: true });
+    await call(b.token, 'POST', teamNotes, note);
+    await call(a.token, 'GET', teamNotes, undefined, 404);
+    await call(a.token, 'PUT', team + '/members', { actor: a.member.id, enabled: true });
+    expect((await call(a.token, 'GET', teamNotes))[0]).toMatchObject({ note: note.note, editable: true });
+    await call(a.token, 'PUT', team + '/members', { actor: b.member.id, enabled: false });
+    await call(b.token, 'GET', teamNotes, undefined, 404);
+    await call(admin, 'PATCH', base + '/members/' + b.member.id, { role: null });
+    await call(b.token, 'GET', base + '/pip/briefing', undefined, 404);
+    await call(b.token, 'GET', base + '/pip/memories', undefined, 404);
+    await call(a.token, 'DELETE', '/pip/memories/' + mine.id, { version: 1 });
+  } finally {
+    await f.close();
+  }
+});
+
+it('collects actual cross-state dependency evidence while the reader is away and preserves personal acknowledgments after restart', async () => {
+  const f = await session(),
+    { call, base, a, b, admin } = f;
+  try {
+    const p = base + '/pip/briefing';
+    const left = await call(a.token, 'POST', base + '/states', { name: 'Contract', owner: 'Shay' });
+    const right = await call(b.token, 'POST', base + '/states', { name: 'Consumer', owner: 'Luca' });
+    const prior: Briefing = await call(a.token, 'GET', p);
+    await call(a.token, 'PUT', p + '/acknowledge', prior.through);
+    const src = await call(b.token, 'PUT', base + '/states/' + left.id + '/file', {
+      path: 'src/session.ts',
+      revision: left.head,
+      content: 'export interface Session { user: number }\n',
+    });
+    const consumer = await call(a.token, 'PUT', base + '/states/' + right.id + '/file', {
+      path: 'src/view.ts',
+      revision: right.head,
+      content: "import type {Session} from './session';\nexport const view=(s:Session):string=>s.user.toUpperCase();\n",
+    });
+    await expect
+      .poll(
+        async () => {
+          const inbox: Briefing = await call(b.token, 'GET', p);
+          return inbox.events.some(
+            (e) => e.finding.rule === 'dependency' && e.finding.evidence.every((v) => v.source === 'impact'),
+          );
+        },
+        { timeout: 20000 },
+      )
+      .toBe(true);
+    await f.restart();
+    const unread: Briefing = await call(a.token, 'GET', p);
+    const hit = unread.events.find(
+      (x) => x.finding.rule === 'dependency' && x.finding.evidence.every((e) => e.source === 'impact'),
+    )!;
+    expect(hit.finding).toMatchObject({
+      action: { kind: 'comparison' },
+      severity: 'warning',
+      evidence: [
+        expect.objectContaining({ state: left.id, revision: src.revision, paths: ['src/session.ts'] }),
+        expect.objectContaining({ state: right.id, revision: consumer.revision, paths: ['src/view.ts'] }),
+      ],
+    });
+    expect(unread.activity.map((x) => x.actor)).toEqual(expect.arrayContaining(['Shay', 'Luca']));
+    await call(admin, 'PATCH', base + '/members/' + a.member.id, { role: 'reader' });
+    await call(a.token, 'PUT', p + '/acknowledge', { ...unread.through, event: unread.through.event + 500 }, 409);
+    await call(a.token, 'PUT', p + '/acknowledge', unread.through);
+    expect((await call(a.token, 'GET', p)).events).toEqual([]);
+    expect((await call(b.token, 'GET', p)).events.length).toBeGreaterThan(0);
+    await call(a.token, 'PUT', p + '/policy', { start: 22, end: 7, snooze: Date.now() + 60_000 });
+    expect((await call(a.token, 'GET', p)).quiet).toBe(true);
+    expect((await call(b.token, 'GET', p)).policy.snooze).toBe(0);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it('runs a revision-bound scheduled check after restart, rejects moved states and revoked grants, and scopes cancellation', async () => {
+  const f = await session(),
+    { call, base, a, b, admin } = f;
+  try {
+    const state = await call(a.token, 'POST', base + '/states', { name: 'Checks', owner: 'Luca' });
+    const head = await call(a.token, 'PUT', base + '/states/' + state.id + '/file', {
+      revision: state.head,
+      path: 'bad.ts',
+      content: 'export const answer: number = "bad";',
+    });
+    const url = base + '/pip/jobs',
+      jobInput = { state: state.id, revision: head.revision };
+    const first = await call(a.token, 'POST', url, { ...jobInput, delaySeconds: 1 });
+    expect(await call(a.token, 'POST', url, jobInput)).toEqual(first);
+    await call(b.token, 'DELETE', url + '/' + first.id, undefined, 404);
+    await f.restart();
+    await expect.poll(async () => (await call(a.token, 'GET', url))[0]?.status, { timeout: 12000 }).toBe('complete');
+    const finished = (await call(a.token, 'GET', url))[0];
+    expect(finished.revision).toBe(head.revision);
+    expect(finished.analysis).toContainEqual(expect.objectContaining({ path: 'bad.ts', code: 2322 }));
+    expect(
+      (await call(a.token, 'GET', url + '/' + first.id + '/history')).map((x: { status: string }) => x.status),
+    ).toEqual(['queued', 'running', 'complete']);
+    const cancelled = await call(a.token, 'POST', url, { ...jobInput, delaySeconds: 45 });
+    await call(a.token, 'DELETE', url + '/' + cancelled.id);
+    await call(b.token, 'POST', url, { ...jobInput, delaySeconds: 1 });
+    await call(admin, 'PATCH', base + '/members/' + b.member.id, { role: 'reader' });
+    await expect.poll(async () => (await call(b.token, 'GET', url))[0]?.detail, { timeout: 6000 }).toContain('revoked');
+    await call(b.token, 'POST', url, jobInput, 403);
+    const stale = await call(a.token, 'POST', url, { ...jobInput, delaySeconds: 1 });
+    await call(a.token, 'PUT', base + '/states/' + state.id + '/file', {
+      revision: head.revision,
+      path: 'bad.ts',
+      content: 'export const answer=42;',
+    });
+    await expect
+      .poll(async () => (await call(a.token, 'GET', url)).find((x: { id: string }) => x.id === stale.id)?.detail, {
+        timeout: 6000,
+      })
+      .toContain('changed');
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it('deduplicates evidence by material revision, clears expired pinned notes and paginates without skipping intervening events', () => {
+  let now = Date.now();
+  const store = new CompanionStore(':memory:', () => now),
+    timeline = new ProjectTimeline(':memory:');
+  try {
+    const note = { note: 'Stable API', source: 'Release meeting', days: 7, pinned: true, revision: null };
+    store.save('personal', 'test', 'test', note);
+    const sample: PipFinding = {
+      id: 'a',
+      rule: 'overlap',
+      ruleId: 'r',
+      version: 1,
+      severity: 'warning',
+      conclusion: 'overlap',
+      action: { kind: 'coordination' },
+      recommendation: 'Compare',
+      evidence: [
+        {
+          source: 'git',
+          entity: 'a',
+          project: 'p',
+          label: 'State',
+          revision: 'a',
+          observedAt: 'first',
+          status: 'verified',
+        },
+      ],
+    };
+    for (let i = 0; i < 32; i++) {
+      const observed = { ...sample, evidence: [{ ...sample.evidence[0], revision: String(i) }] };
+      store.record('p', [observed]);
+      store.record('p', [
+        { ...observed, disposition: 'dismissed', evidence: [{ ...observed.evidence[0], observedAt: 'later' }] },
+      ]);
+      timeline.add({ project: 'p', actor: 'a', action: 'state_created' });
+    }
+    const page = store.briefing('p', 'user', timeline);
+    expect(page.more).toBe(true);
+    expect(page.events).toHaveLength(25);
+    expect(page.events.every((e) => !e.finding.disposition)).toBe(true);
+    store.acknowledge('p', 'user', page.through.event, page.through.activity, timeline);
+    expect(store.briefing('p', 'user', timeline).events).toHaveLength(7);
+    expect(store.briefing('other', 'user', timeline).events).toHaveLength(0);
+    now += 8 * 86_400_000;
+    store.clean();
+    expect(store.memories('personal', 'test')).toEqual([]);
+    now += 30 * 86_400_000;
+    store.clean();
+    expect(store.briefing('p', 'user', timeline).events).toHaveLength(0);
+  } finally {
+    timeline.close();
+    store.db.close();
+  }
+});
+it.each([
+  [22, 7, 23, true],
+  [22, 7, 6, true],
+  [22, 7, 7, false],
+  [9, 17, 12, true],
+  [9, 17, 17, false],
+  [9, 9, 9, false],
+])('evaluates quiet hours %s to %s at %s UTC', (start, end, hour, expected) => {
+  expect(quietAt({ start: Number(start), end: Number(end), snooze: 0 }, Date.UTC(2026, 1, 1, Number(hour)))).toBe(
+    expected,
+  );
+});
+it('recovers abandoned local worker leases and audits the terminal interruption after bounded retries', () => {
+  const store = new CompanionStore(':memory:');
+  try {
+    const job = new CompanionJobs(store.db).schedule('p', 'x', 's', 'r', Date.now(), {
+      actor: 'x',
+      kind: 'local-member',
+      expires: Date.now() + 99999,
+    });
+    store.db.prepare("UPDATE companion_jobs SET status='running',attempts=1 WHERE id=?").run(job.id);
+    const recovered = new CompanionJobs(store.db);
+    expect(recovered.list('p', 'x')[0].status).toBe('queued');
+    store.db.prepare("UPDATE companion_jobs SET status='running',attempts=3 WHERE id=?").run(job.id);
+    expect(new CompanionJobs(store.db).list('p', 'x')[0].status).toBe('failed');
+  } finally {
+    store.db.close();
+  }
+});
+
+it('stops work when its authorization changes during execution and records no completed evidence', async () => {
+  const store = new CompanionStore(':memory:');
+  try {
+    const queue = new CompanionJobs(store.db);
+    queue.schedule('project', 'user', 'state', 'sha', Date.now(), {
+      kind: 'local-member',
+      actor: 'user',
+      expires: Date.now() + 60_000,
+    });
+    let authorized = true;
+    const run = queue.tick(
+      () => authorized,
+      async (_job, signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { summary: 'No longer authorized', diagnostics: [] };
+      },
+    );
+    authorized = false;
+    await run;
+    expect(queue.list('project', 'user')[0]).toMatchObject({ status: 'failed', analysis: null });
+    expect(queue.list('project', 'user')[0].detail).toContain('revoked');
+  } finally {
+    store.db.close();
+  }
+});
+
+it('keeps content out of the memory audit and honors source retention when a note is deleted', () => {
+  const store = new CompanionStore(':memory:');
+  try {
+    const input = {
+      note: 'Private development preference',
+      source: 'Personal review',
+      pinned: false,
+      days: 7,
+      revision: null,
+    };
+    const row = store.save('personal', 'space', 'owner', input);
+    store.save('personal', 'space', 'owner', { ...input, pinned: true }, { id: row.id, version: 1, moderate: false });
+    store.remove('personal', 'space', 'owner', row.id, 2, false);
+    const audit = store.history('personal', 'space');
+    expect(audit.map((e) => e.action)).toEqual(['deleted', 'updated', 'created']);
+    expect(JSON.stringify(audit)).not.toContain(input.note);
+    expect(store.history('team', 'space')).toEqual([]);
+  } finally {
+    store.db.close();
+  }
+});

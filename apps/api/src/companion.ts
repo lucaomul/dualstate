@@ -1,0 +1,263 @@
+import { createHash } from 'node:crypto';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { CompanionMemory } from '../../../packages/shared/src/companion.ts';
+import type { PipSnapshot } from '../../../packages/shared/src/pip.ts';
+import type { WorkspaceMembers } from './access.ts';
+import { InputError } from './git.ts';
+import type { Workspace } from './workspace.ts';
+import type { ProjectTimeline } from './project-activity.ts';
+import type { SupabaseAuth } from './supabase-auth.ts';
+import type { AnalysisQueue } from './jobs.ts';
+import { CompanionStore } from './companion-store.ts';
+import { CompanionJobs, type WatchGrant } from './companion-jobs.ts';
+
+const id = z.uuid(),
+  revision = z.string().regex(/^[0-9a-f]{40}$/);
+const fields = z.object({
+  note: z.string().trim().min(1).max(600),
+  source: z.string().trim().min(1).max(180),
+  pinned: z.boolean().default(false),
+  days: z.union([z.literal(7), z.literal(30), z.literal(90)]).default(30),
+  state: id.optional(),
+  revision: revision.nullable().default(null),
+});
+const version = z.number().int().positive();
+function owner(req: FastifyRequest) {
+  const identity =
+    req.principal?.kind === 'supabase'
+      ? [req.principal.identity.issuer, req.principal.identity.subject]
+      : ['local', req.access!.actor.id];
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+interface Options {
+  store: CompanionStore;
+  timeline: ProjectTimeline;
+  members: WorkspaceMembers;
+  workspace: Workspace;
+  analysis: AnalysisQueue;
+  snapshot: (project: string, actor: string) => Promise<PipSnapshot>;
+  requireRole: (req: FastifyRequest, project: string, role: 'reader' | 'contributor') => void;
+  localToken?: string;
+  supabase?: SupabaseAuth;
+}
+export function companionRoutes(api: FastifyInstance, o: Options) {
+  const { store, timeline, members, workspace } = o,
+    jobs = new CompanionJobs(store.db);
+  const adminEpoch = createHash('sha256')
+    .update('Pip scheduled analysis:' + (o.localToken ?? 'local-loopback'))
+    .digest('hex');
+  function grant(req: FastifyRequest): WatchGrant {
+    const principal = req.principal!,
+      actor = req.access!.actor.id;
+    const expires = Date.now() + 86_400_000;
+    if (principal.kind === 'supabase')
+      return {
+        kind: principal.kind,
+        actor,
+        issuer: principal.identity.issuer,
+        subject: principal.identity.subject,
+        expires: Math.min(expires, principal.identity.expiresAt),
+      };
+    return {
+      kind: principal.kind,
+      actor,
+      expires,
+      epoch: principal.kind === 'local-admin' ? adminEpoch : members.sessionEpoch(actor),
+    };
+  }
+  function allowed(g: WatchGrant, project: string) {
+    if (g.kind === 'local-admin') return !o.supabase && g.epoch === adminEpoch;
+    if (g.kind === 'local-member' && (o.supabase || !o.localToken || members.sessionEpoch(g.actor) !== g.epoch))
+      return false;
+    if (g.kind === 'supabase') {
+      if (!o.supabase || g.issuer !== o.supabase.issuer || !g.subject) return false;
+      const identity = { issuer: g.issuer, subject: g.subject, expiresAt: g.expires };
+      if (o.supabase.isAdministrator(identity)) return g.actor === 'supabase:' + g.subject;
+      if (members.findExternal(identity)?.id !== g.actor) return false;
+    }
+    const role = members.session({ id: g.actor, name: '' }).roles[project];
+    return role === 'maintainer' || role === 'contributor';
+  }
+  let processing: Promise<void> | undefined;
+  let cleanup = 0;
+  async function tick() {
+    if (Date.now() > cleanup) {
+      store.clean();
+      jobs.clean();
+      cleanup = Date.now() + 3600_000;
+    }
+    await store.collect(async (project) => (await o.snapshot(project, '')).findings);
+    await jobs.tick(allowed, async (job, signal, check) => {
+      const target = await workspace.analysisTarget(job.project, job.state);
+      if (target.revision !== job.revision) throw new InputError('The selected state changed before analysis', 409);
+      check();
+      const cached = o.analysis.latest(job.project, job.state, job.revision);
+      const report =
+        cached?.status === 'complete' && cached.report
+          ? cached.report
+          : await workspace.runAnalysis(job.project, target.base, job.revision, signal);
+      check();
+      if ((await workspace.analysisTarget(job.project, job.state)).revision !== job.revision)
+        throw new InputError('The state changed during analysis', 409);
+      return {
+        summary:
+          report.changed.length +
+          ' changed files, ' +
+          report.diagnostics.length +
+          ' compiler diagnostics, ' +
+          report.unsupported.length +
+          ' unsupported paths',
+        diagnostics: report.diagnostics.slice(0, 20),
+      };
+    });
+  }
+  const timer = setInterval(() => {
+    if (!processing)
+      processing = tick()
+        .catch(() => {
+          console.error('Pip worker cycle interrupted');
+        })
+        .finally(() => {
+          processing = undefined;
+        });
+  }, 500);
+  timer.unref();
+  api.addHook('preClose', async () => {
+    clearInterval(timer);
+    await processing;
+  });
+  const base = '/api/projects/:project/pip';
+  const projectId = (req: FastifyRequest) => z.object({ project: id }).parse(req.params).project;
+  function location(req: FastifyRequest, scope: CompanionMemory['scope']) {
+    if (scope === 'personal') {
+      if (!req.access?.membershipEnabled) throw new InputError('Sign in to store private memories', 409);
+      return { space: owner(req), moderate: false };
+    }
+    if (scope === 'team') {
+      const { org, team } = z.object({ org: id, team: id }).parse(req.params);
+      if (!members.organizations.isTeamMember(org, team, req.access!.actor.id))
+        throw new InputError('Team not found', 404);
+      return {
+        space: org + '/' + team,
+        moderate:
+          members.organizations.isOwner(org, req.access!.actor.id) ||
+          members.organizations.isAdmin(org, req.access!.actor.id),
+      };
+    }
+    const project = projectId(req);
+    workspace.requireProjectAccess(project);
+    o.requireRole(req, project, req.method === 'GET' ? 'reader' : 'contributor');
+    return { space: project, moderate: req.access!.admin || req.access!.roles[project] === 'maintainer' };
+  }
+  for (const [scope, path] of [
+    ['personal', '/api/pip/memories'],
+    ['project', base + '/memories'],
+    ['team', '/api/organizations/:org/teams/:team/pip/memories'],
+  ] as const) {
+    const config = { config: { companionAccount: scope !== 'project' } };
+    api.get(path + '/history', config, (req) => store.history(scope, location(req, scope).space));
+    api.get(path, config, (req) => {
+      const { space, moderate } = location(req, scope);
+      return store.memories(scope, space).map((row) => ({
+        ...row,
+        editable:
+          (moderate || row.owner === owner(req)) &&
+          (scope !== 'project' || req.access!.admin || req.access!.roles[space] !== 'reader'),
+      }));
+    });
+    async function save(req: FastifyRequest, edit: boolean) {
+      const { space, moderate } = location(req, scope);
+      const data = (edit ? fields.extend({ version }).strict() : fields.strict()).parse(req.body);
+      const memoryId = edit ? z.object({ memory: id }).parse(req.params).memory : undefined;
+      const existing = memoryId && store.memories(scope, space).find((row) => row.id === memoryId);
+      const preserved = existing && !data.state && existing.revision === data.revision;
+      if ((data.revision || data.state) && !preserved) {
+        if (scope !== 'project' || !data.revision || !data.state)
+          throw new InputError('Select a project state for a revision-linked memory', 422);
+        if ((await workspace.analysisTarget(space, data.state)).revision !== data.revision)
+          throw new InputError('The source revision changed', 409);
+        o.requireRole(req, space, 'contributor');
+      }
+      return store.save(
+        scope,
+        space,
+        owner(req),
+        data,
+        edit
+          ? {
+              id: z.object({ memory: id }).parse(req.params).memory,
+              version: z.object({ version }).parse(req.body).version,
+              moderate,
+            }
+          : undefined,
+      );
+    }
+    api.post(path, config, (req) => save(req, false));
+    api.put(path + '/:memory', config, (req) => save(req, true));
+    api.delete(path + '/:memory', config, (req) => {
+      const { space, moderate } = location(req, scope);
+      store.remove(
+        scope,
+        space,
+        owner(req),
+        z.object({ memory: id }).parse(req.params).memory,
+        z.object({ version }).parse(req.body).version,
+        moderate,
+      );
+      return { removed: true };
+    });
+  }
+  api.get(base + '/briefing', (req) => {
+    const p = projectId(req);
+    workspace.requireProjectAccess(p);
+    return store.briefing(p, owner(req), timeline);
+  });
+  const preference = { config: { readerPreference: true } };
+  api.put(base + '/briefing/acknowledge', preference, (req) => {
+    const p = projectId(req);
+    workspace.requireProjectAccess(p);
+    const { event, activity } = z
+      .object({ event: z.number().int().nonnegative(), activity: z.number().int().nonnegative() })
+      .parse(req.body);
+    store.acknowledge(p, owner(req), event, activity, timeline);
+    return { acknowledged: true };
+  });
+  api.put(base + '/briefing/policy', preference, (req) => {
+    const p = projectId(req);
+    workspace.requireProjectAccess(p);
+    const hour = z.number().int().min(0).max(23);
+    const { start, end, snooze } = z
+      .object({
+        start: hour,
+        end: hour,
+        snooze: z
+          .number()
+          .int()
+          .min(0)
+          .max(Date.now() + 7 * 86_400_000),
+      })
+      .parse(req.body);
+    store.policy(p, owner(req), { start, end, snooze });
+    return { start, end, snooze };
+  });
+  api.get(base + '/jobs', (req) => jobs.list(projectId(req), owner(req)));
+  api.get(base + '/jobs/:job/history', (req) =>
+    jobs.history(projectId(req), owner(req), z.object({ job: id }).parse(req.params).job),
+  );
+  api.post(base + '/jobs', async (req) => {
+    const p = projectId(req);
+    const data = z
+      .object({ state: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0) })
+      .strict()
+      .parse(req.body);
+    if ((await workspace.analysisTarget(p, data.state)).revision !== data.revision)
+      throw new InputError('The selected revision changed', 409);
+    o.requireRole(req, p, 'contributor');
+    return jobs.schedule(p, owner(req), data.state, data.revision, Date.now() + data.delaySeconds * 1000, grant(req));
+  });
+  api.delete(base + '/jobs/:job', preference, (req) => {
+    jobs.cancel(projectId(req), owner(req), z.object({ job: id }).parse(req.params).job);
+    return { cancelled: true };
+  });
+}
