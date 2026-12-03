@@ -9,6 +9,7 @@ import { CandidateChecks } from './CandidateChecks';
 import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
 import { FileVersions } from './FileVersions';
+import { GitHubImport, GitHubProject, GitHubPublish } from './GitHub';
 import { FolderImport } from './FolderImport';
 import { ConflictReview } from './ConflictReview';
 import { OperationsPanel } from './OperationsPanel';
@@ -220,7 +221,8 @@ export function App() {
     navigate({ ...current, project: project?.id, report });
   }
   function openFile(id: string, path: string) { navigate({ page: 'Code Studio', project: project?.id, state: id, file: path || undefined }); }
-  function setStateId(id: string) { navigate({ page, project: project?.id, state: id }); }
+  function setStateId(id: string) { navigate({ page, project: project?.id, state: id,
+    preview: location.preview, split: location.split, shared: location.shared, testing: id !== 'stable' && location.testing }); }
   function setSelectedFile(path: string) { navigate({ ...location, project: project?.id, state: stateId || state?.id || 'stable', file: path || undefined }); }
   function analyzeState() {
     if (!project || !state || !canEdit) return;
@@ -420,8 +422,10 @@ export function App() {
         </div>}
         {page === 'Project Overview' && project && <div className="stack"><Panel title={project.name} extra={<code>main · {short(project.stable)}</code>}>
           {project.origin && <p>Source <a className="link" href={project.origin.url} target="_blank" rel="noreferrer">{project.origin.url}</a> <code>{project.origin.branch}</code></p>}
+          {project.githubUpdate && <Notice>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</Notice>}
           <div className="actions"><button onClick={() => go('Independent States')}>Manage development states</button><button onClick={() => go('Activity')}>View project activity</button></div>
-        </Panel></div>}
+        </Panel>{project.github && access.data?.admin && <GitHubProject key={project.id} project={project}
+          owner={access.data.actor.name} theme={theme} changed={refresh} open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
         </div> : page === 'Sources & Imports' && access.data?.admin ? <div className="source-layout">
           <SourceChoices selected={sourceMode} select={showSource} />
           {(sourceMode === 'create' || sourceMode === 'archive') && <Panel title={sourceMode === 'archive' ? 'Import a ZIP archive' : 'Create a project'}>
@@ -435,7 +439,9 @@ export function App() {
               {sourceMode === 'archive' && <p className="muted">Choose an archive containing UTF-8 source files. For individual uploads, use Code Studio.</p>}
             </form>
           </Panel>}
-          {sourceMode === 'git' && <Panel title="Import a Git repository">
+          {sourceMode === 'git' && <div className="stack"><GitHubImport imported={async created => {
+            await refresh(); navigate({ page: 'Project Overview', project: created.id });
+          }} /><Panel title="Import a public Git repository">
             <form className="form" onSubmit={importProject}>
               <label>Imported project name<input name="name" required maxLength={80} /></label>
               <label>Public repository URL<input name="url" type="url" placeholder="https://github.com/owner/repository" required maxLength={250} /></label>
@@ -443,7 +449,7 @@ export function App() {
               <button className="primary" disabled={!!busy}><GitBranch size={16} /> Import Git snapshot</button>
               <p className="muted">Imports one public branch from GitHub.com or GitLab.com at its current commit. Symlinks and submodules are excluded.</p>
             </form>
-          </Panel>}
+          </Panel></div>}
           {sourceMode === 'folder' && <Panel title="Import a local folder"><FolderImport created={async created => {
             await refresh(); navigate({ page: 'Independent States', project: created.id });
           }} /></Panel>}
@@ -502,9 +508,9 @@ export function App() {
       </div> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
-          state={stateId === 'stable' ? undefined : state} selected={state || stateId === 'stable' ? selectedFile : ''} select={setSelectedFile} refresh={refresh} canEdit={canEdit} identity={identity} theme={theme} shared={Boolean(location.shared)} preview={Boolean(location.preview)} testing={Boolean(location.testing)}
+          state={stateId === 'stable' ? undefined : state} selected={state || stateId === 'stable' ? selectedFile : ''} select={setSelectedFile} refresh={refresh} canEdit={canEdit} identity={identity} theme={theme} shared={Boolean(location.shared)} preview={Boolean(location.preview)} split={Boolean(location.split)} testing={Boolean(location.testing)}
           setMode={(mode, file) => navigate({ ...location, project: project.id, state: stateId || state?.id || 'stable',
-            shared: mode === 'shared', preview: mode === 'preview', testing: mode === 'tests', file })} />
+            shared: mode === 'shared' || mode === 'shared-split', preview: mode === 'preview', split: mode === 'split' || mode === 'shared-split', testing: mode === 'tests', file })} />
       </div> : page === 'Impact Intelligence' ? <div className="stack">
         <Panel title="Analyze a state"><div className="actions"><StateSelector project={{ ...project, states: liveStates }} value={state?.id ?? ''} select={setStateId} /><button className="primary" disabled={!state || !canEdit || !!busy || !!activeJob} onClick={analyzeState}><Play size={15} /> Run Analysis</button></div></Panel>
         {impact && state && <ImpactView impact={impact} theme={theme} open={path => openFile(state.id, path)} />}
@@ -568,6 +574,8 @@ export function App() {
             </Suspense>}
           </>}
 
+          {page === 'Integration Sandbox' && <GitHubPublish key={integration.id} project={project}
+            integration={integration} admin={access.data?.admin === true} changed={refresh} />}
           {integration.states.some(row => row.paths) && <ul className="file-list">{integration.states.filter(row => row.paths).flatMap(row =>
             row.paths!.map(path => <li key={row.id + path}><code>{path}</code> · {short(row.head)}</li>))}</ul>}
           {integration.conflicts.length > 0 && <Changes changes={integration.conflicts.map(path => ({ path, status: 'U' }))} />}
@@ -774,9 +782,9 @@ function ImpactView({ impact, open, theme }: { impact: Impact; open?: (path: str
   </div>;
 }
 
-function Studio({ project, state, selected, select, refresh, canEdit, identity, theme, shared, preview, testing, setMode }: {
+function Studio({ project, state, selected, select, refresh, canEdit, identity, theme, shared, preview, split, testing, setMode }: {
   project: Project; state?: State; selected: string; select: (path: string) => void; refresh: () => Promise<unknown>; canEdit: boolean;
-  identity?: string; theme: string; shared: boolean; preview: boolean; testing: boolean; setMode: (mode: 'edit' | 'shared' | 'preview' | 'tests', file: string) => void;
+  identity?: string; theme: string; shared: boolean; preview: boolean; split: boolean; testing: boolean; setMode: (mode: 'edit' | 'shared' | 'preview' | 'split' | 'shared-split' | 'tests', file: string) => void;
 }) {
   const id = state?.id ?? 'stable';
   const editable = Boolean(canEdit && state && !state.archived);
@@ -793,6 +801,10 @@ function Studio({ project, state, selected, select, refresh, canEdit, identity, 
   const [explorerWidth, setExplorerWidth] = useState(() => {
     const saved = Number(localStorage.getItem('dualstate-explorer-width'));
     return saved >= 165 && saved <= 340 ? saved : 225;
+  });
+  const [codeWidth, setCodeWidth] = useState(() => {
+    const saved = Number(localStorage.getItem('dualstate-split-width'));
+    return saved >= 30 && saved <= 70 ? saved : 52;
   });
   const [uploadError, setUploadError] = useState('');
   const drafts = useRef(new Map<string, EditorDraft>());
@@ -895,19 +907,23 @@ function Studio({ project, state, selected, select, refresh, canEdit, identity, 
         {tabs.length > 1 && <button className="icon" aria-label={'Close tab for ' + path} onClick={() => closeTab(path)}><X size={13} /></button>}
       </div>)}</div>
       <div className="studio-mode actions" role="group" aria-label="Studio view">
-        <button aria-pressed={!showingShared && !preview && !testing} onClick={() => setMode('edit', active)}>Local draft</button>
-        {canShare && <button aria-pressed={showingShared} onClick={() => setMode('shared', active)}><Users size={15} /> Shared editing</button>}
-        <button aria-pressed={preview} onClick={() => setMode('preview', active)}>Preview app</button>
+        <button aria-pressed={!preview && !split && !testing} onClick={() => setMode(showingShared ? 'shared' : 'edit', active)}>Code</button>
+        <button aria-label="Preview app" aria-pressed={preview} onClick={() => setMode('preview', active)}>Preview</button>
+        <button aria-pressed={split} onClick={() => setMode(showingShared ? 'shared-split' : 'split', active)}>Split</button>
         {state && <button aria-pressed={testing} onClick={() => setMode('tests', active)}>Run tests</button>}
       </div>
-      {testing && state ? <StateChecks key={head} url={url} revision={head} writable={editable} /> : preview ? <Suspense fallback={<p className="muted">Opening preview…</p>}>
-        <ApplicationPreview current={{ label: state?.name ?? 'Stable', url, revision: head }} alternatives={[
-          ...(state ? [{ label: 'Stable', url: stateUrl(project.id, 'stable'), revision: project.stable }] : []),
-          ...project.states.filter(row => row.id !== id && !row.archived).map(row => ({
-            label: row.name, url: stateUrl(project.id, row.id), revision: row.head,
-          })),
-        ]} />
-      </Suspense> : showingShared ? <Suspense fallback={<p className="muted">Loading shared editor…</p>}>
+      {(split || (!preview && !testing)) && canShare && <div className="editor-source actions" role="group" aria-label="Editing mode">
+        <button aria-pressed={!showingShared} onClick={() => setMode(split ? 'split' : 'edit', active)}>Local draft</button>
+        <button aria-pressed={showingShared} onClick={() => setMode(split ? 'shared-split' : 'shared', active)}><Users size={15} /> Shared editing</button>
+      </div>}
+      {split && <label className="split-width">Code pane width
+        <input type="range" min={30} max={70} value={codeWidth} onChange={event => {
+          setCodeWidth(event.target.valueAsNumber); localStorage.setItem('dualstate-split-width', event.target.value);
+        }} aria-valuetext={codeWidth + '% code'} />
+      </label>}
+      <div className={split ? 'studio-split' : undefined} style={split ? { '--code-share': codeWidth + 'fr', '--preview-share': (100 - codeWidth) + 'fr' } as CSSProperties : undefined}>
+      {!preview && <div className="studio-code">
+      {testing && state ? <StateChecks key={head} url={url} revision={head} writable={editable} /> : showingShared ? <Suspense fallback={<p className="muted">Loading shared editor…</p>}>
         <SharedEditor key={identity + ':' + active + ':' + editable} url={url + '/collaboration/document'} path={active}
           identity={identity!} writable={editable} theme={theme} saved={refresh} />
       </Suspense> : <>
@@ -927,7 +943,16 @@ function Studio({ project, state, selected, select, refresh, canEdit, identity, 
           client.setQueryData(['file', url, file.path, file.revision], file);
           if (isNew) setNewFiles(current => current.filter(row => row.path !== file.path));
           await refresh();
-        }} /> : <p className="muted">Opening source…</p> : <p className="muted">Open or create a source file.</p>}</>}
+        }} /> : <p className="muted">Opening source…</p> : <p className="muted">Open or create a source file.</p>}</>}</div>}
+      {(preview || split) && <Suspense fallback={<p className="muted">Opening preview…</p>}>
+        <ApplicationPreview current={{ label: state?.name ?? 'Stable', url, revision: head, branch: state?.branch ?? 'main', owner: state?.owner }} alternatives={[
+          ...(state ? [{ label: 'Stable', url: stateUrl(project.id, 'stable'), revision: project.stable, branch: 'main' }] : []),
+          ...project.states.filter(row => row.id !== id && !row.archived).map(row => ({
+            label: row.name, url: stateUrl(project.id, row.id), revision: row.head, branch: row.branch, owner: row.owner,
+          })),
+        ]} />
+      </Suspense>}
+      </div>
     </section>
   </div>;
 }

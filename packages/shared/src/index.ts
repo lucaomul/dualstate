@@ -10,7 +10,18 @@ export interface State {
   archived?: boolean;
 }
 export interface ProjectOrigin { url: string; branch: string; revision: string }
-export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin }
+export interface GitHubRepository { id: number; name: string; private: boolean; defaultBranch: string }
+export interface GitHubBranch { name: string; revision: string }
+export interface GitHubPage<T> { items: T[]; more: boolean }
+export interface GitHubComparison {
+  revision: string;
+  stable: string;
+  previous: string;
+  commonBase?: string;
+  commits: StateCommit[];
+  changes: Change[];
+}
+export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin; github?: boolean; githubUpdate?: { revision: string; receivedAt: string } }
 export interface SourceFile { path: string; content: string; revision: string }
 export interface Impact {
   changed: string[];
@@ -30,6 +41,9 @@ export interface ConflictDetail {
 export type ConflictResolution =
   | { path: string; content: string }
   | { path: string; use: 'candidate' | 'incoming' | 'delete' };
+export interface GitHubPublication {
+  number: number; url: string; branch: string; revision: string; state: 'open' | 'closed' | 'merged'; at: string;
+}
 export interface Integration {
   id: string;
   stable: string;
@@ -43,6 +57,7 @@ export interface Integration {
   tests: 'unavailable';
   approved: boolean;
   approval?: IntegrationApproval;
+  publication?: GitHubPublication;
   reviews?: IntegrationReview[];
   notes: { text: string; at: string; actor?: IntegrationApproval['actor'] }[];
 }
@@ -136,6 +151,10 @@ export interface SharedDocument {
   people: WorkspacePresence[];
 }
 
+export type PreviewRuntimeAvailability = { revision: string } & (
+  | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
+  | { runtime: null; status: 'unsupported' }
+);
 export interface ApplicationPreview {
   revision: string;
   entry: string;

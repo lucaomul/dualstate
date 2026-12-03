@@ -45,24 +45,57 @@ export async function git(cwd: string, ...args: string[]) {
   return stdout;
 }
 
-export async function fetchRemote(cwd: string, url: string, branch: string) {
+const networkConfig = [
+  '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+  '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true',
+  '-c', 'http.lowSpeedLimit=1024', '-c', 'http.lowSpeedTime=10',
+  '-c', 'gc.auto=0',
+];
+
+function networkEnvironment(url: string, credential?: string) {
+  if (credential && !/^https:\/\/github\.com\/[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+\.git$/i.test(url)) {
+    throw new InputError('GitHub credentials require the canonical GitHub repository URL');
+  }
+  const authorization = credential && Buffer.from('x-access-token:' + credential).toString('base64');
+  const authConfig = authorization ? {
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraHeader',
+    GIT_CONFIG_VALUE_0: 'Authorization: Basic ' + authorization,
+  } : {};
   const { HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy, CODEX_PROXY_CERT } = process.env;
-  await execute('prlimit', ['--fsize=67108864', '--cpu=25', '--', 'git', ...gitConfig,
-    '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-    '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true',
-    '-c', 'http.lowSpeedLimit=1024', '-c', 'http.lowSpeedTime=10',
-    '-c', 'fetch.fsckObjects=true', '-c', 'fetch.unpackLimit=1', '-c', 'gc.auto=0',
-    'fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
-    url, 'refs/heads/' + branch + ':refs/heads/main',
-  ], {
-    cwd, timeout: 35_000, maxBuffer: 64 * 1024,
-    env: { ...gitEnvironment(), HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy,
-      GIT_SSL_CAINFO: CODEX_PROXY_CERT, GIT_ALLOW_PROTOCOL: 'https' },
+  return { ...gitEnvironment(), ...authConfig, HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy,
+    GIT_SSL_CAINFO: CODEX_PROXY_CERT, GIT_ALLOW_PROTOCOL: 'https' };
+}
+
+async function networkGit(cwd: string, url: string, credential: string | undefined, ...args: string[]) {
+  await execute('prlimit', ['--fsize=67108864', '--cpu=25', '--', 'git', ...gitConfig, ...networkConfig, ...args], {
+    cwd, timeout: 35_000, maxBuffer: 64 * 1024, env: networkEnvironment(url, credential),
   });
 }
 
-export async function tree(repo: string, rev: string) {
-  const output = await git(repo, 'ls-tree', '-rlz', rev);
+export async function fetchRemote(cwd: string, url: string, branch: string, credential?: string, depth: 1 | 32 = 1) {
+  await networkGit(cwd, url, credential,
+    '-c', 'fetch.fsckObjects=true', '-c', 'fetch.unpackLimit=1',
+    'fetch', '--depth=' + depth, '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
+    url, 'refs/heads/' + branch + ':refs/heads/main');
+}
+
+export function reviewPushArguments(url: string, revision: string, branch: string) {
+  if (!/^[a-f0-9]{40}$/.test(revision) || !/^dualstate\/review-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(branch)) {
+    throw new InputError('Invalid GitHub review branch or candidate revision');
+  }
+  const ref = 'refs/heads/' + branch;
+  // An empty lease is create-only. It rejects every existing different branch tip.
+  return ['push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no',
+    '--force-with-lease=' + ref + ':', url, revision + ':' + ref];
+}
+
+export async function pushReview(cwd: string, url: string, revision: string, branch: string, credential: string) {
+  try { await networkGit(cwd, url, credential, ...reviewPushArguments(url, revision, branch)); }
+  catch { throw new InputError('GitHub rejected the review branch push. Check repository permissions, branch rules, and connectivity.', 422); }
+}
+
+export async function tree(repo: string, rev: string, paths: string[] = []) {
+  const output = await git(repo, 'ls-tree', '-rlz', rev, '--', ...paths);
   return output.split('\0').filter(Boolean).map(row => {
     const tab = row.indexOf('\t');
     const [mode, , oid, size] = row.slice(0, tab).trim().split(/\s+/);

@@ -1,0 +1,85 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+import { git } from '../apps/api/src/git.ts';
+import { GitHubApp } from '../apps/api/src/github.ts';
+import { createApi } from '../apps/api/src/server.ts';
+
+test('imports an installation repository, fetches and inspects a new revision, then disconnects', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-github-browser-'));
+  const upstream = join(root, 'upstream');
+  await mkdir(upstream);
+  const admin = 'github-browser-administrator-fixture';
+  const credential = 'github-browser-installation-fixture';
+  const source = { id: 700, full_name: 'example/private-tool', private: true, default_branch: 'trunk' };
+  const key = String(generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  const app = new GitHubApp('100', 200, key, async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/access_tokens')) return Response.json({ token: credential });
+    if (url.pathname === '/installation/repositories') return Response.json({ repositories: [source] });
+    if (url.pathname === '/repositories/700') return Response.json(source);
+    if (url.pathname === '/repos/example/private-tool/branches') {
+      return Response.json([{ name: 'trunk', commit: { sha: (await git(upstream, 'rev-parse', 'HEAD')).trim() } }]);
+    }
+    throw new Error('Unexpected mocked provider operation');
+  });
+  const api = await createApi({ root, token: admin, github: app, webRoot: resolve('apps/web/dist'),
+    fetchSource: async (cwd, url, branch, access, depth = 1) => {
+      expect(url).toBe('https://github.com/example/private-tool.git');
+      expect(access).toBe(credential);
+      await git(cwd, '-c', 'protocol.file.allow=always', 'fetch', '--depth=' + depth, upstream, 'refs/heads/' + branch + ':refs/heads/main');
+    },
+  });
+  try {
+    await git(upstream, 'init', '--initial-branch=trunk');
+    await writeFile(join(upstream, 'index.html'), '<h1>Imported source</h1>');
+    await writeFile(join(upstream, 'package.json'), JSON.stringify({ dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^8.0.0' } }));
+    await git(upstream, 'add', '.');
+    await git(upstream, 'commit', '-m', 'Initial source');
+    const before = (await git(upstream, 'rev-parse', 'HEAD')).trim();
+    const browserOrigin = await api.listen({ host: '127.0.0.1', port: 0 });
+    await page.addInitScript(value => sessionStorage.setItem('dualstate-token', value), admin);
+    await page.goto(browserOrigin + '/#sources?source=git');
+    await page.getByRole('button', { name: 'Choose GitHub repository' }).click();
+    await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOption({ label: 'example/private-tool (private)' });
+    await expect(page.getByRole('combobox', { name: 'GitHub branch' })).toHaveValue('trunk');
+    await page.getByLabel('Local project name').fill('Private browser fixture');
+    await page.getByRole('button', { name: 'Import selected branch' }).click();
+    await expect(page.getByRole('heading', { name: 'GitHub synchronization' })).toBeVisible();
+    const projectUrl = page.url();
+    const projectId = new URLSearchParams(new URL(projectUrl).hash.split('?')[1]).get('project');
+    const endpoint = browserOrigin + '/api/projects/' + projectId;
+    const headers = { authorization: 'Bearer ' + admin };
+    const imported = await page.request.get(endpoint, { headers });
+    expect(await imported.json()).toMatchObject({ github: true, stable: before, origin: { branch: 'trunk' } });
+    expect(await imported.text()).not.toContain(credential);
+    await writeFile(join(upstream, 'index.html'), '<h1>Updated upstream</h1>');
+    await git(upstream, 'commit', '-am', 'Advance upstream');
+    const after = (await git(upstream, 'rev-parse', 'HEAD')).trim();
+    await page.getByRole('button', { name: 'Fetch and compare' }).click();
+    await expect(page.getByText('One file differs from local stable.', { exact: false })).toBeVisible();
+    await page.getByText('Changed files', { exact: true }).click();
+    await page.getByLabel('Compare GitHub file').selectOption('index.html');
+    await expect(page.locator('.comparison-editor .monaco-diff-editor')).toContainText('Updated upstream');
+    await page.getByText('Recent GitHub commits', { exact: true }).click();
+    await expect(page.getByText('Advance upstream', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Open fetched revision' }).click();
+    await expect(page).toHaveURL(/#code\?project=/);
+    const stateId = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('state');
+    const project = await (await page.request.get(endpoint, { headers })).json();
+    expect(project.stable).toBe(before);
+    expect(project.states).toContainEqual(expect.objectContaining({ id: stateId, head: after, base: after }));
+    await page.getByRole('button', { name: 'Preview app', exact: true }).click();
+    await expect(page.getByText(/React \+ Vite detected/)).toBeVisible();
+    await expect(page.frameLocator('iframe').getByRole('heading', { name: 'Updated upstream' })).toBeVisible();
+    await page.goto(projectUrl);
+    await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirm disconnect' }).click();
+    await expect(page.getByRole('heading', { name: 'GitHub synchronization' })).toHaveCount(0);
+    const disconnected = await (await page.request.get(endpoint, { headers })).json();
+    expect(disconnected.github).toBeUndefined();
+    expect(disconnected.states).toHaveLength(1);
+  } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
+});

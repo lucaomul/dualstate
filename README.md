@@ -4,7 +4,7 @@ DualState gives a project multiple independent Git-backed development states. Re
 
 ## Local development
 
-Use Node.js 24 and Git. Public Git snapshot import additionally requires Linux and `prlimit` from util-linux. The repository pins Node in `.nvmrc`.
+Use Node.js 24 and Git. Remote Git import and publication require Linux and `prlimit` from util-linux. The repository pins Node in `.nvmrc`.
 
 ```sh
 npm ci
@@ -16,6 +16,21 @@ Open [the workspace](http://localhost:3000). Create a project from **Home** or o
 Create a development state, open a file from it in **Code Studio**, and choose **Local draft** or **Shared editing**. Local drafts support paste comparison, revision-checked saves, and deterministic analysis before saving. Shared edits sync and autosave for the selected project, state and file. **Commit shared draft** writes the converged text to that state's Git history. Check **Preview app** for committed HTML, CSS and supported local images and **Run tests** for isolated checks if a runner is configured.
 
 Configure an administrator token to use distinct user accounts. The invitation panel under **Settings** issues expiring codes. Redeem them through **Home → Join project**. Open another browser profile and apply a member credential there to test shared editing and presence. See [the handoff](HANDOFF.md) for a walkthrough.
+
+### Connect GitHub
+
+1. Create a GitHub App in your account or organization settings. Make it private and give it **Contents: Read-only**. GitHub provides **Metadata: Read-only** automatically. Install it with **Only select repositories** and choose the repositories to grant.
+2. Generate an App private key. Store the PEM outside the source tree as a read-only secret readable by the API process. Set `DUALSTATE_TOKEN`, `DUALSTATE_GITHUB_APP_ID`, `DUALSTATE_GITHUB_INSTALLATION_ID` and `DUALSTATE_GITHUB_PRIVATE_KEY_FILE`. The installation ID appears in the installation settings URL. For a container, mount the PEM read-only and supply its path inside the container. The standard Compose file starts with GitHub disabled. Allow HTTPS egress to api.github.com and github.com. On a network that requires an approved proxy, enable Node’s environment proxy support with `NODE_USE_ENV_PROXY=1` and keep certificate validation enabled.
+3. Restart the API. Sign in as the workspace administrator and open **Sources & Imports → Git repository → Choose GitHub repository**. Pick a repository and branch, then **Import selected branch**. The procedure is the same for authorized private repositories. DualState project members can read the imported private source once you grant them project access.
+4. Open **Projects → GitHub synchronization → Fetch and compare**. Review the file diff and recent GitHub commits. **Open fetched revision** creates a new local development state. The original source branch is fixed for the linked project. To work from another remote branch, import it separately.
+5. For optional publication, grant **Contents: Read and write** and **Pull requests: Read and write** to the App, approve the new installation permissions, then set `DUALSTATE_GITHUB_ALLOW_PUBLISH=1` on the API. After approving the exact candidate locally, use **Publish GitHub pull request** and confirm. The App writes a new `dualstate/review-<id>` branch and opens or recovers its pull request. Open the PR in GitHub to see current checks and reviews and complete the merge there.
+6. For push notices, enable the App webhook with **Push** events and use your public HTTPS API URL ending in `/api/github/webhooks`. Configure the same distinct high-entropy secret in GitHub and `DUALSTATE_GITHUB_WEBHOOK_SECRET`. If you skip webhooks, use **Fetch and compare** on demand. Disconnecting a project removes its local synchronization link. To revoke provider access, remove the repository from the installation or uninstall the App in GitHub.
+
+### Preview and checks
+
+Use **Code**, **Preview** or **Split** in Code Studio. Split has a keyboard-adjustable width control on desktop. Compare two committed revisions and choose desktop, tablet or phone viewport widths. Shared edits appear in the preview after a collaborator selects **Commit shared draft**. Integration Sandbox can preview the committed candidate alongside stable.
+
+DualState detects a root Vite manifest and shows when an isolated live worker is required. React/Vite runtime execution and HMR are currently unavailable. Use the existing isolated checks for a supported build or test profile. The [runner guide](runner/README.md) lists its lockfile, cache, image and script requirements.
 
 ### Review and navigation
 

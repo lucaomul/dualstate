@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { ActivityAction, ImpactNotice, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
 import { Workspace } from './workspace.ts';
+import { configuredGitHub, type GitHubApp } from './github.ts';
+import { githubWebhookRoute, registerGitHubWebhooks } from './github-webhooks.ts';
 import { adminActor, rolePower, WorkspaceMembers } from './access.ts';
 import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
 import { AnalysisQueue } from './jobs.ts';
@@ -83,10 +85,19 @@ function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
 }
 
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
+  github?: GitHubApp;
+  fetchSource?: ConstructorParameters<typeof Workspace>[2];
+  githubPublish?: boolean;
+  githubWebhookSecret?: string;
   runner?: { token: string; profile: string; required?: boolean };
 }) {
   if (options.runner && (options.runner.token.length < 24 || options.runner.token === options.token)) {
     throw new Error('Use a distinct candidate runner token of at least 24 characters');
+  }
+  if (options.github && !options.token) throw new Error('GitHub integration requires a workspace administrator token');
+  if (options.githubWebhookSecret && (!options.github || options.githubWebhookSecret.length < 24 ||
+      options.githubWebhookSecret === options.token || options.githubWebhookSecret === options.runner?.token)) {
+    throw new Error('GitHub webhooks require the configured App and a distinct webhook secret of at least 24 characters');
   }
   const requestBudget = z.number().int().min(1).max(10_000).parse(options.requestsPerMinute ?? 600);
   const profile = options.runner && checkProfile.parse(options.runner.profile);
@@ -97,7 +108,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     members.close(); unlock();
     throw new Error('This workspace has named members. Set DUALSTATE_TOKEN to protect access.');
   }
-  const workspace = new Workspace(options.root);
+  const workspace = new Workspace(options.root, undefined, options.fetchSource);
   const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
     workspace.runAnalysis(job.project, job.base, job.revision, signal));
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
@@ -131,6 +142,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       throw new InputError('Unauthenticated workspace access is restricted to loopback hostnames', 403);
     }
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new InputError('Cross-site API requests are disabled', 403);
+    if (request.routeOptions.url === githubWebhookRoute && options.githubWebhookSecret) return;
     if ((request.routeOptions.config as { runner?: boolean }).runner) {
       const expected = options.runner?.token;
       if (!expected || !timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + expected))) {
@@ -195,7 +207,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     else if (reply.statusCode >= 400) responses.clientError++;
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
-        !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
+        request.routeOptions.url !== githubWebhookRoute && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
       events.publish({ project: params?.project, membership: params?.member });
@@ -282,6 +294,65 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/projects', request => {
     const body = z.object({ name, files: z.array(z.object({ path, content })).max(2_000).default([]) }).parse(request.body);
     return workspace.create(body.name, body.files);
+  });
+  function github(access: WorkspaceAccess | null) {
+    requireAdmin(access, Boolean(options.token));
+    if (!options.github) throw new InputError('The workspace operator has not configured a GitHub App installation', 503);
+    return options.github;
+  }
+  const pages = z.object({ page: z.coerce.number().int().min(1).max(100).default(1) });
+  const repository = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+  const githubRoute = '/api/projects/:project/github';
+  api.get('/api/github/status', request => {
+    if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
+    return { configured: Boolean(options.github), publish: Boolean(options.github && options.githubPublish) };
+  });
+  api.get('/api/github/repositories', request =>
+    github(request.access).repositories(pages.parse(request.query).page));
+  api.get('/api/github/repositories/:repository/branches', request => {
+    const { repository: repo } = z.object({ repository: z.coerce.number().pipe(repository) }).parse(request.params);
+    return github(request.access).branches(repo, pages.parse(request.query).page);
+  });
+  api.post('/api/import/github', async request => {
+    const app = github(request.access);
+    const body = z.object({ name, repository, branch: z.string().max(120) }).parse(request.body);
+    const source = await app.source(body.repository);
+    return workspace.importGit(body.name, source.url, body.branch,
+      { installation: app.installationId, repository: source.id, credential: source.credential });
+  });
+  function githubProject(request: FastifyRequest) {
+    const app = github(request.access);
+    const { project } = projectParams.parse(request.params);
+    const link = workspace.githubLink(project);
+    if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
+    return { app, project, link };
+  }
+  api.post(githubRoute + '/fetch', async request => {
+    const { app, project, link } = githubProject(request);
+    const source = await app.source(link.repository);
+    return workspace.fetchGitHub(project, source.url, { ...link, credential: source.credential });
+  });
+  api.get(githubRoute + '/file', request => {
+    const { project, link } = githubProject(request);
+    const query = z.object({ stable: revision, fetched: revision, path }).parse(request.query);
+    return workspace.compareGitHubFile(project, link, query.stable, query.fetched, query.path);
+  });
+  api.post(githubRoute + '/state', async request => {
+    const { app, project, link } = githubProject(request);
+    const body = stateDetails.extend({ revision }).parse(request.body);
+    await app.source(link.repository);
+    return workspace.branchGitHub(project, link, body.revision, body.name, body.owner);
+  });
+  api.post(githubRoute + '/integrations/:report/publish', async request => {
+    const { app, project } = githubProject(request);
+    if (!options.githubPublish) throw new InputError('This workspace has GitHub publishing disabled', 403);
+    const { report } = reportParams.parse(request.params);
+    const { candidate } = z.object({ candidate: revision }).parse(request.body);
+    return workspace.publishGitHub(project, report, candidate, app);
+  });
+  api.delete(githubRoute, request => {
+    requireAdmin(request.access, Boolean(options.token));
+    return workspace.disconnectGitHub(projectParams.parse(request.params).project);
   });
   api.post('/api/import/git', request => {
     const body = z.object({ name, url: z.string().max(250), branch: z.string().max(120) }).parse(request.body);
@@ -431,9 +502,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const operation = fileOperation.parse(request.body);
     return workspace.transform(project, state, operation, operation.preview);
   });
+  api.get('/api/projects/:project/states/:state/application-preview/runtime', request => {
+    const { project, state } = fileParams.parse(request.params);
+    return workspace.applicationRuntime(project, { state }, z.object({ revision }).parse(request.query).revision);
+  });
   api.get('/api/projects/:project/states/:state/application-preview', request => {
     const { project, state } = fileParams.parse(request.params);
-    return workspace.applicationPreview(project, { state }, z.object({ entry: path.default('index.html') }).parse(request.query).entry);
+    const query = z.object({ entry: path.default('index.html'), revision: revision.optional() }).parse(request.query);
+    return workspace.applicationPreview(project, { state }, query.entry, query.revision);
   });
   api.get('/api/projects/:project/states/:state/diff', async request => {
     const { project, state } = stateParams.parse(request.params);
@@ -502,9 +578,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text, request.access!.actor);
   });
+  api.get('/api/projects/:project/integrations/:report/application-preview/runtime', request => {
+    const { project, report } = reportParams.parse(request.params);
+    return workspace.applicationRuntime(project, { report }, z.object({ revision }).parse(request.query).revision);
+  });
   api.get('/api/projects/:project/integrations/:report/application-preview', request => {
     const { project, report } = reportParams.parse(request.params);
-    return workspace.applicationPreview(project, { report }, z.object({ entry: path.default('index.html') }).parse(request.query).entry);
+    const query = z.object({ entry: path.default('index.html'), revision: revision.optional() }).parse(request.query);
+    return workspace.applicationPreview(project, { report }, query.entry, query.revision);
   });
   api.get('/api/projects/:project/integrations/:report/diff', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -605,6 +686,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
       checks.assertPassed(project, report, candidate);
     });
   });
+  if (options.github && options.githubWebhookSecret) {
+    const installation = options.github.installationId;
+    await registerGitHubWebhooks(api, options.githubWebhookSecret, installation, (delivery, repo, branch, revision) => {
+      for (const project of workspace.recordGitHubUpdate(installation, repo, branch, revision, delivery)) events.publish({ project });
+    });
+  }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });
   return api;
 }
@@ -623,6 +710,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
   }
   const api = await createApi({
+    github: await configuredGitHub(process.env),
+    githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
+    githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,
     requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),
     runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks } : undefined,
     root: resolve(process.env.DUALSTATE_DATA ?? '../../.dualstate'),
