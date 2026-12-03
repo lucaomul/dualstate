@@ -55,6 +55,8 @@ Open a project and select the Pip button or **Project tools → Coordinator**. T
 
 The rule benchmark ran 30 timed in-process evaluations of 12 overlapping states with 500 changed paths each on Node 24.22.3. It measured 15.76 ms p50 and 54.47 ms p95 on this machine while other checks were active. The measurement excludes Git, the network, analysis jobs and browser rendering.
 
+Local verification passed lint, strict TypeScript, both production builds, 43 Vitest tests, and all 24 Chromium Playwright tests. The browser suite covers two project members, real exported-interface overlap, exact comparison navigation, independent acknowledgements, milestone completion constraints, keyboard access, phone layout, quiet mode and project isolation. The shared Playwright API fixture uses a separate request allowance for concurrent loopback browsers. The API rate limit is still tested independently.
+
 The gVisor smoke test exercised real passing and failing isolated test stages. It checked the required failure shown by Pip at the exact candidate revision and the successful approval finding. Per-test counts remain unavailable in the runner contract. See [PIP.md](PIP.md) for rule conditions, supported commands, provenance, asset drop-in, and scope boundaries.
 
 ## Verification and performance
