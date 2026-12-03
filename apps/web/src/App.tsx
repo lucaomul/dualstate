@@ -18,6 +18,7 @@ import { FileVersions } from './FileVersions';
 import { GitHubImport, GitHubProject, GitHubPublish } from './GitHub';
 import { FolderImport } from './FolderImport';
 import { ConflictReview } from './ConflictReview';
+import { ReviewQueue } from './ReviewQueue';
 import { OperationsPanel } from './OperationsPanel';
 import { JoinProject, ProjectInvitations, roleNames } from './ProjectInvitations';
 import { CatalogWelcome, ProjectLibrary } from './ProjectCatalog';
@@ -166,7 +167,7 @@ export function App() {
     page === 'Code Studio' ? selectedFile || undefined : undefined, identity, Boolean(location.shared && selectedFile && page === 'Code Studio' && canEdit));
   const integrations = useQuery({
     queryKey: ['integrations', tokenEpoch, project?.id], queryFn: () => api<Integration[]>(base + '/integrations'),
-    enabled: Boolean(project), refetchInterval: 15_000,
+    enabled: Boolean(project && page !== 'Home'), refetchInterval: 15_000,
   });
   const listedReport = integrationId ? integrations.data?.find(row => row.id === integrationId) : integrations.data?.[0];
   const linkedReport = useQuery({
@@ -477,16 +478,9 @@ export function App() {
           <Panel title="Recent project activity" extra={<button onClick={() => go('Activity')}>View activity</button>}>
             <ActivityTimeline key={project.id} project={project.id} states={project.states} compact />
           </Panel>
-          <Panel title="Open integration reviews">
-            {integrations.isPending && <p className="muted" role="status">Loading integration reports…</p>}
-            {integrations.data && !integrations.data.some(item => !item.approved) && <p className="muted">No pending reviews for {project.name}.</p>}
-            {integrations.error && <Notice error>{integrations.error.message}</Notice>}
-            {integrations.data?.filter(item => !item.approved).slice(0, 3).map(item =>
-              <div className="review-summary" key={item.id}><div>
-                <strong>{item.conflicts.length ? 'Conflicts to resolve' : 'Candidate to review'}</strong>
-                <small>{item.states.map(input => project.states.find(state => state.id === input.id)?.name ?? short(input.head)).join(' · ')}</small>
-              </div><button onClick={() => navigate({ page: item.conflicts.length ? 'Alignment Room' : 'Integration Sandbox',
-                project: project.id, report: item.id })}>Open review</button></div>)}
+          <Panel title="Integration reviews">
+            <ReviewQueue key={project.id + ':' + tokenEpoch} project={project} identity={tokenEpoch}
+              open={(report, conflicts) => navigate({ page: conflicts ? 'Alignment Room' : 'Integration Sandbox', project: project.id, report })}/>
           </Panel>
         </div>}
         {page === 'Project Overview' && project && <div className="stack"><Panel title={project.name} extra={<code>main · {short(project.stable)}</code>}>

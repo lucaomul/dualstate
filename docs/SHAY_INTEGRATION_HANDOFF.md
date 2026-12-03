@@ -1,5 +1,7 @@
 # Shay integration handoff
 
+For Home, fetch the review queue by project and open the original report ID. Show pending and locally integrated candidates separately. The inbox works across the complete history. [Review inbox contract](REVIEW_WORKBENCH.md#project-review-inbox)
+
 In Studio, read the optional `liveStartsPerDay` alongside the live-preview capability. Show the daily limit before Start and keep an open session usable when the daily allowance has been reached. [Runtime contract and consumption rules](LIVE_PREVIEW_RUNTIME.md#daily-interactive-start-allowance)
 
 In Review, let a connected maintainer inspect one GitHub page and explicitly share its outcome counts. Render the historical observations to project readers using the Passport. Show empty results, expiry and refresh conflicts explicitly. [Routes and roles](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers)

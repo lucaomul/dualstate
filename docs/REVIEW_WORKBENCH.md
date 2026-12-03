@@ -72,3 +72,13 @@ To regenerate these screenshots after building the reference client, run the foc
 ```bash
 DUALSTATE_REVIEW_SCREENSHOTS=docs/screenshots/review PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/review-workbench.spec.ts --workers=1
 ```
+
+## Project review inbox
+
+Home opens the project's pending reviews. Switch to **Integrated history** for human-approved candidates that advanced the local stable branch. Each row opens the original report, including older reports outside the integration selector's recent list. Pending reviews can show a changed input revision, conflict, maintainer request for changes, or compiler diagnostics. Open the report for current check results, approval gates and GitHub publication.
+
+`GET /api/projects/:project/review-queue` requires project reader access. Query parameters are `view=open|integrated`, `limit=1..30` (default 8) and an optional `before` cursor. Use `next` from the previous page. The cursor is a project-scoped report ID. Ordering by creation is stable when a new candidate arrives or a previously open candidate moves to the integrated view. Refresh the first page to see new items.
+
+Each item contains report ID, stable base, candidate revision (nullable), state IDs and revisions, conflict count, whether a maintainer requested changes on that candidate, and compiler diagnostic count (nullable). The reference client compares the recorded revisions with the project's latest loaded Git heads to label stale inputs. The result is a read-only summary. All review, check, publication and integration actions keep their existing server-side revision and permission checks.
+
+[Desktop inbox with a real maintainer decision](screenshots/review/review-inbox.png) · [Measured SQLite read latency](PERFORMANCE_BASELINE.md#project-review-inbox-reads)

@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Project review inbox
+
+109 Vitest tests in 31 files and 37 Chromium journeys passed, with zero failures or skips. The dedicated Chromium inbox journey also passed separately. It captures a maintainer requesting changes on a real candidate, edits the state, approves a second candidate and follows its exact integration link from history. SQLite pagination tests exercise 40 entries, an inserted report between pages, revision filtering and omitted private fields. A real two-project API fixture verifies reader access, cross-project cursor rejection and immediate grant revocation. Lint, type checks, the production build and production dependency audit passed. An additional local WebKit run was blocked during browser installation because this environment's download proxy returned 403 for the WebKit binary. [Desktop screenshot](screenshots/review/review-inbox.png) · [Read benchmark](PERFORMANCE_BASELINE.md#project-review-inbox-reads)
+
 ## Interactive preview allowance
 
 106 Vitest tests in 30 files and 36 Chromium journeys passed, with zero failures or skips. Lint, strict TypeScript and the production build passed. The API integration test sends concurrent starts against two real Git projects in one organization with one available dispatch, exercises a worker error, reopens the API and checks a separate project's allowance. A distinct gVisor run started Chromium, clicked a React component, applied a committed HMR update, rendered an integration candidate and exercised the daily allowance message in the reference UI. Run `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-live-browser.mjs "$live_image"` with the pinned live image. [Configuration](LIVE_PREVIEW_RUNTIME.md#daily-interactive-start-allowance)

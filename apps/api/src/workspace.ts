@@ -1,3 +1,4 @@
+import { ReviewQueue } from './review-queue.ts';
 import { PreviewStartBudget } from './preview-budget.ts';
 import {PublicationReceipts} from './publication-receipts.ts';
 import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
@@ -54,6 +55,7 @@ function publicIntegration({ resolutions, approvalIntent, approvalChecks, create
 }
 
 export class Workspace {
+  readonly reviewQueue: ReviewQueue;
   readonly previewStartBudget: PreviewStartBudget;
   readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
@@ -96,6 +98,7 @@ export class Workspace {
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
 
     `);
+    this.reviewQueue = new ReviewQueue(this.db);
     this.previewStartBudget = new PreviewStartBudget(this.db);
     this.publicationReceipts=new PublicationReceipts(this.db);
   }

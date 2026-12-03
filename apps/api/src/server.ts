@@ -858,6 +858,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
     workspace.requireProjectAccess(project);
     return pip.completeMilestone(project, request.access!.actor.id, milestone);
   });
+  api.get('/api/projects/:project/review-queue', request => {
+    const {project} = projectParams.parse(request.params);
+    requireCurrentRole(request, project, 'reader');
+    workspace.requireProjectAccess(project);
+    const q = z.object({view: z.enum(['open','integrated']).default('open'),
+      limit: z.coerce.number().int().min(1).max(30).default(8), before: id.optional()}).strict().parse(request.query);
+    return workspace.reviewQueue.page(project, q.view, q.limit, q.before);
+  });
   api.get('/api/projects/:project/integrations', request => workspace.integrations(projectParams.parse(request.params).project));
   api.get(integrationsRoute + '/:report', request => {
     const { project, report } = reportParams.parse(request.params);

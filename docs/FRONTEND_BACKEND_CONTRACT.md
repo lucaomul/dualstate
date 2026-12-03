@@ -1,5 +1,7 @@
 # Frontend and backend contract
 
+Home can load a lightweight, cursor-paged project review inbox. Follow its report IDs to the existing integration or alignment page. [Inbox fields and filters](REVIEW_WORKBENCH.md#project-review-inbox)
+
 Use the published-PR evidence fingerprint when sharing an inspected page. Project readers can display its revision-bound counts through the Passport. [Request and response contracts](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers)
 
 The published candidate view can read GitHub check runs and pull request reviews for the recorded revision. [Endpoint, scopes and pagination](GITHUB_INTEGRATION_DESIGN.md#check-runs-and-review-evidence)
