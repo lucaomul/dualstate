@@ -37,6 +37,7 @@ const Builder = lazy(() => import('./Builder').then(module=>({default:module.Bui
 const Pip = lazy(() => import('./Pip'));
 const Editor = lazy(() => import('./Editor'));
 const SharedEditor = lazy(() => import('./SharedEditor'));
+const PersonalAccount=lazy(()=>import('./PersonalAccount'));
 const HostedAccount=lazy(()=>import('./HostedAccount'));
 const ApplicationPreview = lazy(() => import('./ApplicationPreview'));
 const Graph = lazy(() => import('./Graph'));
@@ -277,6 +278,7 @@ export function App() {
   }
 
   function applyToken(token: string) {
+    sessionStorage.removeItem('dualstate-closure-receipt');
     sessionStorage.setItem('dualstate-token', token);
     setTokenEpoch(value => value + 1);
     client.clear();
@@ -433,11 +435,24 @@ export function App() {
         <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
       </div>
       : page === 'Settings' ? <div className="stack">
+        {sessionStorage.getItem('dualstate-closure-receipt') && <p role="status">{sessionStorage.getItem('dualstate-closure-receipt')}</p>}
         <Panel title="Appearance"><div className="actions"><button aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Executive Monochrome Dark</button><button aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Executive Monochrome Light</button></div></Panel>
         {!hosted && <Panel title="Workspace access"><form className="actions" onSubmit={event => {
           event.preventDefault(); const data = new FormData(event.currentTarget);
           applyToken(String(data.get('token'))); event.currentTarget.reset();
         }}><label>Access token<input name="token" type="password" autoComplete="off" /></label><button>Apply token</button></form></Panel>}
+        {access.data?.membershipEnabled && !access.data.admin && <Suspense fallback={<p>Loading account controls…</p>}>
+          <PersonalAccount key={access.data.actor.id} actor={access.data.actor.id} team={()=>go('Team')} closed={()=>{
+            sessionStorage.removeItem('dualstate-token');
+            sessionStorage.removeItem('dualstate-auth-subject');
+            if(hosted){
+              const prefix='dualstate-auth:'+new URL(hosted.issuer).host;
+              for(const key of Object.keys(sessionStorage)) if(key===prefix||key.startsWith(prefix+'-'))sessionStorage.removeItem(key);
+              localStorage.removeItem(prefix+'-code-verifier');
+            }
+            window.location.reload();
+          }}/>
+        </Suspense>}
         {access.data && <Panel title="Signed-in identity"><p>{access.data.actor.name}{role ? ' · ' + roleNames[role] : access.data.admin ? ' · Owner' : ''}</p></Panel>}
         {access.data?.admin && access.data.membershipEnabled && project &&
           <><Panel title="Invite collaborators"><ProjectInvitations key={project.id} project={project.id} /></Panel>

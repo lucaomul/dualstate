@@ -1,9 +1,11 @@
 # Shay integration handoff
 
+Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](ACCOUNT_CONTROLS.md)
+
 Start from your frontend work and create a review branch in your repository. Use this branch as the backend reference. Keep the backend deployable independently and route the client through same-origin `/api`.
 
 ```bash
-git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-review-workbench
+git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-account-controls
 git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
 ```
 

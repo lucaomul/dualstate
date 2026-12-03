@@ -41,6 +41,17 @@ export class CompanionStore {
     `);
     this.clean();
   }
+  eraseAccount(owner: string) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare("DELETE FROM memories WHERE scope='personal' AND space=?").run(owner);
+      this.db.prepare("DELETE FROM memory_history WHERE scope='personal' AND space=?").run(owner);
+      this.db.prepare('DELETE FROM inbox WHERE actor=?').run(owner);
+      this.db.prepare('DELETE FROM job_history WHERE job IN (SELECT id FROM companion_jobs WHERE owner=?)').run(owner);
+      this.db.prepare('DELETE FROM companion_jobs WHERE owner=?').run(owner);
+      this.db.exec('COMMIT');
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
+  }
   clean() {
     this.db.prepare('DELETE FROM memory_history WHERE at<?').run(this.now() - 30 * day);
     this.db.prepare('DELETE FROM memories WHERE expires<=?').run(this.now());

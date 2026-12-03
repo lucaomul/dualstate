@@ -13,6 +13,8 @@ import {previewPaths,previewTarget} from './preview-target.ts';
 import { livePreviewRoutes } from './live-preview.ts';
 import { reactPreviewRoutes, type PreviewBroker } from './react-preview.ts';
 import { KeyVault } from './builder-provider.ts';
+import { accountRoutes } from './account-routes.ts';
+import { personalScope } from './account-store.ts';
 import { builderRoutes } from './builder.ts';
 import { organizationRoutes } from './org-routes.ts';
 import { Workspace } from './workspace.ts';
@@ -224,8 +226,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const access = auth.access(request.principal);
     if (!access) throw new InputError('Workspace session expired', 401);
     request.access = access;
-    const config=request.routeOptions.config as {organization?:boolean;builderAccount?:boolean;companionAccount?:boolean;readerPreference?:boolean};
-    if(config.organization || config.builderAccount || config.companionAccount) return;
+    const config=request.routeOptions.config as {organization?:boolean;personalAccount?:boolean;builderAccount?:boolean;companionAccount?:boolean;readerPreference?:boolean};
+    if(config.personalAccount || config.organization || config.builderAccount || config.companionAccount) return;
     const scoped = (request.params as {project?:string})?.project;
     if (scoped && (route === invitationRoute || route?.startsWith(invitationRoute + '/') || route?.includes('/:project/members')) && members.organizations.ownsProject(scoped)) {
       throw new InputError('Manage project access from the owning organization',409);
@@ -274,7 +276,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     else if (reply.statusCode >= 400) responses.clientError++;
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
-        !(request.routeOptions.config as {companionAccount?:boolean;readerPreference?:boolean}).companionAccount && !(request.routeOptions.config as {readerPreference?:boolean}).readerPreference &&
+        !(request.routeOptions.config as {personalAccount?:boolean}).personalAccount && !(request.routeOptions.config as {companionAccount?:boolean;readerPreference?:boolean}).companionAccount && !(request.routeOptions.config as {readerPreference?:boolean}).readerPreference &&
         request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
@@ -322,7 +324,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   livePreviewRoutes(api,workspace,options.liveBroker,requireCurrentRole);
   reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
-  builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
+  const builder = builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
     people: project => members.projectPeople(project),
     impact: (project,state,revision) => jobs.latest(project,state,revision)?.report ?? null,
   },requireActiveSession,vault,options.providerTransport);
@@ -761,6 +763,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
       coverage: { currentReports: reports.size, changedStates: changed.length, checksConfigured: Boolean(profile), required: options.runner?.required === true } };
   }
   companionRoutes(api,{store:companion,timeline,members,workspace,analysis:jobs,snapshot:pipSnapshot,requireRole:requireCurrentRole,localToken:options.token,supabase:options.supabase});
+  accountRoutes(api,{
+    members,companion,personalData:builder.personalData,
+    changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
+    erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
+  });
   api.get(pipRoute, request => pipSnapshot(projectParams.parse(request.params).project, request.access!.actor.id));
   api.put(pipResponseRoute, async request => {
     const { project, finding } = projectParams.extend({ finding: z.string().regex(/^[0-9a-f]{32}$/) }).parse(request.params);

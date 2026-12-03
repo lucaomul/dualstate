@@ -14,6 +14,10 @@ export class Organizations {
       CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS org_people(org TEXT REFERENCES organizations, actor TEXT, name TEXT NOT NULL,
         PRIMARY KEY(org,actor));
+      CREATE TABLE IF NOT EXISTS org_transfers(
+        org TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL, expires INTEGER NOT NULL,
+        FOREIGN KEY(org,sender) REFERENCES org_people ON DELETE CASCADE,
+        FOREIGN KEY(org,recipient) REFERENCES org_people ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS org_admins(org TEXT, actor TEXT, PRIMARY KEY(org,actor),
         FOREIGN KEY(org,actor) REFERENCES org_people ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS teams(org TEXT REFERENCES organizations, id TEXT, name TEXT NOT NULL,
@@ -86,12 +90,43 @@ export class Organizations {
     if (enabled) this.db.prepare('INSERT OR IGNORE INTO org_admins VALUES(?,?)').run(org, actor);
     else this.db.prepare('DELETE FROM org_admins WHERE org=? AND actor=?').run(org, actor);
   }
+  offerOwnership(org: string, sender: string, recipient: string) {
+    this.owner(org, sender);
+    if (sender === recipient) throw new InputError('Choose another member', 400);
+    if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, recipient))
+      throw new InputError('Organization member not found', 404);
+    const id = randomUUID(), expires = Date.now() + 86_400_000;
+    this.db.prepare('INSERT OR REPLACE INTO org_transfers VALUES(?,?,?,?,?)').run(org,id,sender,recipient,expires);
+    return { id, recipient, expires };
+  }
+  acceptOwnership(org: string, id: string, recipient: string) {
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT sender FROM org_transfers WHERE org=? AND id=? AND recipient=? AND expires>?')
+        .get(org,id,recipient,Date.now());
+      if (!row) throw new InputError('Ownership offer unavailable', 404);
+      if (Number(this.one('SELECT COUNT(*) n FROM organizations WHERE owner=?',recipient)?.n) >= 20)
+        throw new InputError('Organization ownership limit reached', 429);
+      const updated = this.db.prepare('UPDATE organizations SET owner=? WHERE id=? AND owner=?').run(recipient,org,row.sender);
+      if (!updated.changes) throw new InputError('The organization owner changed',409);
+      this.db.prepare('DELETE FROM org_admins WHERE org=? AND actor IN (?,?)').run(org,row.sender,recipient);
+      this.db.prepare('DELETE FROM org_transfers WHERE org=?').run(org);
+      return { owner: recipient };
+    });
+  }
+  cancelOwnership(org: string, id: string, actor: string) {
+    const removed = this.db.prepare('DELETE FROM org_transfers WHERE org=? AND id=? AND (sender=? OR recipient=?)')
+      .run(org,id,actor,actor);
+    if (!removed.changes) throw new InputError('Ownership offer unavailable',404);
+    return { cancelled:true };
+  }
   detail(org: string, actor: string) {
     if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
       throw new InputError('Organization not found', 404);
     const managed = this.isOwner(org, actor) || this.isAdmin(org, actor);
     return {
       manages: managed,
+      transfer: this.db.prepare('SELECT id,sender,recipient,expires FROM org_transfers WHERE org=? AND (sender=? OR recipient=?) AND expires>?')
+        .get(org,actor,actor,Date.now()) ?? null,
       people: this.db
         .prepare(
           'SELECT p.actor,p.name,EXISTS(SELECT 1 FROM org_admins a WHERE a.org=p.org AND a.actor=p.actor) AS administrator FROM org_people p WHERE p.org=? ORDER BY p.name,p.actor',

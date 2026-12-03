@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | Project access, JWT and invites | Implemented and tested | Signed CPU-local JWT fixtures, explicit project grants, Yjs expiry and membership-revocation tests |
 | Hosted account entry | Implemented but requiring live validation | Email, password, recovery, PKCE, persisted sessions, logout and configured Google/GitHub controls. Signed fixture browser flow tested. Staging email and external provider callbacks pending. |
+| Personal profile, export and local account closure | Implemented and tested | Versioned handles, personal JSON, durable erasure, session revocation and two-party organization handoff. Upstream identity deletion and backup expiry require operator integration. [Account controls](ACCOUNT_CONTROLS.md) |
 | Organizations, teams and tenant onboarding | Implemented and tested | Persistent ownership, delegated organization admins, invitations, team grants, revocation and signed-user restart test. Seat billing remains open. |
 | GitHub import, fetch, preview ref, PR publication and status | Implemented but requiring live validation | Browser/API fixtures, real local Git transfers and exact PR identity checks. Live installation and provider policy still need staging. |
 | Technical repository discovery | Implemented and tested | Immutable tree path evidence and selected package declarations. Business feature naming and assignment from findings remain open. |

@@ -25,6 +25,7 @@ export class PipStore {
     `);
   }
   close() { this.db.close(); }
+  eraseResponses(actor:string) { this.db.prepare('DELETE FROM pip_responses WHERE actor=?').run(actor); }
 
   tasks(project: string): PipTask[] {
     return this.db.prepare('SELECT data FROM pip_tasks WHERE project=? ORDER BY rowid DESC LIMIT 100').all(project)

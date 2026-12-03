@@ -1,3 +1,4 @@
+import { accountIdentity, personalScope } from './account-store.ts';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -24,11 +25,7 @@ const fields = z.object({
 });
 const version = z.number().int().positive();
 function owner(req: FastifyRequest) {
-  const identity =
-    req.principal?.kind === 'supabase'
-      ? [req.principal.identity.issuer, req.principal.identity.subject]
-      : ['local', req.access!.actor.id];
-  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  return personalScope(accountIdentity(req.access!.actor.id,req.principal?.kind==='supabase' ? req.principal.identity : undefined));
 }
 interface Options {
   store: CompanionStore;

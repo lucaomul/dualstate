@@ -1,5 +1,7 @@
 # DualState
 
+Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](docs/ACCOUNT_CONTROLS.md)
+
 The continuation from `139f504` adds team-owned projects, GitHub device authorization, private Builder conversations, scoped BYOK, reviewed proposals and constrained candidates. [Current setup, access rules and API changes](docs/TEAM_WORKSPACES.md)
 
 

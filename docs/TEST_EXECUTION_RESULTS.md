@@ -1,5 +1,10 @@
 # DualState 2 execution results
 
+## Account controls and ownership
+
+On Node 24.22.3 the suite passed 92 Vitest tests across 25 files and 35 Chromium Playwright journeys with zero failures or skips. A separate Chromium run captured the account screen from the same two-user journey. Validation included lint, TypeScript, the production build and production dependency audit (no known vulnerabilities reported). Commands are in the [account guide](ACCOUNT_CONTROLS.md). The new API tests include simulated power loss between access revocation and private erasure, a fresh signed JWT after closure, stale profile versions, and offers invalidated by a GitHub binding. The browser journey reads the downloaded JSON, completes a two-session handover and verifies access revocation and scoped offline draft cleanup. One subsequent full run timed out at the 60-second limit in the hosted account journey. Four targeted repetitions passed. The fixture now closes the browser context and its request client before shutting down its API. Hosted OAuth providers and external credential deletion were outside this run.
+
+
 ## Organization and team channels
 
 The channel continuation passed 88 Vitest tests across 24 files and 34 Chromium journeys, with zero failed or skipped in the full local runs. The new API test uses real SQLite and named users to verify membership changes, persistence across restart, isolation between organizations and teams, nonce-bound retries, reply pagination, mention visibility and expiration of an entire thread. A two-browser journey posts a reply, removes the member's team assignment while their thread is open, and verifies that the reply and composer disappear while their organization-wide channel remains accessible. [Walkthrough and screenshot](REVIEW_WORKBENCH.md#organization-and-team-discussions)
@@ -85,3 +90,13 @@ The isolated check runner, team Passport, React SSR and interactive Chromium/Vit
 The SSR smoke started real React components in the isolated worker, rendered a combined Git candidate and saved one revision. After restarting the API with no renderer, a reader reopened that checkpoint in Chromium. A maintainer's cancellation preserved the saved output and confirmed removal made subsequent reader retrieval return 404. The interactive worker smoke observed a real button click, Vite source update, combined candidate and JSX source inspection. See the [runtime setup and commands](LIVE_PREVIEW_RUNTIME.md).
 
 Both remaining worker scripts passed on this branch. `node scripts/smoke-runner.mjs <check-image-id>` ran passing and deliberately failing repository checks, enforced the candidate approval gate and recorded Pip evidence. `node scripts/smoke-team-passport.mjs <check-image-id>` used two signed clients, real Git and gVisor, state and candidate previews, human review and a controlled GitHub/AI provider boundary.
+
+All four isolated worker smoke suites also passed on the account continuation. The React renderer served exact state and candidate revisions, retained a checkpoint across a restart and exercised a failing runtime. The interactive gVisor browser accepted input and reflected a source hot update. The check worker ran its offline suite. The signed two-user Passport scenario exercised real Git and gVisor with controlled external provider responses.
+
+The controlled forecast benchmark on this host produced the following milliseconds. It ran alongside verification, so the measurements include contention.
+
+| Selected states | First run (ms) | Three cached requests (ms) |
+| --- | ---: | --- |
+| 2 | 1900.3 | 65.7, 25.4, 27.4 |
+| 3 | 1838.1 | 58.7, 60.8, 61.9 |
+| 4 | 1466.3 | 76.4, 84.7, 49.3 |

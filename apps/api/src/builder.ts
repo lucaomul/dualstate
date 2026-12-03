@@ -1,3 +1,4 @@
+import { accountIdentity } from './account-store.ts';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -101,9 +102,7 @@ export function builderRoutes(
   const scoped = { config: { builderAccount: true } };
   function credentialActor(req: FastifyRequest) {
     const actor = signed(req);
-    return req.principal?.kind === 'supabase'
-      ? JSON.stringify([req.principal.identity.issuer, req.principal.identity.subject])
-      : JSON.stringify(['local', actor.id]);
+    return accountIdentity(actor.id,req.principal?.kind==='supabase' ? req.principal.identity : undefined);
   }
   function credentials(req: FastifyRequest) {
     const actor = credentialActor(req),
@@ -440,4 +439,26 @@ export function builderRoutes(
     })();
     return { accepted: true };
   });
+  return {
+    personalData(identity: string) {
+      return {
+        connectedProviders: db.prepare('SELECT provider FROM credentials WHERE actor=? ORDER BY provider').all(identity).map(r=>String(r.provider)),
+        usage: usage.current(identity),
+      };
+    },
+    eraseAccount(actor: string, identity: string) {
+      for (const run of runs.values()) if (run.actor === identity) run.controller.abort();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare("DELETE FROM messages WHERE room IN (SELECT id FROM rooms WHERE kind='assistant' AND owner=?)").run(actor);
+        db.prepare("DELETE FROM rooms WHERE kind='assistant' AND owner=?").run(actor);
+        db.prepare('DELETE FROM mentions WHERE actor=?').run(actor);
+        db.prepare('DELETE FROM credentials WHERE actor=?').run(identity);
+        db.prepare('DELETE FROM provider_usage WHERE owner=?').run(identity);
+        db.prepare('DELETE FROM request_limits WHERE owner=?').run(identity);
+        db.exec('COMMIT');
+      } catch (issue) { db.exec('ROLLBACK'); throw issue; }
+    },
+  };
+
 }

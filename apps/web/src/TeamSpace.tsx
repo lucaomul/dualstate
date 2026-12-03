@@ -9,6 +9,7 @@ import type { WorkspaceAccess } from '../../../packages/shared/src/index';
 type Named = { id: string; name: string };
 interface Directory {
   manages: boolean;
+  transfer: {id:string;sender:string;recipient:string;expires:number}|null;
   people: { actor: string; name: string; administrator: number }[];
   teams: Named[];
   projects: Named[];
@@ -115,6 +116,23 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
       {org && data && (
         <>
           <TeamChannels key={org.id} org={org.id} actor={access.actor.id} teams={data.teams} assignments={data.assignments} people={data.people}/>
+          {(owner || data.transfer) && <section className="panel"><details><summary>Organization ownership</summary>
+            {data.transfer ? <div className="stack">
+              <p>Ownership offered to {data.people.find(p=>p.actor===data.transfer?.recipient)?.name}. Expires {new Date(data.transfer.expires).toLocaleString()}.</p>
+              <div className="actions">{data.transfer.recipient===access.actor.id && <button disabled={busy} onClick={()=>{
+                if(window.confirm('Become the owner of this organization?')) void act(()=>api(base+'/ownership/'+data.transfer!.id+'/accept','POST',{confirm:true}));
+              }}>Accept ownership</button>}
+              <button disabled={busy} onClick={()=>void act(()=>api(base+'/ownership/'+data.transfer!.id,'DELETE'))}>Cancel ownership offer</button></div>
+            </div> : data.people.length<2 ? <p>Invite a member before transferring ownership.</p> : <form className="form" onSubmit={e=>{
+              e.preventDefault();
+              const recipient=new FormData(e.currentTarget).get('recipient');
+              if(window.confirm('Offer ownership? This member must accept within 24 hours.')) void act(()=>api(base+'/ownership','POST',{recipient}));
+            }}>
+              <label>New owner<select required name="recipient" defaultValue=""><option disabled value="">Choose a member</option>
+                {data.people.filter(person=>person.actor!==access.actor.id).map(person=><option key={person.actor} value={person.actor}>{person.name}</option>)}
+              </select></label><button disabled={busy}>Offer ownership</button>
+            </form>}
+          </details></section>}
           {owner && <OrganizationGitHub key={org.id} base={base} imported={() => client.invalidateQueries()} />}
           <section className="panel">
             <h2>{org.name} members</h2>

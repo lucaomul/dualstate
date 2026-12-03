@@ -62,6 +62,31 @@ export function organizationRoutes(
     return orgs.join(data.code, () => account(req, data.displayName));
   });
   api.get(root + '/:org', routeOptions, (req) => orgs.detail(orgParams.parse(req.params).org, identity(req).id));
+  const transferPath = root + '/:org/ownership';
+  const offerParams = orgParams.extend({offer:id});
+  function requireDisconnected(org:string) {
+    if (installations.status(org).binding) throw new InputError('Disconnect the GitHub installation before changing organization ownership',409);
+  }
+  api.post(transferPath,routeOptions, req=>{
+    const {org}=orgParams.parse(req.params), actor=identity(req).id;
+    orgs.owner(org,actor);
+    requireDisconnected(org);
+    const {recipient}=z.object({recipient:z.string().min(1).max(100)}).strict().parse(req.body);
+    return orgs.offerOwnership(org,actor,recipient);
+  });
+  api.post(transferPath+'/:offer/accept',routeOptions,req=>{
+    const {org,offer}=offerParams.parse(req.params), actor=identity(req).id;
+    z.object({confirm:z.literal(true)}).strict().parse(req.body);
+    if (orgs.detail(org,actor).transfer?.id !== offer) throw new InputError('Ownership offer unavailable',404);
+    requireDisconnected(org);
+    const result=orgs.acceptOwnership(org,offer,actor);
+    invalidate();
+    return result;
+  });
+  api.delete(transferPath+'/:offer',routeOptions,req=>{
+    const {org,offer}=offerParams.parse(req.params);
+    return orgs.cancelOwnership(org,offer,identity(req).id);
+  });
   api.post(root + '/:org/invitations', routeOptions, (req) => orgs.invite(manage(req)));
   api.delete(root + '/:org/invitations/:invite', routeOptions, (req) => {
     orgs.revoke(manage(req), z.object({ invite: id }).parse(req.params).invite);
@@ -100,7 +125,12 @@ export function organizationRoutes(
       app = installations?.get(org);
     orgs.owner(org, identity(req).id);
     if (!app) throw new InputError('No GitHub installation is configured for this organization', 409);
-    return { org, app };
+    function verify() {
+      requireActiveSession(req);
+      orgs.owner(org,identity(req).id);
+      if (installations.get(org)!==app) throw new InputError('GitHub connection changed',409);
+    }
+    return { org, app, verify };
   }
   api.get(root + '/:org/github', routeOptions, (req) => {
     const org = manage(req);
@@ -108,28 +138,29 @@ export function organizationRoutes(
     return installations.status(org);
   });
   api.get(root + '/:org/github/repositories', routeOptions, async (req) => {
-    const response = await installation(req).app.repositories(
+    const {app,verify}=installation(req);
+    const response = await app.repositories(
       z.object({ page: z.coerce.number().int().min(1).max(100).default(1) }).parse(req.query).page,
     );
-    requireActiveSession(req);
+    verify();
     return response;
   });
   api.get(root + '/:org/github/repositories/:repository/branches', routeOptions, async (req) => {
-    const { app } = installation(req);
+    const { app,verify } = installation(req);
     const response = await app.branches(
       z.object({ repository: z.coerce.number().int().positive().safe() }).parse(req.params).repository,
       z.object({ page: z.coerce.number().int().min(1).max(100).default(1) }).parse(req.query).page,
     );
-    requireActiveSession(req);
+    verify();
     return response;
   });
   api.post(root + '/:org/github/import', routeOptions, async (req) => {
-    const { org, app } = installation(req);
+    const { org, app,verify } = installation(req);
     const data = z
       .object({ name, repository: z.number().int().positive().safe(), branch: z.string().min(1).max(120) })
       .parse(req.body);
     const source = await app.source(data.repository);
-    requireActiveSession(req);
+    verify();
     const project = orgs.reserve(org, data.name);
     try {
       return await workspace.importGit(

@@ -201,7 +201,8 @@ test('hosted account uses PKCE for email and maps a controlled password session 
     expect(logout).toBe(2);
     expect(await page.evaluate(() => sessionStorage.getItem('dualstate-token'))).toBe('');
   } finally {
-    await page.close();
+    // The two tabs and context request client share the fixture server's connections.
+    await page.context().close();
     await api.close();
     await rm(root, { recursive: true, force: true });
   }

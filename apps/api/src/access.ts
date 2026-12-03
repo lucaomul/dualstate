@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { AcceptedInvitation, ProjectInvitation, ProjectRole, WorkspaceAccess, WorkspaceMember } from '../../../packages/shared/src/index.ts';
+import { AccountStore, accountIdentity } from './account-store.ts';
 import { Organizations } from './organizations.ts';
 import { InputError } from './git.ts';
 import type { ExternalIdentity } from './supabase-auth.ts';
@@ -20,6 +21,7 @@ export const rolePower: Record<ProjectRole, number> = { reader: 1, contributor: 
 
 export class WorkspaceMembers {
   readonly organizations: Organizations;
+  readonly accounts: AccountStore;
   private db: DatabaseSync;
   private now: () => number;
   constructor(database: string, now = Date.now) {
@@ -49,11 +51,12 @@ export class WorkspaceMembers {
 
     `);
     this.organizations = new Organizations(this.db);
+    this.accounts = new AccountStore(this.db);
   }
 
   close() { this.db.close(); }
 
-  hasMembers() { return Boolean(this.db.prepare('SELECT 1 FROM members UNION ALL SELECT 1 FROM organizations LIMIT 1').get()); }
+  hasMembers() { return Boolean(this.db.prepare('SELECT 1 FROM members UNION ALL SELECT 1 FROM organizations UNION ALL SELECT 1 FROM closed_identities LIMIT 1').get()); }
 
   sessionEpoch(member: string) {
     const row=this.db.prepare('SELECT token_hash FROM members WHERE id=?').get(member);
@@ -84,6 +87,13 @@ export class WorkspaceMembers {
     return this.db.isTransaction ? provision() : this.transaction(provision);
   }
 
+  updateProfile(actor: MemberRow, account: ExternalAccount | undefined, name: string, handle: string, version: number) {
+    return this.transaction(() => {
+      const member = account ? this.organizationAccount(account, name) : actor;
+      return this.accounts.update(member, name, handle, version);
+    });
+  }
+
   linkExternal(id: string, account: ExternalAccount) {
     return this.transaction(() => {
       const member = this.db.prepare('SELECT id,name FROM members WHERE id=?').get(id) as unknown as MemberRow | undefined;
@@ -100,6 +110,7 @@ export class WorkspaceMembers {
   }
 
   private addIdentity(id: string, account: ExternalAccount) {
+    if (this.accounts.isClosed(accountIdentity(id,account))) throw new InputError('Workspace account closed',403);
     const existing = this.db.prepare('SELECT issuer,subject,member FROM external_identities WHERE member=? OR (issuer=? AND subject=?)')
       .all(id, account.issuer, account.subject);
     if (existing.length === 1 && existing[0].issuer === account.issuer && existing[0].subject === account.subject &&
@@ -124,10 +135,10 @@ export class WorkspaceMembers {
       ORDER BY members.name,members.id LIMIT 100`).all(project) as unknown as WorkspaceMember[];
   }
 
-  projectPeople(project: string): { id: string; name: string }[] {
-    return this.db.prepare(`SELECT members.id,members.name FROM members JOIN effective_project_roles r
-      ON r.member=members.id WHERE r.project=? ORDER BY members.name,members.id LIMIT 100`)
-      .all(project) as unknown as { id: string; name: string }[];
+  projectPeople(project: string): { id: string; name: string; handle:string|null }[] {
+    return this.db.prepare(`SELECT members.id,members.name,p.handle FROM members JOIN effective_project_roles r
+      ON r.member=members.id LEFT JOIN member_profiles p ON p.member=members.id WHERE r.project=? ORDER BY members.name,members.id LIMIT 100`)
+      .all(project) as unknown as { id: string; name: string; handle:string|null }[];
   }
 
   private transaction<T>(change: () => T) {

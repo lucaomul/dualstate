@@ -1,0 +1,224 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { afterEach, expect, it } from 'vitest';
+import { AccountStore, accountIdentity, personalScope } from './account-store.ts';
+import { createApi } from './server.ts';
+import { SupabaseAuth } from './supabase-auth.ts';
+
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const dispose of cleanup.splice(0).reverse()) await dispose();
+});
+async function fixture(hosted = false) {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-account-'));
+  const admin = randomBytes(32).toString('hex'),
+    issuer = 'https://issuer.example.test/auth/v1';
+  const pair = await generateKeyPair('ES256'),
+    jwk = { ...(await exportJWK(pair.publicKey)), kid: 'one', alg: 'ES256' };
+  const supabase = new SupabaseAuth({ issuer, audience: 'authenticated', administrators: [] }, async () =>
+    Response.json({ keys: [jwk] }),
+  );
+  const options = {
+    root,
+    ...(hosted ? { supabase } : { token: admin }),
+    builderKey: randomBytes(32).toString('base64'),
+  };
+  let api = await createApi(options);
+  cleanup.push(async () => {
+    await api.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  function sql(file: string) {
+    return new DatabaseSync(join(root, file + '.sqlite'));
+  }
+  async function call(
+    token: string,
+    method: 'POST' | 'GET' | 'PUT' | 'DELETE',
+    path: string,
+    payload?: object,
+    status = 200,
+  ) {
+    const res = await api.inject({
+      method,
+      url: '/api' + path,
+      headers: { authorization: 'Bearer ' + token },
+      payload,
+    });
+    expect(res.statusCode, res.body).toBe(status);
+    return res.json();
+  }
+  async function people() {
+    const project = (await call(admin, 'POST', '/projects', { name: 'Shared repository' })).id;
+    const add = (name: string) =>
+      call(admin, 'POST', '/projects/' + project + '/members', { name, role: 'contributor' });
+    return { project, a: await add('Ari'), b: await add('Bo'), c: await add('Cam') };
+  }
+  const sign = (sub: string) =>
+    new SignJWT({ role: 'authenticated' })
+      .setIssuer(issuer)
+      .setAudience('authenticated')
+      .setSubject(sub)
+      .setProtectedHeader({ alg: 'ES256', kid: 'one' })
+      .setExpirationTime('5m')
+      .sign(pair.privateKey);
+  return {
+    sql,
+    call,
+    people,
+    sign,
+    admin,
+    issuer,
+    async restart() {
+      await api.close();
+      api = await createApi(options);
+    },
+  };
+}
+
+it('requires a named member, enforces unique versioned handles and scopes the export to the caller', async () => {
+  const { call, people, admin } = await fixture();
+  const { project, a, b } = await people();
+  await call('', 'GET', '/account', undefined, 401);
+  await call(admin, 'GET', '/account', undefined, 403);
+  const original = await call(a.token, 'GET', '/account');
+  expect(original).toMatchObject({ version: 0, handle: null, id: a.member.id });
+  const put = { name: 'Ari Lee', handle: 'Ari_Lee', version: 0 };
+  expect(await call(a.token, 'PUT', '/account', put)).toMatchObject({
+    handle: 'ari_lee',
+    name: 'Ari Lee',
+    version: 1,
+  });
+  await call(a.token, 'PUT', '/account', { ...put, handle: 'ariana' }, 409);
+  await call(b.token, 'PUT', '/account', put, 409);
+  await call(b.token, 'PUT', '/account', { ...put, handle: 'admin' }, 400);
+  await call(b.token, 'PUT', '/account', { ...put, id: a.member.id }, 400);
+  await call(a.token, 'POST', '/pip/memories', { note: 'Prefer small reviews', source: 'Personal setting' });
+  const mine = await call(a.token, 'GET', '/account/export');
+  expect(mine.profile.handle).toBe('ari_lee');
+  expect(mine.projectGrants).toEqual([{ project, role: 'contributor' }]);
+  expect(mine.personalMemories.map((m: { note: string }) => m.note)).toEqual(['Prefer small reviews']);
+  expect((await call(b.token, 'GET', '/account/export')).personalMemories).toEqual([]);
+  expect(JSON.stringify(mine)).not.toContain(a.token);
+  const dir = await call(b.token, 'GET', '/projects/' + project + '/spaces/people');
+  expect(dir).toContainEqual({ id: a.member.id, name: 'Ari Lee', handle: 'ari_lee' });
+});
+
+it('requires two parties for ownership, permits cancellation and immediately removes the former owner’s authority', async () => {
+  const { call, people, sql } = await fixture();
+  const { a, b, c } = await people();
+  const org = '/organizations/' + (await call(a.token, 'POST', '/organizations', { name: 'Collective' })).id;
+  for (const other of [b, c]) {
+    const { code } = await call(a.token, 'POST', org + '/invitations');
+    await call(other.token, 'POST', '/organizations/join', { code });
+  }
+  await call(a.token, 'POST', '/account/closure', undefined, 409);
+  const path = org + '/ownership',
+    recipient = b.member.id;
+  await call(c.token, 'POST', path, { recipient }, 403);
+  const first = await call(a.token, 'POST', path, { recipient });
+  expect((await call(c.token, 'GET', org)).transfer).toBeNull();
+  await call(c.token, 'POST', path + '/' + first.id + '/accept', { confirm: true }, 404);
+  await call(b.token, 'DELETE', path + '/' + first.id);
+  await call(b.token, 'POST', path + '/' + first.id + '/accept', { confirm: true }, 404);
+  const expired = await call(a.token, 'POST', path, { recipient });
+  const db = sql('access');
+  db.prepare('UPDATE org_transfers SET expires=0 WHERE id=?').run(expired.id);
+  db.close();
+  await call(b.token, 'POST', path + '/' + expired.id + '/accept', { confirm: true }, 404);
+  const connections = sql('installations');
+  const bind = () =>
+    connections
+      .prepare('INSERT INTO github_bindings VALUES(?,?,?,?,?,?)')
+      .run(org.split('/').pop()!, 201, '2', 'fixture-org', a.member.id, new Date().toISOString());
+  const disconnect = () => connections.prepare('DELETE FROM github_bindings WHERE installation=201').run();
+  bind();
+  await call(a.token, 'POST', path, { recipient }, 409);
+  disconnect();
+  const current = await call(a.token, 'POST', path, { recipient });
+  bind();
+  await call(b.token, 'POST', path + '/' + current.id + '/accept', { confirm: true }, 409);
+  disconnect();
+  connections.close();
+  await call(b.token, 'POST', path + '/' + current.id + '/accept', { confirm: false }, 400);
+  expect(await call(b.token, 'POST', path + '/' + current.id + '/accept', { confirm: true })).toEqual({
+    owner: recipient,
+  });
+  await call(b.token, 'POST', path + '/' + current.id + '/accept', { confirm: true }, 404);
+  await call(a.token, 'POST', org + '/invitations', undefined, 403);
+  await call(b.token, 'POST', org + '/invitations');
+  expect((await call(a.token, 'GET', '/account')).ownsOrganization).toBe(false);
+});
+
+it('revokes local access and erases private storage while preserving a teammate’s record', async () => {
+  const { call, people, sql, restart } = await fixture();
+  const { a, b, project } = await people();
+  for (const user of [a, b])
+    await call(user.token, 'POST', '/pip/memories', { note: 'Personal review preference', source: 'Me' });
+  await call(a.token, 'PUT', '/builder/usage', { maximum: 3 });
+  const db = sql('builder');
+  const owner = accountIdentity(a.member.id);
+  db.prepare('INSERT INTO credentials VALUES(?,?,?)').run(owner, 'openai', 'test-ciphertext');
+  db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(
+    randomUUID(),
+    project,
+    'state',
+    'rev',
+    a.member.id,
+    'assistant',
+    'My conversation',
+  );
+  expect((await call(a.token, 'GET', '/account/export')).builder.connectedProviders).toEqual(['openai']);
+  expect(JSON.stringify(await call(a.token, 'GET', '/account/export'))).not.toContain('test-ciphertext');
+  const first = await call(a.token, 'POST', '/account/closure');
+  const second = await call(a.token, 'POST', '/account/closure');
+  await call(a.token, 'DELETE', '/account', { ...first, confirmation: 'CLOSE' }, 400);
+  await call(a.token, 'DELETE', '/account', { challenge: first.challenge, confirmation: 'CLOSE' }, 409);
+  await call(b.token, 'DELETE', '/account', { challenge: second.challenge, confirmation: 'CLOSE' }, 409);
+  expect(
+    await call(a.token, 'DELETE', '/account', { challenge: second.challenge, confirmation: 'CLOSE' }),
+  ).toEqual({ closed: true, cleanupPending: false });
+  await call(a.token, 'GET', '/projects', undefined, 401);
+  for (const table of ['rooms', 'credentials', 'request_limits'])
+    expect(db.prepare('SELECT count(*) n FROM ' + table).get()?.n).toBe(0);
+  db.close();
+  await restart();
+  await call(a.token, 'GET', '/account', undefined, 401);
+  expect((await call(b.token, 'GET', '/account/export')).personalMemories).toHaveLength(1);
+  const access = sql('access');
+  expect(access.prepare('SELECT scope FROM closed_identities').all()).toEqual([{ scope: personalScope(owner) }]);
+  expect(access.prepare('SELECT * FROM account_cleanup').all()).toEqual([]);
+  access.close();
+});
+
+it('retries private erasure on restart and denies new signed sessions for a closed hosted identity', async () => {
+  const { call, sign, sql, restart, issuer } = await fixture(true);
+  const sub = randomUUID(),
+    token = await sign(sub);
+  const member = await call(token, 'PUT', '/account', { name: 'Dee', handle: 'dee', version: 0 });
+  await call(token, 'POST', '/pip/memories', { note: 'Personal memory', source: 'Member' });
+  // Simulate a power loss after access revocation committed, before private stores were purged.
+  const db = sql('access'),
+    store = new AccountStore(db),
+    identity = accountIdentity(member.id, { issuer, subject: sub });
+  store.close(member.id, identity);
+  expect(() =>
+    store.drain(() => {
+      throw Error('temporary storage failure');
+    }),
+  ).toThrow();
+  expect(db.prepare('SELECT * FROM account_cleanup').all().length).toBeGreaterThan(0);
+  db.close();
+  await restart();
+  await call(await sign(sub), 'GET', '/projects', undefined, 401);
+  expect((await call(await sign(randomUUID()), 'GET', '/account')).version).toBe(0);
+  const companion = sql('companion');
+  expect(companion.prepare('SELECT * FROM memories').all()).toEqual([]);
+  companion.close();
+  const ledger = sql('access');
+  expect(ledger.prepare('SELECT * FROM account_cleanup').all()).toEqual([]);
+  ledger.close();
+});

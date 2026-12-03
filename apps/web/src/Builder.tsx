@@ -70,7 +70,7 @@ export function Builder({
   const people = useQuery({
     queryKey: ['space-people', project.id, access.actor.id],
     enabled: access.membershipEnabled && writable,
-    queryFn: () => api<{ id: string; name: string }[]>(base + '/people'),
+    queryFn: () => api<{ id: string; name: string; handle?:string|null }[]>(base + '/people'),
     refetchInterval: 15000,
   });
   const providers = useQuery({
@@ -192,7 +192,7 @@ export function Builder({
               <label>Send privately to
                 <select name="recipient" defaultValue="" required>
                   <option value="" disabled>Choose a project member</option>
-                  {people.data?.filter((p) => p.id !== access.actor.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  {people.data?.filter((p) => p.id !== access.actor.id).map((p) => <option key={p.id} value={p.id}>{p.name}{p.handle ? ' @'+p.handle : ''}</option>)}
                 </select>
               </label>
             )}
@@ -407,7 +407,7 @@ export function Builder({
                     <option value="">No mention</option>
                     {people.data.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name}
+                        {p.name}{p.handle ? ' @'+p.handle : ''}
                       </option>
                     ))}
                   </select>

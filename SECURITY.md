@@ -1,5 +1,7 @@
 # Security
 
+Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](docs/ACCOUNT_CONTROLS.md)
+
 This version is suitable for single-operator local development or a trusted private deployment. A network-bound API requires a bearer token. The frontend stores an entered token in session storage. The administrator token grants access to the whole workspace. Named member tokens are stored as hashes and use per-project reader, contributor, or maintainer grants. Only maintainers or the administrator can approve. State owner labels carry no authorization authority. The browser keeps drafts in local IndexedDB. Use a private browser profile for sensitive source and discard drafts or clear site data when sharing a device.
 
 - Fastify validates parameters and payloads, limits request sizes and rejects cross-site browser API requests. Tokenless requests require a loopback Host, except for the liveness probe. The packaged frontend sets a same-origin content security policy that blocks framing. API responses use no-store caching, and errors omit Git commands, filesystem paths and stack traces.

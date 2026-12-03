@@ -37,7 +37,8 @@ export class CompanionJobs {
   }
   private change(id: string, status: CompanionJob['status'], detail: string) {
     const now = Date.now();
-    this.db.prepare('UPDATE companion_jobs SET status=?,detail=?,updated=? WHERE id=?').run(status, detail, now, id);
+    const updated=this.db.prepare('UPDATE companion_jobs SET status=?,detail=?,updated=? WHERE id=?').run(status, detail, now, id);
+    if (!updated.changes) return;
     this.db.prepare('INSERT INTO job_history(job,at,status) VALUES(?,?,?)').run(id, now, status);
   }
   schedule(project: string, owner: string, state: string, revision: string, due: number, grant: WatchGrant) {
