@@ -7,7 +7,7 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 | Feature | Status | Verified behavior and limits |
 | --- | --- | --- |
 | Navigation, Home, Projects, Workspace, Activity | Implemented and tested | Searchable catalog, role-scoped activity, touch navigation, focused import flows, reloadable review links, keyboard quick switch, and an accessible startup status. |
-| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the approved artwork as a 1280 × 426 PNG. |
+| Executive Monochrome Dark and Light | Implemented and tested | Themes persist. Both use the same components. The header and startup view use the supplied 1380 × 72 transparent PNG. The Light header renders the wordmark in graphite. |
 | Project creation and public imports | Implemented and tested | Empty projects, TypeScript and HTML starters, bounded ZIP, local folder and text file uploads, and public GitHub and GitLab snapshots. |
 | GitHub App and private imports | Implemented, requires live credentials for provider verification | Single private installation, signed assertions, scoped read tokens, and repository and branch picker. Browser test uses mocked provider HTTPS responses and real Git repositories. |
 | GitHub synchronization and webhooks | Implemented and tested against local repositories and fixtures | Manual fetch, file diff, recent commits, a worktree at the exact fetched revision, disconnection, signed push notices and bounded delivery deduplication. No in-place overwrite, background pull, or GitLab credentials. |

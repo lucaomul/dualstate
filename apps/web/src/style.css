@@ -331,6 +331,7 @@ dialog::backdrop { background: rgb(5 8 15 / .68); backdrop-filter: blur(4px); }
 .selected-state { display: grid; gap: 7px; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
 .selected-state h3 { display: flex; justify-content: space-between; gap: 10px; }
 .brand-wordmark { display: block; width: 100%; height: auto; }
+:root[data-theme=light] .brand .brand-wordmark { filter: brightness(0) opacity(.84); }
 .startup { min-height: 100dvh; display: grid; justify-items: center; align-content: center; gap: 14px; padding: 20px; background: #070707; color: #ebebeb; }
 .startup .brand-wordmark { width: min(82vw, 460px); }
 .startup-progress { width: min(75vw, 285px); height: 2px; position: relative; overflow: hidden; background: #353535; }
