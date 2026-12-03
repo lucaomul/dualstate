@@ -1,3 +1,4 @@
+import type {SharedPublicationEvidence} from './publication-evidence.ts';
 export interface Change { path: string; status: string }
 export interface State {
   id: string;
@@ -107,6 +108,7 @@ export interface IntegrationPassport {
   reviews: IntegrationReview[];
   approval: { approved: boolean; decision: IntegrationApproval | null; checkEvidence: ApprovalCheckEvidence | null };
   publication: GitHubPublication | null;
+  publicationEvidence?: SharedPublicationEvidence[];
 }
 
 export type FileOperation =

@@ -2,6 +2,7 @@
 
 | Product area | Status | Evidence or open requirement |
 | --- | --- | --- |
+| Published-candidate evidence sharing | Implemented and tested locally | Readers can inspect revision-bound counts explicitly shared by authorized maintainers. Coverage includes retention, project isolation and rejection of a changed provider page. Live GitHub installations still need validation. [Contract](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers) |
 | Project access, JWT and invites | Implemented and tested | Signed CPU-local JWT fixtures, explicit project grants, Yjs expiry and membership-revocation tests |
 | Hosted account entry | Implemented but requiring live validation | Email, password, recovery, PKCE, persisted sessions, logout and configured Google/GitHub controls. Signed fixture browser flow tested. Staging email and external provider callbacks pending. |
 | Personal profile, export and local account closure | Implemented and tested | Versioned handles, personal JSON, durable erasure, session revocation and two-party organization handoff. Upstream identity deletion and backup expiry require operator integration. [Account controls](ACCOUNT_CONTROLS.md) |

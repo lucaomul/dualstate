@@ -1,5 +1,7 @@
 # Shay integration handoff
 
+In Review, let a connected maintainer inspect one GitHub page and explicitly share its outcome counts. Render the historical observations to project readers using the Passport. Show empty results, expiry and refresh conflicts explicitly. [Routes and roles](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers)
+
 The published candidate view can read GitHub check runs and pull request reviews for the recorded revision. [Endpoint, scopes and pagination](GITHUB_INTEGRATION_DESIGN.md#check-runs-and-review-evidence)
 
 The Team view links confirmed features to actual source revisions, independent state ownership and Pip Coordinator work. [Feature map and API](FEATURE_OWNERSHIP.md)

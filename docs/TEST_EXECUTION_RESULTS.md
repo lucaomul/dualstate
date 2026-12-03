@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Share verified provider evidence
+
+104 Vitest tests in 29 files and 36 Chromium journeys passed with zero failures or skips. Lint, strict TypeScript, the production build and the production dependency audit passed. Both the static and live versions of the two-user Git-to-Passport smoke passed. New coverage includes a real change in the inspected provider fixture between read and share, reader access to outcome counts, confirmed removal, candidate and project isolation, deduplication and expiry. The live fixture now locates the specific contract-to-consumer finding when several valid cross-state findings exist. [Reproduction commands](#reproduce-the-two-user-combined-react-preview-and-publication-journey)
+
 ## Worktree authorization checkpoint
 
 102 Vitest tests in 28 files and 36 Chromium journeys passed. Lint, strict TypeScript, production build and the production dependency audit passed. Four new cases revoke a real SQLite grant while preparing a state, committing a rename or delete, and returning speculative analysis or an unchanged save. The GitHub tracking-ref suite also rejects a grant withdrawn between object import and ref update. All use temporary repositories. [Authorization boundaries](BACKEND_SECURITY_REVIEW.md#state-and-repository-authorization-during-work)
@@ -117,3 +121,15 @@ The controlled forecast benchmark on this host produced the following millisecon
 | 2 | 1900.3 | 65.7, 25.4, 27.4 |
 | 3 | 1838.1 | 58.7, 60.8, 61.9 |
 | 4 | 1466.3 | 76.4, 84.7, 49.3 |
+
+### Reproduce the two-user combined React preview and publication journey
+
+Use the pinned offline check and live-browser images built from the runner instructions. Docker must advertise the runsc runtime.
+
+```sh
+check_image=$(docker image inspect dualstate-check-runner:offline-smoke --format '{{.Id}}')
+live_image=$(docker image inspect dualstate-live:local --format '{{.Id}}')
+node scripts/smoke-team-passport.mjs "$check_image" "$live_image"
+```
+
+The signed maintainers and contributors in this fixture use real API grants and independent Git worktrees. They claim a feature, change a contract and its consumer, and obtain both source revisions in Pip. Chromium renders each state and the actual combined candidate in gVisor. The fixture denies contributor approval, refuses early maintainer approval, executes the configured worker check, then verifies the pushed review branch against the candidate. The GitHub API, JWT issuer and optional model are controlled fixtures. The destination Git repository is local. The fixture also verifies that an empty GitHub check page stays empty in the shared Passport. Omit the live image argument to run the static-preview variant.

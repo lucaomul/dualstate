@@ -15,3 +15,17 @@ export type PublicationEvidence =
       otherRevisions: number;
       items: { id: number; reviewer: string | null; state: string; submittedAt: string | null }[];
     });
+
+export interface SharedPublicationEvidence {
+  id: string;
+  kind: PublicationEvidenceKind;
+  revision: string;
+  page: number;
+  more: boolean;
+  observedAt: string;
+  sharedBy: { id: string; name: string };
+  expiresAt: string;
+  counts: { outcome: string; count: number }[];
+  otherRevisions: number;
+}
+export type InspectedPublicationEvidence = PublicationEvidence & { fingerprint: string };

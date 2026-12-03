@@ -24,3 +24,18 @@ GitHub enforces branch protection, rulesets, required reviews, check applicabili
 The automated GitHub journey publishes a real Git revision to a controlled local remote and exercises the installation-token REST exchange with fixture responses. A live multi-installation pilot is still necessary to validate the operator’s App permissions, third-party checks and actual provider behavior.
 
 [Desktop browser capture of the controlled GitHub check-run response](screenshots/review/publication-checks.png)
+
+### Sharing GitHub evidence with project readers
+
+On a published integration, open a page of check runs or reviews, then choose **Share counts in Passport**. Confirming re-reads the provider and verifies the installation, project grant, PR head, candidate revision and a fingerprint of the inspected page. A change returns HTTP 409 and requires a fresh inspection. Re-sharing an identical page returns the original observation.
+
+| Operation under `/api/projects/:project` | Contract |
+| --- | --- |
+| GET `/github/integrations/:report/publication-evidence?kind=checks&page=1` | Returns the inspected page and fingerprint. Also accepts `reviews`. Requires permission to use the linked installation. |
+| POST `/github/integrations/:report/publication-evidence` | Send `{kind, page, revision, fingerprint, confirm: true}` from the inspection. Returns a `SharedPublicationEvidence` snapshot. Uses the same provider and project permissions as inspection. |
+| GET `/integrations/:report/shared-publication-evidence` | Project readers receive `{items, canRemove}` for the exact candidate. The downloadable Passport also includes these items in `publicationEvidence`. |
+| DELETE `/integrations/:report/shared-publication-evidence/:receipt` | A project maintainer or workspace administrator sends `{confirm: true}` to remove a shared observation. Returns `{removed: true}`. |
+
+Each item records outcome counts on one page, the DualState actor who shared it, the observation time, the commit, and whether more pages existed. For PR reviews it separately counts records on that page for other revisions. A page with zero records supplies no passing result. Check names, reviewer identities, provider tokens and review text stay out of the shared record. Counts describe the time of inspection. Approval, required checks and branch protection use their existing independent gates.
+
+The runtime SQLite database retains at most six records per candidate for 30 days. Reads exclude expired items. Physical pruning runs at startup, on writes, and during reads at most once per minute. Deletion and expiry affect the runtime database. Previously downloaded Passports and operator backups have independent retention.

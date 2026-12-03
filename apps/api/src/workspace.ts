@@ -1,3 +1,4 @@
+import {PublicationReceipts} from './publication-receipts.ts';
 import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
@@ -52,6 +53,7 @@ function publicIntegration({ resolutions, approvalIntent, approvalChecks, create
 }
 
 export class Workspace {
+  readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
   private root: string;
   private active = new Set<string>();
@@ -92,6 +94,7 @@ export class Workspace {
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
 
     `);
+    this.publicationReceipts=new PublicationReceipts(this.db);
   }
 
   close() { this.db.close(); }
@@ -1076,6 +1079,7 @@ export class Workspace {
       reviews: report.reviews ?? [],
       approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null },
       publication: report.publication ?? null,
+      publicationEvidence:this.publicationReceipts.list(project,id,report.candidate??null),
     };
   }
 
@@ -1276,6 +1280,10 @@ export class Workspace {
     });
   }
 
+  sharedPublicationEvidence(project:string,id:string) {
+    const report=this.integration(project,id);
+    return this.publicationReceipts.list(project,id,report.candidate??null);
+  }
   githubPublicationStatus(project: string, id: string, app: GitHubApp) {
     return this.readPublication(project,id,app,(repository,base,publication)=>app.publicationStatus(repository,base,publication));
   }

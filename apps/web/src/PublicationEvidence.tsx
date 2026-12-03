@@ -1,18 +1,31 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
-  PublicationEvidence,
+  InspectedPublicationEvidence,
+  SharedPublicationEvidence,
   PublicationEvidenceKind,
 } from '../../../packages/shared/src/publication-evidence';
 import { api } from './api';
 
-export function PublicationEvidencePanel({ endpoint, revision }: { endpoint: string; revision: string }) {
+export function PublicationEvidencePanel({
+  endpoint,
+  revision,
+  shared,
+}: {
+  endpoint: string;
+  revision: string;
+  shared: string;
+}) {
+  const client = useQueryClient();
+  const [sharing, setSharing] = useState(false),
+    [failure, setFailure] = useState('');
   const [kind, setKind] = useState<PublicationEvidenceKind>(),
     [page, setPage] = useState(1);
   const result = useQuery({
     queryKey: ['github-publication-evidence', endpoint, revision, kind, page],
     enabled: !!kind,
-    queryFn: () => api<PublicationEvidence>(endpoint + '/publication-evidence?kind=' + kind + '&page=' + page),
+    queryFn: () =>
+      api<InspectedPublicationEvidence>(endpoint + '/publication-evidence?kind=' + kind + '&page=' + page),
     retry: false,
     staleTime: 30000,
     refetchOnWindowFocus: false,
@@ -32,6 +45,7 @@ export function PublicationEvidencePanel({ endpoint, revision }: { endpoint: str
           GitHub reviews
         </button>
       </div>
+      {failure && <p role="alert">{failure}</p>}
       {kind && (
         <section aria-label="Remote pull request evidence" className="stack">
           {result.isFetching && <p role="status">Reading GitHub evidence…</p>}
@@ -77,7 +91,11 @@ export function PublicationEvidencePanel({ endpoint, revision }: { endpoint: str
                   )}
                   {data.otherRevisions > 0 && (
                     <p>
-                      {data.otherRevisions} review records on this page refer to an earlier or unspecified commit.
+                      {data.otherRevisions}{' '}
+                      {data.otherRevisions === 1
+                        ? 'review record on this page refers'
+                        : 'review records on this page refer'}{' '}
+                      to an earlier or unspecified commit.
                     </p>
                   )}
                 </>
@@ -92,6 +110,37 @@ export function PublicationEvidencePanel({ endpoint, revision }: { endpoint: str
             <button disabled={result.isFetching} onClick={() => void result.refetch()}>
               Refresh evidence
             </button>
+            {data && (
+              <button
+                disabled={result.isFetching || sharing}
+                onClick={async () => {
+                  if (
+                    !window.confirm(
+                      'Share this page’s outcome counts with project members in the Integration Passport for up to 30 days? Reviewer names and individual check names stay private.',
+                    )
+                  )
+                    return;
+                  setFailure('');
+                  setSharing(true);
+                  try {
+                    await api(endpoint + '/publication-evidence', 'POST', {
+                      kind: data.kind,
+                      page: data.page,
+                      revision: data.revision,
+                      fingerprint: data.fingerprint,
+                      confirm: true,
+                    });
+                    await client.invalidateQueries({ queryKey: ['shared-publication-evidence', shared] });
+                  } catch (issue) {
+                    setFailure((issue as Error).message);
+                  } finally {
+                    setSharing(false);
+                  }
+                }}
+              >
+                Share counts in Passport
+              </button>
+            )}
             {page > 1 && (
               <button disabled={result.isFetching} onClick={() => setPage(page - 1)}>
                 Previous page
@@ -107,5 +156,65 @@ export function PublicationEvidencePanel({ endpoint, revision }: { endpoint: str
         </section>
       )}
     </div>
+  );
+}
+
+export function SharedPublicationPanel({ path }: { path: string }) {
+  const q = useQuery({
+    queryKey: ['shared-publication-evidence', path],
+    queryFn: () => api<{ items: SharedPublicationEvidence[]; canRemove: boolean }>(path),
+    refetchInterval: 15000,
+  });
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  if (q.error) return <p role="alert">{q.error.message}</p>;
+  if (!q.data?.items.length) return null;
+  return (
+    <section aria-label="Shared provider evidence">
+      <h3>Shared in the Integration Passport</h3>
+      <ul>
+        {q.data.items.map((item) => (
+          <li key={item.id}>
+            <strong>
+              GitHub {item.kind} · page {item.page}
+            </strong>{' '}
+            · <code>{item.revision.slice(0, 8)}</code>
+            <p>
+              {item.counts.length
+                ? item.counts.map((c) => c.count + ' ' + c.outcome.replaceAll('_', ' ')).join(', ')
+                : 'No matching records on this page.'}
+            </p>
+            <small>
+              Observed {new Date(item.observedAt).toLocaleString()} · shared by {item.sharedBy.name}.
+              {item.more ? ' Additional provider pages were available.' : ''}
+              {item.otherRevisions > 0
+                ? ' Excluded records for other or unspecified revisions: ' + item.otherRevisions + '.'
+                : ''}
+            </small>
+            {q.data?.canRemove && (
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  if (!window.confirm('Remove this shared summary from the project Passport?')) return;
+                  setBusy(true);
+                  setError('');
+                  try {
+                    await api(path + '/' + item.id, 'DELETE', { confirm: true });
+                    await q.refetch();
+                  } catch (issue) {
+                    setError((issue as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Remove shared summary
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {error && <p role="alert">{error}</p>}
+    </section>
   );
 }

@@ -1,4 +1,4 @@
-import {PublicationEvidencePanel} from './PublicationEvidence';
+import {PublicationEvidencePanel, SharedPublicationPanel} from './PublicationEvidence';
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useState } from 'react';
 import { GitBranch, RefreshCw } from 'lucide-react';
@@ -168,6 +168,7 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
   const [observed, setObserved] = useState<GitHubPublicationStatus>();
   const recorded = integration.publication ?? pendingPublication;
   const endpoint = '/projects/' + project.id + '/github/integrations/' + integration.id;
+  const shared='/projects/'+project.id+'/integrations/'+integration.id+'/shared-publication-evidence';
   if (recorded) return <section className="resolution-review" aria-label="GitHub publication">
     <h3>GitHub pull request</h3>
     <p>{observed ? 'GitHub status' : 'Recorded status'} · {observed?.state ?? recorded.state} · <code>{recorded.revision.slice(0, 8)}</code></p>
@@ -180,7 +181,8 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
           .catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));
       }}>{busy ? 'Checking GitHub status…' : 'Refresh GitHub status'}</button>}
     </div>
-    {admin && project.github && <PublicationEvidencePanel key={endpoint+recorded.revision} endpoint={endpoint} revision={recorded.revision}/>}
+    <SharedPublicationPanel path={shared}/>
+    {admin && project.github && <PublicationEvidencePanel key={endpoint+recorded.revision} endpoint={endpoint} revision={recorded.revision} shared={shared}/>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </section>;
   if (!project.github || !admin || !integration.approved || !integration.candidate) return null;

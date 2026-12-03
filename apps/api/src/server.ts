@@ -1,3 +1,4 @@
+import {evidenceFingerprint} from './publication-receipts.ts';
 import {featureMapRoutes} from './feature-map-routes.ts';
 import Fastify from 'fastify';
 import type { FastifyRequest } from 'fastify';
@@ -481,12 +482,35 @@ export async function createApi(options: { root: string; token?: string; webRoot
     requireCurrentRole(request,project,'maintainer');
     if(githubProject(request).app!==app) throw new InputError('The GitHub installation changed during this request',409);
   }
-  api.get(githubRoute + '/integrations/:report/publication-evidence', async request => {
+  const remotePage=pages.extend({kind:z.enum(['checks','reviews'])}).strict();
+  const evidenceRoute=githubRoute+'/integrations/:report/publication-evidence';
+  api.get(evidenceRoute, async request => {
     const {app,project}=githubProject(request), {report}=reportParams.parse(request.params);
-    const {kind,page}=pages.extend({kind:z.enum(['checks','reviews'])}).strict().parse(request.query);
+    const {kind,page}=remotePage.parse(request.query);
     const result=await workspace.githubPublicationEvidence(project,report,app,kind,page);
     verifyGitHubAccess(request,project,app);
-    return result;
+    return {...result,fingerprint:evidenceFingerprint(result)};
+  });
+  api.post(evidenceRoute, async request=>{
+    const {app,project}=githubProject(request), {report}=reportParams.parse(request.params);
+    const input=remotePage.extend({revision,fingerprint:z.string().regex(/^[0-9a-f]{64}$/),confirm:z.literal(true)}).parse(request.body);
+    const data=await workspace.githubPublicationEvidence(project,report,app,input.kind,input.page);
+    verifyGitHubAccess(request,project,app);
+    if(input.revision!==data.revision)throw new InputError('The candidate changed',409);
+    return workspace.publicationReceipts.share(project,report,request.access!.actor,data,input.fingerprint);
+  });
+  const receiptsRoute=integrationsRoute+'/:report/shared-publication-evidence';
+  api.get(receiptsRoute,request=>{
+    const {project,report}=reportParams.parse(request.params);
+    const access=request.access!;
+    return {items:workspace.sharedPublicationEvidence(project,report),
+      canRemove:access.admin||access.roles[project]==='maintainer'};
+  });
+  api.delete(receiptsRoute+'/:receipt',request=>{
+    const {project,report,receipt}=reportParams.extend({receipt:id}).parse(request.params);
+    z.object({confirm:z.literal(true)}).strict().parse(request.body);
+    requireCurrentRole(request,project,'maintainer');
+    return workspace.publicationReceipts.remove(project,report,receipt);
   });
   api.get(githubRoute + '/integrations/:report/publication-status', async request => {
     const { app, project } = githubProject(request);

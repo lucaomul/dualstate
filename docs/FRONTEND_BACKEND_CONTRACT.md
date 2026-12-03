@@ -1,5 +1,7 @@
 # Frontend and backend contract
 
+Use the published-PR evidence fingerprint when sharing an inspected page. Project readers can display its revision-bound counts through the Passport. [Request and response contracts](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers)
+
 The published candidate view can read GitHub check runs and pull request reviews for the recorded revision. [Endpoint, scopes and pagination](GITHUB_INTEGRATION_DESIGN.md#check-runs-and-review-evidence)
 
 The Team view links confirmed features to actual source revisions, independent state ownership and Pip Coordinator work. [Feature map and API](FEATURE_OWNERSHIP.md)

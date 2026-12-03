@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +14,9 @@ import { createApi } from '../apps/api/src/server.ts';
 import { SupabaseAuth } from '../apps/api/src/supabase-auth.ts';
 import { requestProposal } from '../apps/api/src/assistant-policy.ts';
 
-const profile = process.argv[2];
+const profile = process.argv[2], liveImage=process.argv[3];
+if(liveImage && !/^sha256:[0-9a-f]{64}$/.test(liveImage))throw new Error('Pass an immutable gVisor live-browser image ID');
+
 if (!profile) throw new Error('Pass the immutable ID or digest of a configured gVisor check image');
 const exec = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), 'dualstate-team-smoke-'));
@@ -42,12 +45,22 @@ const github = new GitHubApp('100', 200, String(appKey), async (input, config) =
       base: { ref: base, repo: { id: 700 } } };
     return Response.json(providerPull, { status: 201 });
   }
+  if(pathname===apiPath+'/commits/'+providerPull?.head.sha+'/check-runs')return Response.json({total_count:0,check_runs:[]});
   if (pathname === apiPath + '/pulls/17') return Response.json(providerPull);
   throw new Error('Unexpected GitHub fixture request');
 });
 
-let api;
+let api,broker;
+const renderComponent=title=>"import React from 'react';import { detail } from './detail.js';export default function App(){return <h1>"+title+" | {detail}</h1>}";
 try {
+  let liveBroker;
+  if(liveImage){
+    const secret=randomBytes(32).toString('hex');
+    broker=spawn(process.execPath,['runner/live/broker.mjs'],{
+      env:{...process.env,DUALSTATE_LIVE_IMAGE:liveImage,DUALSTATE_LIVE_TOKEN:secret,DUALSTATE_LIVE_PORT:'0'},stdio:['ignore','pipe','inherit']});
+    const [line]=await once(broker.stdout,'data',{signal:AbortSignal.timeout(10000)});
+    liveBroker={token:secret,port:Number(String(line).trim().split(' ')[1])};
+  }
   await mkdir(upstream);
   await git(upstream, 'init', '--initial-branch=trunk');
   const pack = { name: 'trusted-team-fixture', version: '1.0.0' };
@@ -61,6 +74,13 @@ try {
     'consumer.ts': "import type { Session } from './contract';\nexport const label = (session: Session) => session.name;\n",
     'probe.mjs': "import assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\nassert.match(readFileSync('index.html', 'utf8'), /Shared interface/);\nassert.match(readFileSync('theme.css', 'utf8'), /rebeccapurple/);\n",
   };
+  if(liveImage){
+    await mkdir(join(upstream,'src'));
+    fixtures['index.html'] += '<div id="app"></div><script type="module" src="/src/main.jsx"></script>';
+    fixtures['src/main.jsx']="import React from 'react';import {createRoot} from 'react-dom/client';import App from './App.jsx';createRoot(document.getElementById('app')).render(<App/>);";
+    fixtures['src/App.jsx']=renderComponent('Base view');
+    fixtures['src/detail.js']="export const detail='Baseline';";
+  }
   await Promise.all(Object.entries(fixtures).map(([file, contents]) => writeFile(join(upstream, file), contents)));
   await git(upstream, 'add', '.');
   await git(upstream, 'commit', '-m', 'Initial team fixture');
@@ -74,7 +94,7 @@ try {
     .setSubject(subject).setExpirationTime('5m').setProtectedHeader({ alg: 'ES256', kid: 'team-fixture' }).sign(keys.privateKey);
   const [operator, avery, blair] = await Promise.all([admin, maintainer, contributor].map(sign));
   api = await createApi({
-    root: join(root, 'workspace'), github, githubPublish: true, runner: { token: runnerToken, profile, required: true },
+    root: join(root, 'workspace'), liveBroker, github, githubPublish: true, runner: { token: runnerToken, profile, required: true },
     supabase: new SupabaseAuth({ issuer, audience: 'authenticated', administrators: [admin] }, async () => Response.json({ keys: [jwk] })),
     fetchSource: async (folder, _url, branch, credential, depth = 1) => {
       assert.equal(credential, appToken);
@@ -104,6 +124,12 @@ try {
   assert.equal(left.id, right.id);
   const first = await call(avery, base + '/states', 'POST', { name: 'Contract', owner: 'Avery' });
   const second = await call(blair, base + '/states', 'POST', { name: 'Consumer', owner: 'Blair' });
+  const feature=await call(avery,base+'/features','POST',{state:'stable',revision:initial,paths:['index.html'],name:'Shared interface'});
+  for(const [actor,state] of [[avery,first],[blair,second]]){
+    await call(actor,base+'/features/'+feature.id+'/work','POST',{state:state.id,revision:state.head,version:feature.version,path:'index.html'});
+  }
+  const coordinated=await call(blair,base+'/pip');
+  assert.equal(coordinated.findings.find(f=>f.rule==='task').evidence.length,2);
   const stateUrl = state => base + '/states/' + state.id;
   const save = (user, state, path, content, revision) => call(user, stateUrl(state) + '/file', 'PUT', { path, content, revision });
   const contract = 'export interface Session { name: string; createdAt?: string }\n';
@@ -113,8 +139,26 @@ try {
   });
   const a = await save(avery, first, proposal.proposal.path, proposal.proposal.content, proposal.revision);
   const b = await save(blair, second, 'consumer.ts', fixtures['consumer.ts'].replace('session.name;', 'session.name.toUpperCase();'), second.head);
-  const aHead = (await save(avery, first, 'index.html', fixtures['index.html'].replace('Original', 'Shared interface'), a.revision)).revision;
-  const bHead = (await save(blair, second, 'theme.css', 'h1 {color: rebeccapurple}', b.revision)).revision;
+  let aHead = (await save(avery, first, 'index.html', fixtures['index.html'].replace('Original', 'Shared interface'), a.revision)).revision;
+  let bHead = (await save(blair, second, 'theme.css', 'h1 {color: rebeccapurple}', b.revision)).revision;
+  async function seeLive(user,target,revision,expected){
+    const session=await call(user,target+'/live-preview','POST',{revision});
+    const ctrl=base+'/live-sessions/'+session.id;
+    try{
+      let frame=session.frame;
+      for(let i=0;i<15 && !frame.text.includes(expected);i++){
+        await pause(250);frame=await call(user,ctrl,'POST',{revision,action:{action:'frame'}});
+      }
+      assert.equal(frame.revision,revision);
+      assert.ok(frame.text.includes(expected),'Expected '+expected+'; observed '+frame.text.slice(0,300)+' '+JSON.stringify(frame.diagnostics).slice(0,400));
+    }finally{await call(user,ctrl,'DELETE');}
+  }
+  if(liveImage){
+    aHead=(await save(avery,first,'src/App.jsx',renderComponent('Contract view'),aHead)).revision;
+    bHead=(await save(blair,second,'src/detail.js',"export const detail='Consumer view';",bHead)).revision;
+    await seeLive(avery,stateUrl(first),aHead,'Contract view | Baseline');
+    await seeLive(blair,stateUrl(second),bHead,'Base view | Consumer view');
+  }
   async function preview(user, target, revision) {
     const response = await call(user, target + '/application-preview?revision=' + revision);
     assert.equal(response.runtime, 'static-html');
@@ -135,7 +179,11 @@ try {
     await pause(250);
   }
   assert.equal(pip.coverage.currentReports, 2);
-  assert.deepEqual(pip.findings.find(item => item.rule === 'dependency')?.evidence.map(item => item.revision), [aHead, bHead]);
+  const contractRisk = pip.findings.find(item => item.rule === 'dependency' &&
+    item.evidence.some(record => record.state === first.id && record.paths?.includes('contract.ts')) &&
+    item.evidence.some(record => record.state === second.id && record.paths?.includes('consumer.ts')));
+  assert.ok(contractRisk, 'Pip identified the changed contract and its consumer across both states');
+  assert.deepEqual(contractRisk.evidence.map(record => record.revision), [aHead, bHead]);
 
   const report = await call(blair, base + '/integrations', 'POST', { states: [first.id, second.id] });
   const target = base + '/integrations/' + report.id;
@@ -145,6 +193,7 @@ try {
   const combined = await preview(avery, target, candidate);
   assert.match(combined, /Shared interface/);
   assert.match(combined, /rebeccapurple/);
+  if(liveImage)await seeLive(avery,target,candidate,'Contract view | Consumer view');
   await call(avery, target + '/review', 'POST', { candidate, decision: 'looks_good' });
   await call(blair, target + '/approve', 'POST', { candidate }, 403);
   await call(avery, target + '/approve', 'POST', { candidate }, 409);
@@ -164,11 +213,16 @@ try {
   assert.equal(await branchHead(published.branch), candidate);
   assert.equal(await branchHead('trunk'), initial);
   assert.equal((await call(operator, publishTarget + '/publication-status')).state, 'open');
+  const inspected=await call(operator,publishTarget+'/publication-evidence?kind=checks');
+  await call(operator,publishTarget+'/publication-evidence','POST',{revision:candidate,fingerprint:inspected.fingerprint,kind:'checks',page:1,confirm:true});
   const final = await call(blair, target + '/passport');
   assert.equal(final.approval.checkEvidence.run.id, validated.checks.check.id);
   assert.equal(final.freshness, 'integrated');
   assert.equal(final.publication.revision, candidate);
+  assert.deepEqual(final.publicationEvidence[0].counts,[]);
+  assert.equal(final.publicationEvidence[0].revision,candidate);
+  if(liveImage)console.log('Isolated Chromium rendered both signed developers’ states and their combined candidate at the exact preview revisions.');
   console.log('Team passport smoke passed with two signed clients, real Git and gVisor, static previews, and controlled provider responses.');
 } finally {
-  try { await api?.close(); } finally { await rm(root, { force: true, recursive: true }); }
+  try { await api?.close(); } finally { broker?.kill();await rm(root, { force: true, recursive: true }); }
 }
