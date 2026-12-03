@@ -34,6 +34,22 @@ export function organizationRoutes(
     orgs.manage(org, identity(req).id);
     return org;
   }
+  const channel = root + '/:org/channels/:channel/threads';
+  const channelParams = orgParams.extend({ channel: z.union([id, z.literal('general')]) });
+  const sequence = z.coerce.number().int().positive().safe();
+  const threadParams = channelParams.extend({ thread: sequence });
+  const page = z.object({ before: sequence.default(Number.MAX_SAFE_INTEGER) });
+  const message = z.object({ nonce: id, text: z.string().trim().min(1).max(4000), mention: z.string().min(1).max(100).optional() }).strict();
+  api.get(channel, routeOptions, req => orgs.channels.list(channelParams.parse(req.params), identity(req), page.parse(req.query).before));
+  api.post(channel, routeOptions, req => orgs.channels.post(channelParams.parse(req.params), identity(req), null, message.extend({title:name}).parse(req.body)));
+  api.get(channel + '/:thread', routeOptions, req => {
+    const {thread,...scope} = threadParams.parse(req.params);
+    return orgs.channels.read(scope, identity(req), thread, page.parse(req.query).before);
+  });
+  api.post(channel + '/:thread', routeOptions, req => {
+    const {thread,...scope} = threadParams.parse(req.params);
+    return orgs.channels.post(scope, identity(req), thread, message.parse(req.body));
+  });
   api.get(root, routeOptions, (req) => orgs.list(identity(req).id));
   api.post(root, routeOptions, (req) => {
     const data = z.object({ name, displayName: name.default('Workspace member') }).parse(req.body);

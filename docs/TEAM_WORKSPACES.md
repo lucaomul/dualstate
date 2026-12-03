@@ -52,3 +52,7 @@ All routes start at /api. Existing Git mutation, check, approval and publication
 | POST /projects/:project/integrations/:report/intents | Maintainer submits candidate, stable path and description. Results appear in report and Passport |
 
 The runtime uses local SQLite and one exclusive data root. Private conversations contain source or model output in plaintext on disk. Protect the volume and backups. Test live credentials in staging before onboarding customers.
+
+## Channels and direct messages
+
+Open Team for the whole-organization channel or assigned team channels, and Builder for two-person conversations about a specific project revision. A project grant and an organization or team assignment are independent. Server-side audience checks apply to threads, replies and mentions. [Channel contracts, limits and tested workflows](REVIEW_WORKBENCH.md)

@@ -11,6 +11,21 @@ The Integration screen can combine selected development states, preserve the res
 5. On a configured renderer choose **Render React component**, then **Save this render for seven days**. A reader can later open the saved output from the checkpoint, including after an API restart with the renderer disconnected. A maintainer can remove the saved render. The stored document contains sanitized server-rendered markup. The interactive worker's browser process, JavaScript state and network history are ephemeral. [Worker setup and supported profiles](LIVE_PREVIEW_RUNTIME.md)
 6. In a private assistant conversation open **Personal provider → My daily request limit**. Set a limit from zero to one hundred. The default is twenty-five requests per UTC day. Each provider dispatch reserves one request, including failures and cancellations. Output bytes and serialized context bytes are available by provider and status. Provider billing and token counts are separate.
 
+## Organization and team discussions
+
+Open **Team → Organization and team channels**. Choose **Everyone in this organization** or one of your assigned teams. Start a thread, optionally mention a channel member, and send replies. The list identifies threads that mention you. Membership in an organization or team is sufficient for its channel. Repository access remains governed by separate project grants. Team channels require current team assignment even for the organization owner. The reference UI checks for new replies every four seconds while open.
+
+Routes start at `/api/organizations/:org/channels/:channel/threads`. Use `general` for the organization channel, or the selected team UUID.
+
+| Method | Path suffix | Contract |
+| --- | --- | --- |
+| GET | collection | Returns `{threads,before}`, newest threads first, with reply counts and recipient-specific mention flags. Optional `before` is a numeric cursor. |
+| POST | collection | Takes `{nonce,title,text,mention?}`. Returns the persisted message ID. A retry with the same author, channel, UUID nonce and payload returns the original ID. A different payload using that nonce returns 409. |
+| GET | `/:thread` | Returns the opening message and up to 25 replies. Use the returned `before` cursor to load preceding replies. |
+| POST | `/:thread` | Takes `{nonce,text,mention?}`. The server binds the author and timestamp, verifies both channel scope and mention eligibility, and appends the reply. |
+
+Thread records live in the backed-up `access.sqlite`. A channel is bounded to 250 threads, a thread to 100 replies, and a message to 4,000 characters. Threads expire after 90 days without a reply, with cleanup on startup and channel access. Replies expire with their parent. IDs are monotonic so a stale link cannot refer to a subsequently created thread. Private project discussions and AI conversations keep their separate storage and audience.
+
 ## Hosted sign-in
 
 The reference client uses the official Supabase Auth library with PKCE. Configure the API with `DUALSTATE_AUTH_MODE=supabase`, the canonical HTTPS `DUALSTATE_SUPABASE_ISSUER` ending in `/auth/v1`, the expected audience, and the project's `sb_publishable_` browser key as `DUALSTATE_SUPABASE_PUBLISHABLE_KEY`. Configure optional `DUALSTATE_SUPABASE_LOGIN_PROVIDERS=github,google` only for enabled providers. Set Supabase's allowed web redirect to the application origin and pathname, and configure each provider's Supabase callback. Access and refresh tokens stay in the tab's session storage. Short-lived, issuer-scoped PKCE verifiers can be consumed by an email callback in another tab of the same browser profile. Shay can also use his existing Supabase client and send its access token to the API.
@@ -50,7 +65,9 @@ Captured in Chromium using a temporary local project with two real Git worktrees
 | [Select a state combination](screenshots/review/forecast.png) | [Compare a checkpoint to the current app](screenshots/review/checkpoint.png) |
 | [Ask Pip about the combined candidate](screenshots/review/candidate-pip.png) | [Exchange a private revision-linked message](screenshots/review/private-conversation.png) |
 
-To regenerate these four screenshots after building the reference client, run the focused workbench test suite.
+[Open the team channel and threaded reply screenshot](screenshots/review/team-channel.png)
+
+To regenerate these screenshots after building the reference client, run the focused workbench test suite.
 
 ```bash
 DUALSTATE_REVIEW_SCREENSHOTS=docs/screenshots/review PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/review-workbench.spec.ts --workers=1

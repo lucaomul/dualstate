@@ -500,3 +500,18 @@ main[data-pip-target="comparison"] [data-panel="Compare states"],
 main[data-pip-target="report"] [data-panel="Candidate review"],
 main[data-pip-target="coordination"] .pip-coordinator,
 main[data-pip-target="state"] [data-panel="Branch"] { outline: 2px solid currentColor; outline-offset: 3px; }
+
+.channel-back { justify-self: start; }
+.channel-message { border-inline-start: 2px solid var(--border); padding: 4px 14px; min-width: 0; }
+.channel-message header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .65rem; }
+.channel-message time, .channel-message small { color: var(--muted); font-size: .85em; }
+.channel-message p { margin: .45rem 0 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.channel-composer { justify-items: stretch; max-width: 48rem; }
+.channel-composer fieldset { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .65rem 1rem; align-items: end; min-width: 0; margin: 0; padding: 1rem 0 0; border: 0; border-top: 1px solid var(--border); }
+.channel-composer label { width: 100%; }
+.channel-composer label:has(input), .channel-composer label:has(textarea) { grid-column: 1 / -1; }
+.channel-composer textarea { min-height: 4rem; }
+.channel-composer button { justify-self: start; }
+@media (max-width: 550px) {
+  .channel-composer fieldset { grid-template-columns: minmax(0, 1fr); }
+}

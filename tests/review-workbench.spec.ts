@@ -181,10 +181,14 @@ test('hosted account uses PKCE for email and maps a controlled password session 
       await callback.goto(origin + '/?code=' + randomUUID() + '#settings');
       await expect(callback.getByRole('button', { name: 'Sign out' })).toBeVisible();
       expect(exchanges).toBe(1);
-      expect(await callback.evaluate(() => Object.values(localStorage).some((value) => value.includes('access_token')))).toBe(false);
+      expect(
+        await callback.evaluate(() => Object.values(localStorage).some((value) => value.includes('access_token'))),
+      ).toBe(false);
       await callback.getByRole('button', { name: 'Sign out' }).click();
       await expect(callback.getByRole('button', { name: 'Email me a sign-in link' })).toBeVisible();
-    } finally { await callback.close(); }
+    } finally {
+      await callback.close();
+    }
     await page.getByText('Password sign-in and recovery', { exact: true }).click();
     await page.getByLabel('Password', { exact: true }).fill(randomBytes(20).toString('hex'));
     await page.getByRole('button', { name: 'Sign in with password' }).click();
@@ -203,7 +207,10 @@ test('hosted account uses PKCE for email and maps a controlled password session 
   }
 });
 
-test('two named developers exchange private revision-linked messages and another project member cannot open the conversation', async ({ browser, page }) => {
+test('two named developers exchange private revision-linked messages and another project member cannot open the conversation', async ({
+  browser,
+  page,
+}) => {
   const root = await mkdtemp(join(tmpdir(), 'ds-private-chat-ui-'));
   const admin = randomBytes(32).toString('hex');
   const app = await createApi({ root, token: admin, webRoot: resolve('apps/web/dist') });
@@ -211,11 +218,17 @@ test('two named developers exchange private revision-linked messages and another
   try {
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const create = async (path: string, data: object) => {
-      const result = await page.request.post(origin + '/api' + path, { headers: { authorization: 'Bearer ' + admin }, data });
+      const result = await page.request.post(origin + '/api' + path, {
+        headers: { authorization: 'Bearer ' + admin },
+        data,
+      });
       expect(result.status()).toBe(200);
       return result.json();
     };
-    const project = await create('/projects', { name: 'Release notes', files: [{ path: 'README.md', content: 'Release notes' }] });
+    const project = await create('/projects', {
+      name: 'Release notes',
+      files: [{ path: 'README.md', content: 'Release notes' }],
+    });
     const base = '/projects/' + project.id;
     const createMember = (name: string) => create(base + '/members', { name, role: 'contributor' });
     const sender = await createMember('Release author');
@@ -250,6 +263,64 @@ test('two named developers exchange private revision-linked messages and another
       headers: { authorization: 'Bearer ' + bystander.token },
     });
     expect(response.status()).toBe(404);
+  } finally {
+    await guest.close();
+    await page.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a teammate replies in a team channel, then loses access to the open thread after removal', async ({
+  browser,
+  page,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-channel-ui-'));
+  const admin = randomBytes(32).toString('hex'),
+    app = await createApi({ root, token: admin, webRoot: resolve('apps/web/dist') });
+  const guest = await browser.newContext();
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const post = async (path: string, data: object, token = admin, method = 'POST') => {
+      const response = await page.request.fetch(origin + '/api' + path, {
+        method,
+        headers: { authorization: 'Bearer ' + token },
+        data,
+      });
+      expect(response.status()).toBe(200);
+      return response.json();
+    };
+    const project = await post('/projects', { name: 'Pilot' });
+    const peer = await post('/projects/' + project.id + '/members', { name: 'Reviewer', role: 'reader' });
+    const org = '/organizations/' + (await post('/organizations', { name: 'Development' })).id;
+    await post('/organizations/join', { code: (await post(org + '/invitations', {})).code }, peer.token);
+    const team = (await post(org + '/teams', { name: 'Release team' })).id;
+    const assign = (actor: string, enabled: boolean) =>
+      post(org + '/teams/' + team + '/members', { actor, enabled }, admin, 'PUT');
+    await assign('workspace-admin', true);
+    await assign(peer.member.id, true);
+    const review = await guest.newPage();
+    await guest.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), peer.token);
+    await page.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), admin);
+    for (const tab of [page, review]) {
+      await tab.goto(origin + '/#team');
+      await tab.getByText('Organization and team channels', { exact: true }).click();
+      await tab.getByRole('combobox', { name: 'Channel', exact: true }).selectOption(team);
+    }
+    await page.getByLabel('Thread title').fill('Release window');
+    await page.getByLabel('Opening message').fill('Review the candidate this afternoon?');
+    await page.getByLabel('Mention in this channel').selectOption(peer.member.id);
+    await page.getByRole('button', { name: 'Start thread' }).click();
+    await review.getByRole('button', { name: 'Release window' }).click();
+    await review.getByLabel('Reply to thread').fill('I can take that review.');
+    await review.getByRole('button', { name: 'Send reply' }).click();
+    await expect(page.getByText('I can take that review.', { exact: true })).toBeVisible({ timeout: 12000 });
+    await capture(page, 'team-channel');
+    await assign(peer.member.id, false);
+    await expect(review.getByText('I can take that review.', { exact: true })).toHaveCount(0, { timeout: 12000 });
+    await expect(review.getByLabel('Reply to thread')).toHaveCount(0);
+    await review.getByRole('combobox', { name: 'Channel', exact: true }).selectOption('general');
+    await expect(review.getByLabel('Opening message')).toBeVisible();
   } finally {
     await guest.close();
     await page.close();

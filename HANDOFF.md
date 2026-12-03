@@ -7,7 +7,7 @@ The V2 branch builds on the original foundation. It adds a workflow-oriented mon
 
 For the DualState 2 integration branch, start with [Shay’s handoff](docs/SHAY_INTEGRATION_HANDOFF.md), the [feature matrix](docs/FEATURE_IMPLEMENTATION_MATRIX.md), and the [execution results](docs/TEST_EXECUTION_RESULTS.md). The reference UI can export revision-linked Integration Passports and refresh GitHub publication status.
 
-Start with the [review workbench walkthrough](docs/REVIEW_WORKBENCH.md) for private conversations, hosted login, daily request limits, historical previews and bounded candidate simulation. See [Persistent Pip](docs/PIP_PERSISTENT_COMPANION.md) for scoped memory, scheduled jobs and returning-user briefings.
+Start with the [review workbench walkthrough](docs/REVIEW_WORKBENCH.md) for organization and team channels, private conversations, hosted login, daily request limits, historical previews and bounded candidate simulation. See [Persistent Pip](docs/PIP_PERSISTENT_COMPANION.md) for scoped memory, scheduled jobs and returning-user briefings.
 
 ## Feature status
 

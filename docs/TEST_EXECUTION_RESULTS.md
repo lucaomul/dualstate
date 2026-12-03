@@ -1,5 +1,11 @@
 # DualState 2 execution results
 
+## Organization and team channels
+
+The channel continuation passed 88 Vitest tests across 24 files and 34 Chromium journeys, with zero failed or skipped in the full local runs. The new API test uses real SQLite and named users to verify membership changes, persistence across restart, isolation between organizations and teams, nonce-bound retries, reply pagination, mention visibility and expiration of an entire thread. A two-browser journey posts a reply, removes the member's team assignment while their thread is open, and verifies that the reply and composer disappear while their organization-wide channel remains accessible. [Walkthrough and screenshot](REVIEW_WORKBENCH.md#organization-and-team-discussions)
+
+The previous PR run at head `85f1822` timed out in two browser journeys on GitHub's 30-second test deadline. The current CI configuration limits concurrent browser workloads to two, allows 60 seconds for an end-to-end journey and sets a 15-second interaction timeout. Regular push and PR checks use the installed Chrome browser when available and print its version. Manual dispatch still installs the requested Playwright browser, and the installer is also used on runners without hosted Chrome.
+
 ## Review workbench release verification
 
 Verified implementation commit `b312fcf4885dd67df5d89776adf39e6867bfda5a` with Node 24.22.3, Git, Chromium and Docker/gVisor. Earlier milestone counts appear below for comparison.

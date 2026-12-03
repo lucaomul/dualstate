@@ -18,8 +18,8 @@ jobs:
     env:
       DUALSTATE_E2E_BROWSER: ${{ inputs.browser || 'chromium' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -28,7 +28,17 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Locate hosted Chrome for push and PR verification
+        id: chrome
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          if chrome_bin=$(command -v google-chrome); then
+            "$chrome_bin" --version
+            echo "PLAYWRIGHT_CHROMIUM=$chrome_bin" >> "$GITHUB_ENV"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install Playwright ${{ inputs.browser || 'chromium' }}
+        if: steps.chrome.outputs.available != 'true'
         timeout-minutes: 7
         run: npx playwright install --with-deps "$DUALSTATE_E2E_BROWSER"
       - run: npm run test:e2e -- --reporter=dot,github
