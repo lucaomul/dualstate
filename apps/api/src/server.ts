@@ -7,7 +7,7 @@ import { mkdir, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import type { ActivityAction, ImpactNotice, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import type { ActivityAction, ImpactNotice, IntegrationPassport, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
 import { Workspace } from './workspace.ts';
 import { configuredGitHub, type GitHubApp } from './github.ts';
 import { githubWebhookRoute, registerGitHubWebhooks } from './github-webhooks.ts';
@@ -94,6 +94,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   supabase?: SupabaseAuth;
   github?: GitHubApp;
   fetchSource?: ConstructorParameters<typeof Workspace>[2];
+  pushSource?: ConstructorParameters<typeof Workspace>[3];
   githubPublish?: boolean;
   githubWebhookSecret?: string;
   runner?: { token: string; profile: string; required?: boolean };
@@ -118,7 +119,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     throw new Error('This workspace has named members. Set DUALSTATE_TOKEN to protect access.');
   }
   const auth = workspaceAuthentication(members, options.token, options.supabase);
-  const workspace = new Workspace(options.root, undefined, options.fetchSource);
+  const workspace = new Workspace(options.root, undefined, options.fetchSource, options.pushSource);
   const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
     workspace.runAnalysis(job.project, job.base, job.revision, signal));
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
@@ -386,6 +387,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     await app.source(link.repository);
     return workspace.branchGitHub(project, link, body.revision, body.name, body.owner);
   });
+  api.get(githubRoute + '/integrations/:report/publication-status', async request => {
+    const { app, project } = githubProject(request);
+    const { report } = reportParams.parse(request.params);
+    const status = await workspace.githubPublicationStatus(project, report, app);
+    requireCurrentRole(request, project, 'maintainer');
+    return status;
+  });
   api.post(githubRoute + '/integrations/:report/publish', async request => {
     const { app, project } = githubProject(request);
     if (!options.githubPublish) throw new InputError('This workspace has GitHub publishing disabled', 403);
@@ -548,6 +556,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const operation = fileOperation.parse(request.body);
     return workspace.transform(project, state, operation, operation.preview);
   });
+  api.get(stateRoute + '/repository-profile', async request => {
+    const { project, state } = fileParams.parse(request.params);
+    const profile = await workspace.discoverRepository(project, state, z.object({ revision }).parse(request.query).revision);
+    requireCurrentRole(request, project, 'reader');
+    return profile;
+  });
   api.get('/api/projects/:project/states/:state/application-preview/runtime', request => {
     const { project, state } = fileParams.parse(request.params);
     return workspace.applicationRuntime(project, { state }, z.object({ revision }).parse(request.query).revision);
@@ -675,6 +689,17 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     return workspace.integrationReport(project, report);
   });
+  api.get(integrationsRoute + '/:report/passport', async (request, reply): Promise<IntegrationPassport> => {
+    const { project, report } = reportParams.parse(request.params);
+    const { download } = z.object({ download: z.enum(['0', '1']).default('0') }).parse(request.query);
+    const passport = await workspace.passport(project, report);
+    requireCurrentRole(request, project, 'reader');
+    const status = checks.status(project, report);
+    const check = passport.merge.revision && status.check?.revision === passport.merge.revision ? status.check : null;
+    const availability = !passport.merge.revision ? 'no_candidate' : !status.configured ? 'unavailable' : check ? 'recorded' : 'not_requested';
+    if (download === '1') reply.header('Content-Disposition', 'attachment; filename="dualstate-passport-' + report + '.json"');
+    return { ...passport, checks: { ...status, check, availability } };
+  });
   api.post('/api/projects/:project/integrations', request => {
     const { project } = projectParams.parse(request.params);
     const { states, selected } = z.object({
@@ -793,7 +818,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { candidate } = z.object({ candidate: revision }).parse(request.body);
     return workspace.approve(project, report, candidate, request.access!.actor, () => {
       requireCurrentRole(request, project, 'maintainer');
-      checks.assertPassed(project, report, candidate);
+      return checks.approvalEvidence(project, report, candidate);
     });
   });
   if (options.github && options.githubWebhookSecret) {

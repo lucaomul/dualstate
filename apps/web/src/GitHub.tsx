@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useState } from 'react';
 import { GitBranch, RefreshCw } from 'lucide-react';
-import type { GitHubBranch, GitHubComparison, GitHubPage, GitHubPublication, GitHubRepository, Integration, Project, State } from '../../../packages/shared/src/index';
+import type { GitHubBranch, GitHubComparison, GitHubPage, GitHubPublication, GitHubPublicationStatus, GitHubRepository, Integration, Project, State } from '../../../packages/shared/src/index';
 import { api } from './api';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -164,11 +164,22 @@ export function GitHubPublish({ project, integration, admin, changed }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pendingPublication, setPendingPublication] = useState<GitHubPublication>();
+  const [observed, setObserved] = useState<GitHubPublicationStatus>();
   const recorded = integration.publication ?? pendingPublication;
+  const endpoint = '/projects/' + project.id + '/github/integrations/' + integration.id;
   if (recorded) return <section className="resolution-review" aria-label="GitHub publication">
     <h3>GitHub pull request</h3>
-    <p>Recorded status: {recorded.state} · <code>{recorded.revision.slice(0, 8)}</code></p>
-    <a className="link" href={recorded.url} target="_blank" rel="noreferrer">Open pull request #{recorded.number} on GitHub</a>
+    <p>{observed ? 'GitHub status' : 'Recorded status'} · {observed?.state ?? recorded.state} · <code>{recorded.revision.slice(0, 8)}</code></p>
+    {observed && <p className="muted">Checked <time dateTime={observed.observedAt}>{new Date(observed.observedAt).toLocaleString()}</time></p>}
+    <div className="actions">
+      <a className="link" href={observed?.url ?? recorded.url} target="_blank" rel="noreferrer">Open pull request #{recorded.number} on GitHub</a>
+      {admin && project.github && <button disabled={busy} onClick={() => {
+        setBusy(true); setError(''); setObserved(undefined);
+        void api<GitHubPublicationStatus>(endpoint + '/publication-status').then(setObserved)
+          .catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));
+      }}>{busy ? 'Checking GitHub status…' : 'Refresh GitHub status'}</button>}
+    </div>
+    {error && <p className="notice error" role="alert">{error}</p>}
   </section>;
   if (!project.github || !admin || !integration.approved || !integration.candidate) return null;
   const revision = integration.candidate;
@@ -186,7 +197,7 @@ export function GitHubPublish({ project, integration, admin, changed }: {
     {confirm && <ConfirmDialog title="Publish this candidate to GitHub?" confirmLabel="Create pull request"
       close={() => setConfirm(false)} confirm={() => {
         setConfirm(false); setBusy(true); setError('');
-        void api<GitHubPublication>('/projects/' + project.id + '/github/integrations/' + integration.id + '/publish', 'POST',
+        void api<GitHubPublication>(endpoint + '/publish', 'POST',
           { candidate: revision }).then(async result => {
           setPendingPublication(result); await changed();
         }).catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));

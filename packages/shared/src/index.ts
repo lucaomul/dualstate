@@ -22,6 +22,15 @@ export interface GitHubComparison {
   changes: Change[];
 }
 export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin; github?: boolean; githubUpdate?: { revision: string; receivedAt: string } }
+export interface RepositoryProfile {
+  revision: string;
+  files: number;
+  languages: { name: string; files: number }[];
+  frameworks: { name: string; manifest: string; dependency: string }[];
+  manifest: 'parsed' | 'missing' | 'unreadable';
+  signals: { kind: 'entry' | 'route' | 'test' | 'configuration'; path: string }[];
+  signalsOmitted: number;
+}
 export interface SourceFile { path: string; content: string; revision: string }
 export interface Impact {
   changed: string[];
@@ -44,6 +53,8 @@ export type ConflictResolution =
 export interface GitHubPublication {
   number: number; url: string; branch: string; revision: string; state: 'open' | 'closed' | 'merged'; at: string;
 }
+export type GitHubPublicationStatus = GitHubPublication & { observedAt: string };
+
 export interface Integration {
   id: string;
   stable: string;
@@ -61,6 +72,31 @@ export interface Integration {
   reviews?: IntegrationReview[];
   notes: { text: string; at: string; actor?: IntegrationApproval['actor'] }[];
 }
+export interface ApprovalCheckEvidence {
+  required: boolean;
+  run: CandidateCheck | null;
+}
+
+export interface IntegrationPassport {
+  version: 1;
+  project: string;
+  report: string;
+  previousReport: string | null;
+  createdAt: string | null;
+  observedAt: string;
+  stable: { base: string; current: string };
+  inputs: { state: string; revision: string; currentRevision: string | null; archived: boolean; selectedPaths: string[] | null }[];
+  freshness: 'current' | 'stale' | 'integrated';
+  merge: { status: 'candidate' | 'conflict'; revision: string | null; conflicts: string[]; stoppedAt: string | null };
+  changedFiles: string[] | null;
+  analysis: Pick<Impact, 'diagnostics' | 'symbols' | 'removedExports' | 'affected' | 'tests' | 'unsupported'> | null;
+  checks: CandidateCheckStatus & { availability: 'no_candidate' | 'unavailable' | 'not_requested' | 'recorded' };
+  preview: { entry: string; staticHtml: 'no_candidate' | 'entry_detected' | 'unavailable'; runtime: PreviewRuntimeAvailability | null };
+  reviews: IntegrationReview[];
+  approval: { approved: boolean; decision: IntegrationApproval | null; checkEvidence: ApprovalCheckEvidence | null };
+  publication: GitHubPublication | null;
+}
+
 export type FileOperation =
   | { operation: 'delete'; path: string; revision: string }
   | { operation: 'rename'; path: string; to: string; revision: string };

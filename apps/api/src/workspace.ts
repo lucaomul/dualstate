@@ -3,11 +3,12 @@ import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { ApprovalCheckEvidence, ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationPassport, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { previewImageBudget, previewImageBytes } from './preview-images.ts';
 import { previewRuntime } from './preview-runtime.ts';
+import { repositoryProfile } from './repository-profile.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
 import type { GitHubApp } from './github.ts';
@@ -18,6 +19,8 @@ interface RebaseRecord extends RebasePreview { resolutions?: Record<string, Conf
 interface StateRow { id: string; name: string; owner: string; base: string }
 interface IntegrationRecord extends Integration {
   approvalIntent?: IntegrationApproval;
+  approvalChecks?: ApprovalCheckEvidence;
+  createdAt?: string;
   resolutions?: Record<string, ConflictResolution[]>;
 }
 interface GitHubLink { installation: number; repository: number }
@@ -41,8 +44,8 @@ function publicRebase({ resolutions, ...report }: RebaseRecord): RebasePreview {
   return report;
 }
 
-function publicIntegration({ resolutions, approvalIntent, ...report }: IntegrationRecord): Integration {
-  void resolutions; void approvalIntent;
+function publicIntegration({ resolutions, approvalIntent, approvalChecks, createdAt, ...report }: IntegrationRecord): Integration {
+  void resolutions; void approvalIntent; void approvalChecks; void createdAt;
   return report;
 }
 
@@ -871,7 +874,7 @@ export class Workspace {
   private async buildPreview(project: string, stable: string, states: Integration['states'], previous?: IntegrationRecord,
     resolutions: Record<string, ConflictResolution[]> = {}) {
     const repo = this.repo(project);
-    const report: IntegrationRecord = { id: randomUUID(), stable, states, candidate: null, conflicts: [],
+    const report: IntegrationRecord = { id: randomUUID(), createdAt: new Date().toISOString(), stable, states, candidate: null, conflicts: [],
       impact: null, tests: 'unavailable', approved: false, notes: previous?.notes ?? [],
       previousReport: previous?.id, resolutions };
     const folder = this.work(project, report.id);
@@ -947,6 +950,50 @@ export class Workspace {
 
   integrationReport(project: string, id: string) { return publicIntegration(this.integration(project, id)); }
 
+  async passport(project: string, id: string): Promise<Omit<IntegrationPassport, 'checks'>> {
+    const original = this.integration(project, id);
+    const repo = this.repo(project);
+    const entry = 'index.html';
+    const [heads, files] = await Promise.all([
+      git(repo, 'for-each-ref', '--format=%(refname)%00%(objectname)', 'refs/heads/main',
+        ...original.states.map(state => 'refs/heads/' + branch(state.id))),
+      original.candidate ? tree(repo, original.candidate, [entry, 'package.json', 'package-lock.json']) : [],
+    ]);
+    const refs = new Map(heads.trim().split('\n').filter(Boolean).map(line => {
+      const [ref, head] = line.split('\0');
+      return [ref, head];
+    }));
+    const current = refs.get('refs/heads/main');
+    if (!current) throw new InputError('Stable Git revision is unavailable', 409);
+    const regular = files.filter(file => ['100644', '100755'].includes(file.mode));
+    const manifest = regular.find(file => file.path === 'package.json' && file.size <= 64 * 1024);
+    const text = manifest && await git(repo, 'cat-file', 'blob', manifest.oid);
+    const report = this.integration(project, id);
+    const inputs = report.states.map(state => ({ state: state.id, revision: state.head,
+      currentRevision: refs.get('refs/heads/' + branch(state.id)) ?? null, archived: this.archived(state.id),
+      selectedPaths: state.paths ?? null }));
+    const stale = current !== report.stable || inputs.some(input => input.archived || input.revision !== input.currentRevision);
+    const html = regular.some(file => file.path === entry && file.size <= MAX_FILE);
+    const { impact, candidate } = report;
+    const analysis = impact && {
+      diagnostics: impact.diagnostics, symbols: impact.symbols, removedExports: impact.removedExports,
+      affected: impact.affected, tests: impact.tests, unsupported: impact.unsupported,
+    };
+    return {
+      version: 1, project, report: id, previousReport: report.previousReport ?? null, createdAt: report.createdAt ?? null,
+      observedAt: new Date().toISOString(), stable: { base: report.stable, current }, inputs,
+      freshness: report.approved ? 'integrated' : stale ? 'stale' : 'current',
+      merge: { status: candidate ? 'candidate' : 'conflict', revision: candidate, conflicts: report.conflicts,
+        stoppedAt: report.conflictedState ?? null },
+      changedFiles: impact?.changed ?? null, analysis,
+      preview: { entry, staticHtml: !candidate ? 'no_candidate' : html ? 'entry_detected' : 'unavailable',
+        runtime: candidate ? previewRuntime(candidate, text, regular.some(file => file.path === 'package-lock.json')) : null },
+      reviews: report.reviews ?? [],
+      approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null },
+      publication: report.publication ?? null,
+    };
+  }
+
   async exportCandidate(project: string, id: string, revision: string) {
     const report = this.integration(project, id);
     if (report.candidate !== revision) throw new InputError('Candidate revision does not match the lease', 409);
@@ -985,6 +1032,16 @@ export class Workspace {
     if (!revision) throw new InputError('Build a clean integration candidate first', 409);
     if (expectedRevision && expectedRevision !== revision) throw new InputError('The preview target changed. Open the latest revision to refresh.', 409);
     return revision;
+  }
+
+  async discoverRepository(project: string, state: string, expected: string) {
+    const revision = await this.revision(project, state);
+    if (revision !== expected) throw new InputError('The state revision changed. Reload before inspecting the repository.', 409);
+    const repo = this.repo(project);
+    const files = (await tree(repo, revision)).filter(file => ['100644', '100755'].includes(file.mode));
+    const manifest = files.find(file => file.path === 'package.json' && file.size <= 64 * 1024);
+    const text = manifest && await git(repo, 'cat-file', 'blob', manifest.oid);
+    return repositoryProfile(revision, files.map(file => file.path), text);
   }
 
   async applicationRuntime(project: string, target: { state: string } | { report: string }, expectedRevision: string) {
@@ -1085,6 +1142,19 @@ export class Workspace {
     });
   }
 
+  async githubPublicationStatus(project: string, id: string, app: GitHubApp) {
+    const report = this.integration(project, id);
+    if (!report.approved || !report.publication || report.publication.revision !== report.candidate) {
+      throw new InputError('This candidate does not have a recorded GitHub publication', 404);
+    }
+    const link = this.githubLink(project);
+    if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
+    const origin = this.linkedGitHub(project, link);
+    const status = await app.publicationStatus(link.repository, origin.branch, report.publication);
+    this.linkedGitHub(project, link);
+    return status;
+  }
+
   async publishGitHub(project: string, id: string, revision: string, app: GitHubApp) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
@@ -1119,7 +1189,7 @@ export class Workspace {
     });
   }
 
-  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], requireChecks?: () => void) {
+  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], verifyApproval?: () => ApprovalCheckEvidence) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -1133,8 +1203,9 @@ export class Workspace {
       if (!recovering) {
         if (stable !== report.stable) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
         await this.requireCurrentInputs(project, report);
-        requireChecks?.();
+        const checkEvidence = verifyApproval?.();
         const latest = this.integration(project, id);
+        latest.approvalChecks = checkEvidence;
         latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate };
         this.update(project, latest);
         if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);

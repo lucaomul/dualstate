@@ -2,6 +2,8 @@
 
 The V2 branch builds on the original foundation. It adds a workflow-oriented monochrome interface, one-time invitations, shared code editing, a project timeline, automatic impact analysis after commits, static application previews, and state-level isolated checks. It keeps Git worktree isolation, detached integration candidates, and explicit maintainer approval. This milestone adds an operator-configured GitHub App, explicit upstream synchronization, approved-candidate pull request publication, and revision-pinned Code Studio preview controls.
 
+For the DualState 2 integration branch, start with [Shay’s handoff](docs/SHAY_INTEGRATION_HANDOFF.md), the [feature matrix](docs/FEATURE_IMPLEMENTATION_MATRIX.md), and the [execution results](docs/TEST_EXECUTION_RESULTS.md). The reference UI can export revision-linked Integration Passports and refresh GitHub publication status.
+
 ## Feature status
 
 | Feature | Status | Verified behavior and limits |

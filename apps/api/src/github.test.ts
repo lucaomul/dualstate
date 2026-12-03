@@ -125,6 +125,9 @@ it('publishes an approved immutable candidate by creating a new review ref and P
   let reportBranch: string | undefined;
   let rejectPush = true;
   let rejectPr = true;
+  let trackedHead: string | undefined;
+  let trackedRepo = 700;
+  let revoked = false;
   const { reviewPushArguments } = await import('./git.ts');
   const workspace = new Workspace(root, undefined, async (cwd, _url, branch) => {
     await git(cwd, '-c', 'protocol.file.allow=always', 'fetch', '--depth=1', upstream, 'refs/heads/' + branch + ':refs/heads/main');
@@ -143,6 +146,12 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     if (url.pathname.endsWith('/git/ref/heads/trunk')) return Response.json({ object: { sha: target } });
     if (url.pathname.endsWith('/git/ref/heads/' + reportBranch)) {
       return pushed ? Response.json({ object: { sha: pushed } }) : new Response(null, { status: 404 });
+    }
+    if (url.pathname === '/repos/example/private-tool/pulls/17') {
+      if (revoked) return new Response(null, { status: 404 });
+      return Response.json({ number: 17, state: 'closed', merged_at: '2026-01-01T00:00:00Z',
+        head: { sha: trackedHead ?? pushed, ref: reportBranch, repo: { id: trackedRepo } },
+        base: { ref: 'trunk', repo: { id: 700 } } });
     }
     if (url.pathname === '/repos/example/private-tool/pulls') {
       if (config?.method === 'GET') return Response.json([]);
@@ -186,10 +195,23 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     const calls = request.mock.calls.length;
     expect(await workspace.publishGitHub(project.id, report.id, candidate, app)).toEqual(result);
     expect(request).toHaveBeenCalledTimes(calls);
+    expect(await workspace.githubPublicationStatus(project.id, report.id, app)).toMatchObject({
+      state: 'merged', revision: candidate, observedAt: expect.any(String),
+    });
+    expect((await workspace.passport(project.id, report.id)).publication).toEqual(result);
+    trackedHead = 'f'.repeat(40);
+    await expect(workspace.githubPublicationStatus(project.id, report.id, app)).rejects.toThrow('no longer matches');
+    trackedHead = candidate;
+    trackedRepo = 701;
+    await expect(workspace.githubPublicationStatus(project.id, report.id, app)).rejects.toThrow('no longer matches');
+    revoked = true;
+    await expect(workspace.githubPublicationStatus(project.id, report.id, app)).rejects.toThrow('access was denied');
+
     const permissions = request.mock.calls.flatMap(([, config]) =>
       typeof config?.body === 'string' && config.body.includes('permissions') ? [JSON.parse(config.body).permissions] : []);
     expect(permissions).toContainEqual({ contents: 'write' });
     expect(permissions).toContainEqual({ contents: 'read', pull_requests: 'write' });
+    expect(permissions).toContainEqual({ contents: 'read', pull_requests: 'read' });
   } finally { workspace.close(); await rm(root, { force: true, recursive: true }); }
 }, 30_000);
 

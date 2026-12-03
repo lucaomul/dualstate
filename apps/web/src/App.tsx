@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ArrowDown, ArrowRight, ArrowUp, Box, Braces, CheckCircle2, CodeXml, Database, FileCode2, GitBranch, GitCompare, GitMerge, House, Layers3, ListTodo, Menu, PanelLeft, Play, Plus, Search, Settings, Users, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
-import type { AnalysisJob, ImpactNotice, CandidateCheck, CandidateCheckStatus, Change, FileOperation, Impact, Integration, Project, SourceFile, State, StateComparison, StateHistory, WorkspaceAccess, IntegrationApproval } from '../../../packages/shared/src/index';
+import type { AnalysisJob, ImpactNotice, CandidateCheck, CandidateCheckStatus, Change, FileOperation, Impact, Integration, IntegrationPassport, Project, SourceFile, State, StateComparison, StateHistory, WorkspaceAccess, IntegrationApproval } from '../../../packages/shared/src/index';
 import type { PipAction } from '../../../packages/shared/src/pip';
 import { Brand, Startup } from './Brand';
 import { ActivityTimeline } from './ActivityTimeline';
@@ -584,6 +584,15 @@ export function App() {
           extra={<span className="badge">{integration.approved ? 'Integrated' : integration.conflicts.length ? 'Conflicts found' : 'Pending approval'}</span>}>
           <p>Stable <code>{short(integration.stable)}</code> · Candidate <code>{short(integration.candidate ?? undefined)}</code></p>
           <p>State revisions {integration.states.map(row => short(row.head)).join(', ')}</p>
+          {page === 'Integration Sandbox' && <button disabled={!!busy} onClick={() => void action('Exporting integration passport…', async () => {
+            const passport = await api<IntegrationPassport>(base + '/integrations/' + integration.id + '/passport');
+            const url = URL.createObjectURL(new Blob([JSON.stringify(passport, null, 2) + '\n'], { type: 'application/json' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'dualstate-passport-' + integration.id + '.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1_000);
+          })}>Download integration passport</button>}
           {page === 'Integration Sandbox' && integration.candidate && <>
             <button aria-expanded={previewCandidate === integration.id} onClick={() => setPreviewCandidate(previewCandidate === integration.id ? '' : integration.id)}>
               {previewCandidate === integration.id ? 'Hide application preview' : 'Preview candidate app'}

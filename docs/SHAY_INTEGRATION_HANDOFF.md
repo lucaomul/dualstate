@@ -1,0 +1,16 @@
+# Shay integration handoff
+
+Start from your frontend work and create a review branch in your repository. Use this branch as the backend reference. Keep the backend deployable independently and route the client through same-origin `/api`.
+
+```bash
+git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-2-integration-intelligence
+git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
+```
+
+1. Connect the verified Supabase token, session and project grants first. Keep display identity, project membership and GitHub installation permissions separate. [Setup](SUPABASE_BACKEND_PREFLIGHT.md)
+2. Use the existing worktree, files, Yjs and activity APIs. Show draft editing and Git commits as separate actions. [Existing contract](FRONTEND_INTEGRATION_CONTRACT.md)
+3. Add repository signals to Projects using the active state revision and handle a stale response by offering to reload. [New contracts](FRONTEND_BACKEND_CONTRACT.md)
+4. In Review, load the Passport for the selected report, render available checks and evidence alongside the existing diff, and allow authenticated download. Wire Pip to existing findings. Refresh upstream PR status as an operator action. [Review evidence](INTEGRATION_INTELLIGENCE.md)
+5. Use exact input and candidate SHA labels in preview comparisons. Show the real preview adapter limitations. Run the signed-user team smoke and the browser suite before requesting review. [Test results](TEST_EXECUTION_RESULTS.md)
+
+The reference client adds only the Passport download and GitHub status refresh. Preserve your navigation, wordmark and design system. Review the backend changes independently before adopting either control. The original `feat/project-pip` branch remains the Pip reference.

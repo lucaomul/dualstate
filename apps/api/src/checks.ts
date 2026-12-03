@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { CandidateCheck, CandidateCheckOutcome, CandidateCheckStatus } from '../../../packages/shared/src/index.ts';
+import type { ApprovalCheckEvidence, CandidateCheck, CandidateCheckOutcome, CandidateCheckStatus } from '../../../packages/shared/src/index.ts';
 import { InputError } from './git.ts';
 
 interface CheckRow {
@@ -186,11 +186,12 @@ export class CandidateChecks {
     return { accepted: true };
   }
 
-  assertPassed(project: string, report: string, revision: string) {
-    if (!this.required) return;
-    const row = this.find(project, report, this.requireProfile());
-    if (row?.status !== 'passed' || row.revision !== revision) {
+  approvalEvidence(project: string, report: string, revision: string): ApprovalCheckEvidence {
+    const row = this.profile ? this.find(project, report, this.profile) : undefined;
+    const run = row?.revision === revision ? publicCheck(row) : null;
+    if (this.required && run?.status !== 'passed') {
       throw new InputError('A passing isolated check of this candidate is required before approval', 409);
     }
+    return { required: this.required, run };
   }
 }

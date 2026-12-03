@@ -29,6 +29,7 @@ for (const size of sizes) {
       const project = await measure('initialize', () => workspace.create('Fixture', [
         ...modules, { path: 'index.html', content: '<!doctype html><h1>Preview</h1>' },
       ]));
+      await measure('repositoryProfile', () => workspace.discoverRepository(project.id, 'stable', project.stable));
       const first = await measure('state', () => workspace.createState(project.id, 'First', 'Fixture'));
       const second = await workspace.createState(project.id, 'Second', 'Fixture');
       const path = modules[0].path;
@@ -39,6 +40,7 @@ for (const size of sizes) {
       await measure('staticPreview', () => workspace.applicationPreview(project.id, { state: first.id }, 'index.html', saved.revision));
       const candidate = await measure('cleanCandidate', () => workspace.preview(project.id, [first.id]));
       if (!candidate.candidate) throw new Error('Expected a clean candidate');
+      await measure('passport', () => workspace.passport(project.id, candidate.id));
       await workspace.save(project.id, second.id, path, 'export const value: number = 3;\n', second.head);
       const conflict = await measure('conflictingCandidate', () => workspace.preview(project.id, [first.id, second.id]));
       if (!conflict.conflicts.includes(path)) throw new Error('Expected a Git conflict');

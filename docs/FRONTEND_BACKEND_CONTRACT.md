@@ -1,0 +1,17 @@
+# Frontend and backend contract
+
+Use the [preflight API reference](FRONTEND_INTEGRATION_CONTRACT.md) for all existing endpoints. Send the session access token as a bearer header on same-origin requests. Project membership controls repository, revision and report access. Fetch or refetch after an authorization change.
+
+| Method and route | Access | Request | Response |
+| --- | --- | --- | --- |
+| `GET /api/projects/:project/states/:state/repository-profile` | Project reader | `revision=<40-hex SHA>`. State may be `stable`. | `RepositoryProfile` with observed revision, language extension counts, known root manifest dependencies, path evidence and omitted signal count. |
+| `GET /api/projects/:project/integrations/:report/passport` | Project reader | Optional `download=1` for JSON attachment | `IntegrationPassport` v1. Includes revisions, freshness, Git merge result, available analysis, current check status, preview capability, reviews, recorded local approval and publication. |
+| `GET /api/projects/:project/github/integrations/:report/publication-status` | Workspace administrator and active matching GitHub installation | Existing approved, published report | `GitHubPublicationStatus` with observed time and verified open, closed or merged state. |
+
+All routes are read-only and use `Cache-Control: no-store`. Invalid inputs return `400`. Missing permissions return `401`, `403` or opaque `404` according to the preflight API policy. Profile mismatch, disconnected GitHub project or mismatched PR identity returns `409`. GitHub access, rate-limit and transport errors use `403`, `429` and `502`. The client can retry by refreshing, never by altering the expected revision silently.
+
+Source discovery detects filename conventions and explicit dependencies in the root manifest. Route, test and entry signals are inventory hints. They can exist even if project configuration overrides them. No source body or dependency version is returned.
+
+Show Passport freshness separately from historical results. An integrated record stays integrated when the source branches advance. A stale record can keep its historical check outcome. Approval check evidence is optional for older persisted records. A static entry signal means the Git tree contains a regular, bounded HTML file. The dedicated preview route determines whether it renders. A recorded publication is the last persisted publication event. The separate GitHub status route performs the provider lookup.
+
+Shared interfaces live in `packages/shared/src/index.ts`. Present empty and unavailable states explicitly. Keep advisory maintainer feedback separate from local stable approval and GitHub's review requirements.

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 
@@ -57,6 +58,16 @@ test('create two states, review an edit, and approve a candidate', async ({ page
   await page.getByRole('button', { name: 'Approve and update stable' }).click();
   await approval.getByRole('button', { name: 'Approve candidate' }).click();
   await expect(page.getByText('Integrated', { exact: true })).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download integration passport' }).click();
+  const evidence = await download;
+  expect(evidence.suggestedFilename()).toMatch(/^dualstate-passport-.+\.json$/);
+  expect(JSON.parse(await readFile(await evidence.path(), 'utf8'))).toMatchObject({
+    freshness: 'integrated', changedFiles: ['src/contract.ts'],
+    approval: { approved: true, checkEvidence: { required: false, run: null } },
+    checks: { availability: 'unavailable' },
+  });
+
   await page.getByText('Project tools', { exact: true }).click();
   await page.getByRole('button', { name: 'Independent States', exact: true }).click();
   const statePanel = page.getByRole('heading', { name: 'State B' }).locator('../..');

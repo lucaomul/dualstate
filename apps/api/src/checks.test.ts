@@ -9,7 +9,7 @@ import { expect, it } from 'vitest';
 import { CandidateChecks } from './checks.ts';
 import { createApi } from './server.ts';
 import type { PipSnapshot } from '../../../packages/shared/src/pip.ts';
-import type { CandidateCheck, Integration, Project, State } from '../../../packages/shared/src/index.ts';
+import type { CandidateCheck, Integration, IntegrationPassport, Project, State } from '../../../packages/shared/src/index.ts';
 
 const profile = 'sha256:' + 'a'.repeat(64);
 const workspaceHeaders = { authorization: 'Bearer fixture-workspace-token-only' };
@@ -41,6 +41,11 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     const report = await ok<Integration>('POST', base + '/integrations', { states: [state.id] });
     const endpoint = base + '/integrations/' + report.id;
     const approve = () => inject('POST', endpoint + '/approve', { candidate: report.candidate });
+    const passport = () => ok<IntegrationPassport>('GET', endpoint + '/passport');
+    expect((await passport())).toMatchObject({ freshness: 'current', createdAt: expect.any(String),
+      checks: { availability: 'not_requested', required: true, check: null },
+      merge: { status: 'candidate', revision: report.candidate }, changedFiles: ['src/math.ts'],
+      approval: { approved: false, decision: null, checkEvidence: null } });
     expect((await approve()).statusCode).toBe(409);
     expect((await inject('POST', '/runner/claim', { profile })).statusCode).toBe(401);
     expect((await inject('GET', '/projects', undefined, runnerHeaders)).statusCode).toBe(403);
@@ -76,6 +81,8 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('POST', workerEndpoint + '/result', { outcome: 'passed', revision: state.head, checksum: sha }, leased)).statusCode).toBe(409);
     await ok('POST', workerEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, leased);
     expect((await approve()).statusCode).toBe(409);
+    expect((await passport()).checks).toMatchObject({ availability: 'recorded',
+      check: { revision: report.candidate, status: 'failed', outcome: 'test' } });
     const failed = (await ok<PipSnapshot>('GET', base + '/pip')).findings.find(item => item.rule === 'check');
     expect(failed).toMatchObject({ severity: 'blocker', action: { kind: 'report', report: report.id },
       evidence: [expect.anything(), expect.objectContaining({ source: 'checks', revision: report.candidate })] });
@@ -93,6 +100,19 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('POST', retryEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, retryHeaders)).statusCode).toBe(409);
     expect((await approve()).statusCode).toBe(200);
     expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
+    expect((await passport())).toMatchObject({ freshness: 'integrated',
+      approval: { approved: true, decision: { revision: report.candidate }, checkEvidence: {
+        required: true, run: { id: retry.id, profile, status: 'passed', revision: report.candidate },
+      } } });
+    const exported = await inject('GET', endpoint + '/passport?download=1');
+    expect(exported.headers['content-disposition']).toBe('attachment; filename="dualstate-passport-' + report.id + '.json"');
+    expect(exported.headers['cache-control']).toBe('no-store');
+    expect(exported.body).not.toContain(runnerToken);
+    expect(exported.body).not.toContain(again.job.lease);
+    const stranger = await ok<Project>('POST', '/projects', { name: 'Other project' });
+    const member = await ok<{ token: string }>('POST', '/projects/' + stranger.id + '/members', { name: 'Other reader', role: 'reader' });
+    expect((await inject('GET', endpoint + '/passport', undefined, { authorization: 'Bearer ' + member.token })).statusCode).toBe(404);
+    expect((await inject('GET', '/projects/' + stranger.id + '/integrations/' + report.id + '/passport')).statusCode).toBe(404);
     // A second persisted report can reference the same candidate SHA, for example when previews are built in one Git timestamp tick.
     const duplicate = { ...report, id: randomUUID() };
     const storage = new DatabaseSync(join(root, 'workspace.sqlite'));

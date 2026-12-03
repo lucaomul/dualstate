@@ -1,6 +1,7 @@
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import type { GitHubPublication, GitHubPublicationStatus } from '../../../packages/shared/src/index.ts';
 import { InputError } from './git.ts';
 import { remoteSource } from './remote.ts';
 
@@ -15,6 +16,11 @@ const objectRevision = z.object({ object: z.object({ sha: z.string().regex(/^[a-
 const pullRequest = z.object({
   number: positiveId, state: z.enum(['open', 'closed']), merged_at: z.string().nullable().optional(),
   head: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }),
+});
+
+const pullRequestRef = z.object({ ref: z.string().max(120), repo: z.object({ id: positiveId }).nullable() });
+const pullRequestStatus = pullRequest.extend({
+  head: pullRequest.shape.head.extend(pullRequestRef.shape), base: pullRequestRef,
 });
 
 export class GitHubApp {
@@ -62,7 +68,7 @@ export class GitHubApp {
     catch { throw new InputError('GitHub returned an unexpected response.', 502); }
   }
 
-  private async credential(repo?: number, permissions: { contents: 'read' | 'write'; pull_requests?: 'write' } = { contents: 'read' }) {
+  private async credential(repo?: number, permissions: { contents: 'read' | 'write'; pull_requests?: 'read' | 'write' } = { contents: 'read' }) {
     const result = await this.json('/app/installations/' + this.installationId + '/access_tokens', this.assertion(),
       z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{20,300}$/) }),
       { permissions, ...(repo === undefined ? {} : { repository_ids: [repo] }) });
@@ -77,12 +83,32 @@ export class GitHubApp {
     })), more: result.repositories.length === pageSize };
   }
 
-  async source(id: number) {
-    const credential = await this.credential(id);
+  private async repository(id: number, credential: string) {
     const repo = await this.json('/repositories/' + id, credential, repository);
     if (repo.id !== id) throw new InputError('GitHub returned an unexpected repository.', 502);
+    return repo;
+  }
+
+  async source(id: number) {
+    const credential = await this.credential(id);
+    const repo = await this.repository(id, credential);
     const url = remoteSource('https://github.com/' + repo.full_name, 'main').url;
     return { id, url, credential, name: repo.full_name };
+  }
+
+  async publicationStatus(id: number, base: string, publication: GitHubPublication): Promise<GitHubPublicationStatus> {
+    const token = await this.credential(id, { contents: 'read', pull_requests: 'read' });
+    const repo = await this.repository(id, token);
+    const item = await this.json('/repos/' + repo.full_name + '/pulls/' + publication.number, token, pullRequestStatus);
+    if (item.number !== publication.number || item.head.sha !== publication.revision ||
+        item.head.ref !== publication.branch || item.head.repo?.id !== id ||
+        item.base.ref !== base || item.base.repo?.id !== id) {
+      throw new InputError('The GitHub pull request no longer matches the published candidate.', 409);
+    }
+    return {
+      ...publication, url: 'https://github.com/' + repo.full_name + '/pull/' + item.number,
+      state: item.merged_at ? 'merged' : item.state, observedAt: new Date().toISOString(),
+    };
   }
 
   async branches(id: number, page: number) {

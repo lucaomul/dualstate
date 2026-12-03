@@ -3,11 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { git } from '../apps/api/src/git.ts';
+import { git, reviewPushArguments } from '../apps/api/src/git.ts';
 import { GitHubApp } from '../apps/api/src/github.ts';
 import { createApi } from '../apps/api/src/server.ts';
 
-test('imports an installation repository, fetches and inspects a new revision, then disconnects', async ({ page }) => {
+test('imports a repository, publishes an approved candidate, and refreshes the exact PR status', async ({ page }) => {
   const root = await mkdtemp(join(tmpdir(), 'dualstate-github-browser-'));
   const upstream = join(root, 'upstream');
   await mkdir(upstream);
@@ -15,7 +15,9 @@ test('imports an installation repository, fetches and inspects a new revision, t
   const credential = 'github-browser-installation-fixture';
   const source = { id: 700, full_name: 'example/private-tool', private: true, default_branch: 'trunk' };
   const key = String(generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }));
-  const app = new GitHubApp('100', 200, key, async input => {
+  let publication: { number: number; state: 'open' | 'closed'; merged_at?: string; head: unknown; base: unknown } | undefined;
+  const readRef = async (ref: string) => (await git(upstream, 'rev-parse', '--verify', 'refs/heads/' + ref)).trim();
+  const app = new GitHubApp('100', 200, key, async (input, config) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/access_tokens')) return Response.json({ token: credential });
     if (url.pathname === '/installation/repositories') return Response.json({ repositories: [source] });
@@ -23,13 +25,29 @@ test('imports an installation repository, fetches and inspects a new revision, t
     if (url.pathname === '/repos/example/private-tool/branches') {
       return Response.json([{ name: 'trunk', commit: { sha: (await git(upstream, 'rev-parse', 'HEAD')).trim() } }]);
     }
+    if (url.pathname.includes('/git/ref/heads/')) {
+      try { return Response.json({ object: { sha: await readRef(url.pathname.split('/heads/')[1]) } }); }
+      catch { return new Response(null, { status: 404 }); }
+    }
+    if (url.pathname === '/repos/example/private-tool/pulls') {
+      if (config?.method === 'GET') return Response.json([]);
+      const { head, base } = JSON.parse(String(config?.body));
+      publication = { number: 17, state: 'open', head: { sha: await readRef(head), ref: head, repo: { id: 700 } },
+        base: { ref: base, repo: { id: 700 } } };
+      return Response.json(publication, { status: 201 });
+    }
+    if (url.pathname === '/repos/example/private-tool/pulls/17') return Response.json(publication);
     throw new Error('Unexpected mocked provider operation');
   });
-  const api = await createApi({ root, token: admin, github: app, webRoot: resolve('apps/web/dist'),
+  const api = await createApi({ root, token: admin, github: app, githubPublish: true, webRoot: resolve('apps/web/dist'),
     fetchSource: async (cwd, url, branch, access, depth = 1) => {
       expect(url).toBe('https://github.com/example/private-tool.git');
       expect(access).toBe(credential);
       await git(cwd, '-c', 'protocol.file.allow=always', 'fetch', '--depth=' + depth, upstream, 'refs/heads/' + branch + ':refs/heads/main');
+    },
+    pushSource: async (cwd, _url, revision, branch, access) => {
+      expect(access).toBe(credential);
+      await git(cwd, '-c', 'protocol.file.allow=always', ...reviewPushArguments(upstream, revision, branch));
     },
   });
   try {
@@ -74,6 +92,27 @@ test('imports an installation repository, fetches and inspects a new revision, t
     await page.getByRole('button', { name: 'Preview app', exact: true }).click();
     await expect(page.getByText(/React \+ Vite detected/)).toBeVisible();
     await expect(page.frameLocator('iframe').getByRole('heading', { name: 'Updated upstream' })).toBeVisible();
+    const write = await page.request.put(endpoint + '/states/' + stateId + '/file', { headers, data: {
+      path: 'index.html', revision: after, content: '<h1>Approved change</h1>',
+    } });
+    expect(write.ok(), await write.text()).toBe(true);
+    const proposed = await page.request.post(endpoint + '/integrations', { headers, data: { states: [stateId] } });
+    expect(proposed.ok(), await proposed.text()).toBe(true);
+    const report = await proposed.json();
+    const approved = await page.request.post(endpoint + '/integrations/' + report.id + '/approve', { headers,
+      data: { candidate: report.candidate } });
+    expect(approved.ok(), await approved.text()).toBe(true);
+    await page.goto(browserOrigin + '/#integration?project=' + projectId + '&report=' + report.id);
+    await page.getByRole('button', { name: 'Publish GitHub pull request' }).click();
+    await page.getByRole('button', { name: 'Create pull request', exact: true }).click();
+    await expect(page.getByText('Recorded status · open', { exact: false })).toBeVisible();
+    expect(await readRef('trunk')).toBe(after);
+    publication!.state = 'closed';
+    publication!.merged_at = '2026-01-01T00:00:00Z';
+    await page.getByRole('button', { name: 'Refresh GitHub status' }).click();
+    await expect(page.getByText('GitHub status · merged', { exact: false })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open pull request #17 on GitHub' })).toHaveAttribute('href',
+      'https://github.com/example/private-tool/pull/17');
     await page.goto(projectUrl);
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm disconnect' }).click();
