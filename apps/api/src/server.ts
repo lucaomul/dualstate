@@ -8,6 +8,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { ActivityAction, ImpactNotice, IntegrationPassport, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import {SavedPreviews} from './saved-previews.ts';
+import {previewPaths,previewTarget} from './preview-target.ts';
 import { livePreviewRoutes } from './live-preview.ts';
 import { reactPreviewRoutes, type PreviewBroker } from './react-preview.ts';
 import { KeyVault } from './builder-provider.ts';
@@ -61,6 +63,7 @@ const activityRoutes = new Map<string, ActivityAction>([
   ['POST ' + stateRoute + '/analysis-jobs', 'analysis_queued'],
   ['POST ' + stateRoute + '/checks', 'checks_queued'],
   ['POST ' + integrationsRoute, 'candidate_built'],
+  ['POST /api/projects/:project/forecasts','candidate_built'],
   ['POST ' + integrationsRoute + '/:report/resolve', 'candidate_built'],
   ['POST ' + integrationsRoute + '/:report/checks', 'checks_queued'],
   ['POST ' + integrationsRoute + '/:report/approve', 'candidate_approved'],
@@ -104,6 +107,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   builderKey?:string;
   providerTransport?:typeof fetch;
   supabase?: SupabaseAuth;
+  publicAuthKey?:string;
+  authProviders?:('github'|'google')[];
   installations?:ReadonlyMap<string,GitHubApp>;
   githubConnect?:GitHubConnectConfig;
   github?: GitHubApp;
@@ -117,6 +122,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
     throw new Error('Use a distinct candidate runner token of at least 24 characters');
   }
   if (options.supabase && options.token !== undefined) throw new Error('Local administrator tokens cannot be used with Supabase authentication');
+  if(options.publicAuthKey && (!options.supabase || !/^sb_publishable_[a-zA-Z0-9_-]{12,200}$/.test(options.publicAuthKey)))throw new Error('Hosted sign-in requires the configured Supabase issuer and a publishable key');
+  const hostedAccount=options.supabase && options.publicAuthKey?{issuer:options.supabase.issuer,key:options.publicAuthKey,providers:options.authProviders??[]}:null;
+  const csp=hostedAccount?productionCsp.replace("connect-src 'self'","connect-src 'self' "+new URL(hostedAccount.issuer).origin):productionCsp;
   const membershipEnabled = Boolean(options.token || options.supabase);
   if(options.previewBroker && (!membershipEnabled || options.previewBroker.token.length<32 || !Number.isInteger(options.previewBroker.port) ||
     options.previewBroker.port<1 || options.previewBroker.port>65535 || [options.token,options.runner?.token].includes(options.previewBroker.token))) throw new Error('Configure authentication and a separate loopback preview credential');
@@ -154,6 +162,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   catch(issue){members.close();unlock();throw issue;}
   const workspace = new Workspace(options.root, undefined, options.fetchSource, options.pushSource);
   members.organizations.reconcileProjects(workspace.projectIds());
+  const savedPreviews=new SavedPreviews(join(options.root,'saved-previews.sqlite'));
   const companion=new CompanionStore(join(options.root,'companion.sqlite'));
   if(companion.db.prepare('PRAGMA user_version').get()?.user_version===0) {
     for(const project of workspace.projectIds()) companion.dirty(project);
@@ -184,14 +193,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { try { await jobs.close(); savedPreviews.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
-    if (options.webRoot) reply.header('Content-Security-Policy', productionCsp);
+    if (options.webRoot) reply.header('Content-Security-Policy', csp);
     if (!request.routeOptions.url?.startsWith('/api/') && !request.url.startsWith('/api/')) return;
     reply.header('Cache-Control', 'no-store');
-    if (request.routeOptions.url === '/api/health') return;
+    if (request.routeOptions.url === '/api/health' || request.routeOptions.url === '/api/auth/config') return;
     if (!membershipEnabled && !loopbackHosts.has(request.hostname)) {
       throw new InputError('Unauthenticated workspace access is restricted to loopback hostnames', 403);
     }
@@ -245,12 +254,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const action = activityRoutes.get(request.method + ' ' + request.routeOptions.url);
     const params = request.params as { project?: string; state?: string; report?: string } | undefined;
     if (!action || !params?.project || !request.access || reply.statusCode >= 300 || !payload || typeof payload !== 'object') return payload;
-    const result = payload as { id?: string; revision?: string; head?: string; candidate?: string; status?: string };
+    const result = payload as { id?: string; report?:string; reused?:boolean; revision?: string; head?: string; candidate?: string; status?: string };
     const input = request.body as { path?: string; preview?: boolean; revision?: string } | undefined;
-    if (input?.preview || (action === 'file_saved' && input?.revision === result.revision) ||
+    if (result.reused || input?.preview || (action === 'file_saved' && input?.revision === result.revision) ||
         (action === 'analysis_queued' && result.status !== 'queued')) return payload;
     const state = params.state ?? (action === 'state_created' ? result.id : undefined);
-    const report = params.report ?? (action === 'candidate_built' ? result.id : undefined);
+    const report = params.report ?? (action === 'candidate_built' ? result.id??result.report : undefined);
     const revision = result.revision ?? result.head ?? result.candidate;
     if (state && (action === 'file_saved' || action === 'file_changed')) scheduleAnalysis(params.project, state);
     try {
@@ -281,6 +290,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     console.error('DualState request failed', error instanceof Error ? error.name : 'UnknownError');
     return reply.code(500).send({ message: 'Workspace operation failed' });
   });
+  api.get('/api/auth/config',()=>({hosted:hostedAccount}));
   api.get('/api/health', { config: { rateLimit: false } }, async () => ({ status: 'ok' }));
   api.get('/api/events', (request, reply) => {
     const principal = request.principal!;
@@ -311,7 +321,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen() };
   });
   livePreviewRoutes(api,workspace,options.liveBroker,requireCurrentRole);
-  reactPreviewRoutes(api,workspace,options.previewBroker,requireCurrentRole);
+  reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
   builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
     people: project => members.projectPeople(project),
     impact: (project,state,revision) => jobs.latest(project,state,revision)?.report ?? null,
@@ -644,16 +654,43 @@ export async function createApi(options: { root: string; token?: string; webRoot
   function rendererAccess(req:FastifyRequest,project:string){
     requireCurrentRole(req,project,'reader');
     const contributor=req.access!.admin || ['contributor','maintainer'].includes(req.access!.roles[project]);
-    return {...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true}:{})};
+    return {canRemoveSavedRender:req.access!.admin || req.access!.roles[project]==='maintainer',
+      ...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true}:{})};
   }
-  api.get('/api/projects/:project/states/:state/application-preview/runtime', request => {
-    const { project, state } = fileParams.parse(request.params);
-    return workspace.applicationRuntime(project, { state }, z.object({ revision }).parse(request.query).revision).then(result=>({...result,...rendererAccess(request,project)}));
+  for(const pathPrefix of previewPaths){
+    const route='/api/projects/:project'+pathPrefix+'/application-preview';
+    api.get(route+'/runtime',async request=>{
+      const {project,ref}=previewTarget(request.params);
+      const result=await workspace.applicationRuntime(project,ref,z.object({revision}).parse(request.query).revision);
+      return {...result,...rendererAccess(request,project),savedRenderExpires:savedPreviews.expiration(project,result.revision)};
+    });
+    api.get(route,async request=>{
+      const {project,ref}=previewTarget(request.params);
+      const {entry,revision:expected}=z.object({entry:path.default('index.html'),revision:revision.optional()}).parse(request.query);
+      if('report' in ref && ref.input && !expected) throw new InputError('Input preview requires a revision');
+      const result=await workspace.applicationPreview(project,ref,entry,expected);
+      requireCurrentRole(request,project,'reader');
+      return result;
+    });
+  }
+  api.get(stateRoute+'/checkpoints/:checkpoint',async req=>{
+    const {project,state,checkpoint}=stateParams.extend({checkpoint:revision}).parse(req.params);
+    const meta=await workspace.checkpoint(project,state,checkpoint);
+    requireCurrentRole(req,project,'reader');
+    const report=jobs.latest(project,state,checkpoint)?.report;
+    return {...meta,analysis:report?{diagnostics:report.diagnostics.length,affected:report.affected.length}:null,
+      checks:checks.status(project,stateCheckTarget(state,checkpoint),true)};
   });
-  api.get('/api/projects/:project/states/:state/application-preview', request => {
-    const { project, state } = fileParams.parse(request.params);
-    const query = z.object({ entry: path.default('index.html'), revision: revision.optional() }).parse(request.query);
-    return workspace.applicationPreview(project, { state }, query.entry, query.revision);
+  const forecasts='/api/projects/:project/forecasts';
+  api.get(forecasts,req=>{
+    const {project}=projectParams.parse(req.params);
+    return workspace.forecasts(project).map(row=>({...row,checks:checks.status(project,row.report)}));
+  });
+  api.post(forecasts,req=>{
+    const {project}=projectParams.parse(req.params);
+    const spec=z.object({stable:revision,states:z.array(z.object({id,head:revision}).strict()).min(2).max(4)
+      .refine(rows=>new Set(rows.map(s=>s.id)).size===rows.length)}).strict().parse(req.body);
+    return workspace.forecast(project,spec.stable,spec.states,()=>requireCurrentRole(req,project,'contributor'));
   });
   api.get('/api/projects/:project/states/:state/diff', async request => {
     const { project, state } = stateParams.parse(request.params);
@@ -797,26 +834,6 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text, request.access!.actor);
   });
-  const inputPreview=integrationsRoute+'/:report/inputs/:input/application-preview';
-  const inputParams=reportParams.extend({input:z.union([id,z.literal('stable')])});
-  api.get(inputPreview,req=>{
-    const {project,report,input}=inputParams.parse(req.params);
-    const query=z.object({revision,entry:path.default('index.html')}).parse(req.query);
-    return workspace.applicationPreview(project,{report,input},query.entry,query.revision);
-  });
-  api.get(inputPreview+'/runtime',req=>{
-    const {project,report,input}=inputParams.parse(req.params);
-    return workspace.applicationRuntime(project,{report,input},z.object({revision}).parse(req.query).revision).then(result=>({...result,...rendererAccess(req,project)}));
-  });
-  api.get('/api/projects/:project/integrations/:report/application-preview/runtime', request => {
-    const { project, report } = reportParams.parse(request.params);
-    return workspace.applicationRuntime(project, { report }, z.object({ revision }).parse(request.query).revision).then(result=>({...result,...rendererAccess(request,project)}));
-  });
-  api.get('/api/projects/:project/integrations/:report/application-preview', request => {
-    const { project, report } = reportParams.parse(request.params);
-    const query = z.object({ entry: path.default('index.html'), revision: revision.optional() }).parse(request.query);
-    return workspace.applicationPreview(project, { report }, query.entry, query.revision);
-  });
   api.get('/api/projects/:project/integrations/:report/diff', request => {
     const { project, report } = reportParams.parse(request.params);
     return workspace.candidatePatch(project, report, z.object({ path }).parse(request.query).path);
@@ -956,6 +973,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
     builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,
     supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),
+    publicAuthKey:process.env.DUALSTATE_SUPABASE_PUBLISHABLE_KEY || undefined,
+    authProviders:z.array(z.enum(['github','google'])).parse((process.env.DUALSTATE_SUPABASE_LOGIN_PROVIDERS??'').split(',').map(p=>p.trim()).filter(Boolean)),
     githubConnect:await readConnectConfig(process.env),
     installations: await organizationInstallations(process.env.DUALSTATE_INSTALLATIONS_FILE),
     github: await configuredGitHub(process.env),

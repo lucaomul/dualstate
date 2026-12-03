@@ -1,0 +1,48 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { InputError } from './git.ts';
+import { randomUUID } from 'node:crypto';
+export class BuilderUsage {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    db.exec(`CREATE TABLE IF NOT EXISTS request_limits(owner TEXT PRIMARY KEY,maximum INTEGER NOT NULL CHECK(maximum BETWEEN 0 AND 100));
+      CREATE TABLE IF NOT EXISTS provider_usage(id TEXT PRIMARY KEY,owner TEXT NOT NULL,day TEXT NOT NULL,provider TEXT NOT NULL,
+        status TEXT NOT NULL,input_bytes INTEGER NOT NULL,output_bytes INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS usage_day ON provider_usage(owner,day);
+      UPDATE provider_usage SET status='interrupted' WHERE status='started';`);
+    this.clean();
+  }
+  private clean() {
+    this.db
+      .prepare('DELETE FROM provider_usage WHERE day<?')
+      .run(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
+  }
+  set(owner: string, maximum: number) {
+    this.db.prepare('INSERT OR REPLACE INTO request_limits VALUES(?,?)').run(owner, maximum);
+    return this.current(owner);
+  }
+  current(owner: string) {
+    const day = new Date().toISOString().slice(0, 10);
+    const maximum = Number(
+      this.db.prepare('SELECT maximum FROM request_limits WHERE owner=?').get(owner)?.maximum ?? 25,
+    );
+    const rows = this.db
+      .prepare(
+        'SELECT provider,status,count(*) requests,sum(input_bytes) inputBytes,sum(output_bytes) outputBytes FROM provider_usage WHERE owner=? AND day=? GROUP BY provider,status ORDER BY provider,status',
+      )
+      .all(owner, day);
+    return { day, maximum, used: rows.reduce((n, r) => n + Number(r.requests), 0), rows };
+  }
+  reserve(owner: string, provider: string, bytes: number) {
+    // Caller holds the same SQLite write transaction as the conversation append.
+    this.clean();
+    const { used, maximum, day } = this.current(owner);
+    if (used >= maximum) throw new InputError('Your daily Builder request limit has been reached', 429);
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO provider_usage VALUES(?,?,?,?,'started',?,0)").run(id, owner, day, provider, bytes);
+    return id;
+  }
+  finish(id: string, status: string, bytes: number) {
+    this.db.prepare('UPDATE provider_usage SET status=?,output_bytes=? WHERE id=?').run(status, bytes, id);
+  }
+}

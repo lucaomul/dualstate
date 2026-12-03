@@ -11,24 +11,66 @@ const viewports = { desktop: 1280, tablet: 768, phone: 375 } as const;
 type Viewport = keyof typeof viewports;
 
 function PreviewFrame({ target, entry, viewport, expanded = false }: { target: PreviewTarget; entry: string; viewport: Viewport; expanded?: boolean }) {
-  const [renderReact,setRenderReact]=useState(false);
+  const [mode, setMode] = useState<'static' | 'react' | 'saved'>('static');
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const renderReact = mode !== 'static';
   const report = useQuery({ queryKey: ['application-preview', target.url, target.revision, entry],
     queryFn: () => api<Preview>(target.url + '/application-preview?entry=' + encodeURIComponent(entry) + '&revision=' + encodeURIComponent(target.revision)),
     staleTime: Infinity });
   const runtime = useQuery({ queryKey: ['preview-runtime', target.url, target.revision],
     queryFn: () => api<PreviewRuntimeAvailability>(target.url + '/application-preview/runtime?revision=' + encodeURIComponent(target.revision)),
-    staleTime: Infinity, retry: false });
-  const component=useQuery({queryKey:['react-render',target.url,target.revision,runtime.data?.canRenderReact],enabled:renderReact&&!!runtime.data,retry:false,
-    queryFn:()=> runtime.data?.canRenderReact ? api<{document:string;entry:string;revision:string}>(target.url+'/react-preview','POST',{revision:target.revision})
-    : api<{document:string;entry:string;revision:string}>(target.url+'/react-preview?revision='+target.revision),staleTime:Infinity});
+    staleTime: 30_000, retry: false });
+  type ReactOutput = { document: string; entry: string; revision: string };
+  const reactUrl = target.url + '/react-preview';
+  const component = useQuery({
+    queryKey: ['react-render', target.url, target.revision, runtime.data?.canRenderReact, mode, mode === 'saved' && runtime.data?.savedRenderExpires],
+    enabled: renderReact && !!runtime.data,
+    retry: false,
+    staleTime: mode === 'saved' ? 0 : Infinity,
+    queryFn: () => {
+      if (mode === 'saved') return api<ReactOutput>(reactUrl + '/saved?revision=' + target.revision);
+      if (runtime.data?.canRenderReact) return api<ReactOutput>(reactUrl, 'POST', { revision: target.revision });
+      return api<ReactOutput>(reactUrl + '?revision=' + target.revision);
+    },
+  });
+  async function retain(method: 'POST' | 'DELETE') {
+    if (method === 'DELETE' && !window.confirm('Remove this saved render for everyone in this project?')) return;
+    setSaving(true);
+    setMessage('');
+    try {
+      await api(reactUrl + '/saved', method, { revision: target.revision });
+      if (method === 'DELETE') setMode('static');
+      await runtime.refetch();
+      setMessage(method === 'DELETE' ? 'Saved render removed.' : 'Render saved.');
+    } catch (error) {
+      setMessage((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
   return <section className={'preview-frame' + (expanded ? ' expanded' : '')} aria-label={target.label + ' preview'}>
     <header><strong>{target.label}</strong><code title={target.revision}>{target.revision.slice(0, 8)}</code>
       <button aria-label={'Refresh ' + target.label + ' preview'} disabled={renderReact ? component.isFetching : report.isFetching} onClick={() => void (renderReact ? component.refetch() : report.refetch())}><RefreshCw size={15} /></button></header>
     {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
-    {runtime.data?.reactRendererConfigured && <div className="actions"><button aria-pressed={renderReact} onClick={()=>setRenderReact(!renderReact)}>{renderReact?'Show static HTML':runtime.data.canRenderReact?'Render React component':'View shared React output'}</button>
-      </div>}
-    {renderReact && (component.isFetching ? <p role="status">{runtime.data?.canRenderReact?'Rendering in the isolated worker…':'Loading shared output…'}</p> : component.error ? <p role="alert">{component.error.message}</p> :
+    <div className="actions">
+      {runtime.data?.reactRendererConfigured && <button aria-pressed={mode === 'react'}
+        onClick={() => setMode(mode === 'react' ? 'static' : 'react')}>
+        {mode === 'react' ? 'Show static HTML' : runtime.data.canRenderReact ? 'Render React component' : 'View shared React output'}
+      </button>}
+      {runtime.data?.savedRenderExpires && <>
+        <button aria-pressed={mode === 'saved'} onClick={() => setMode(mode === 'saved' ? 'static' : 'saved')}>
+          {mode === 'saved' ? 'Close saved render' : 'View saved render'} · expires {new Date(runtime.data.savedRenderExpires).toLocaleDateString()}
+        </button>
+        {runtime.data.canRemoveSavedRender && <button disabled={saving} onClick={() => void retain('DELETE')}>Remove saved render</button>}
+      </>}
+      {mode === 'react' && component.data && runtime.data?.canRenderReact && <button disabled={saving} onClick={() => void retain('POST')}>
+        {runtime.data.savedRenderExpires ? 'Renew saved render' : 'Save this render for seven days'}
+      </button>}
+    </div>
+    {message && <p role="status">{message}</p>}
+    {renderReact && (component.isFetching ? <p role="status">{mode === 'saved' ? 'Loading saved render…' : runtime.data?.canRenderReact ? 'Rendering in the isolated worker…' : 'Loading shared output…'}</p> : component.error ? <p role="alert">{component.error.message}</p> :
       component.data && <><p>{component.data.entry} · server-rendered at {component.data.revision.slice(0,8)}</p><div className="preview-viewport" tabIndex={0} role="region" aria-label={target.label+' React viewport'}><iframe sandbox="" referrerPolicy="no-referrer" style={{'--viewport-width':viewports[viewport]+'px'} as CSSProperties} title={target.label+' React output'} srcDoc={component.data.document}/></div></>)}
     {!runtime.data?.reactRendererConfigured && runtime.data?.status === 'worker_unavailable' && <p className="notice">{runtime.data.framework} detected. Live execution requires an isolated preview worker.{!runtime.data.lockfile && ' No root npm lockfile was found.'}</p>}
     {!renderReact && report.isPending && <p role="status">Preparing static preview…</p>}
