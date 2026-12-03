@@ -1,0 +1,24 @@
+# Performance baseline
+
+These are local observations using Node.js 24.22.3 on the Codex cloud workspace. Run from the repository root with dependencies installed.
+
+```bash
+node scripts/preflight-benchmark.ts 40 400
+node scripts/collaboration-benchmark.ts 50000 250
+```
+
+The Git fixture creates a temporary repository with a linear TypeScript import chain and an HTML entry point. Each size uses three fresh repositories. Timings are wall-clock milliseconds in run order.
+
+| Operation | 40 modules | 400 modules |
+| --- | ---: | ---: |
+| Initialize local Git project | 72, 72, 69 | 200, 170, 178 |
+| Create a development state | 15, 19, 14 | 25, 28, 26 |
+| Analyze a proposed source change | 536, 323, 315 | 458, 408, 443 |
+| Generate an exact static preview | 13, 12, 12 | 12, 12, 14 |
+| Create a clean integration candidate | 474, 603, 361 | 615, 530, 529 |
+| Detect conflicts when creating a candidate | 67, 66, 54 | 90, 162, 102 |
+| API benchmark process RSS after the group | 138 MiB | 217 MiB |
+
+RSS is a point sample from one benchmark process. The 400-module group followed the 40-module group in the same process, and the values exclude Git child-process memory. Draft analysis and clean candidates include compiler work and the timings vary with process warm-up and runner availability. Initialization measures a Git fixture created locally. Provider network fetch latency is outside this measurement.
+
+The existing in-process collaboration benchmark started with a 50,000-byte document and applied 250 updates. The 31-byte updates took 1.11 ms at p50 and 2.07 ms at p95. This measures the local API collaboration path, excluding Internet transit and browser rendering. Runtime Vite preview startup, external GitHub import, concurrent production traffic and Pip evaluation were not timed.

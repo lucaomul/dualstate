@@ -132,6 +132,14 @@ export class Collaboration {
     return [...this.active.get(project)?.values() ?? []].map(({ client, actor, state, path, cursor }) => ({ client, actor, state, path, cursor }));
   }
 
+  removePresence(actor: string, project?: string) {
+    for (const [id, entries] of this.active) {
+      if (project && id !== project) continue;
+      for (const [key, presence] of entries) if (presence.actor.id === actor) entries.delete(key);
+      if (!entries.size) this.active.delete(id);
+    }
+  }
+
   heartbeat(project: string, presence: WorkspacePresence) {
     this.people(project);
     const entries = this.active.get(project) ?? new Map<string, PresenceEntry>();

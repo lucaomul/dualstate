@@ -2,6 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { AcceptedInvitation, ProjectInvitation, ProjectRole, WorkspaceAccess, WorkspaceMember } from '../../../packages/shared/src/index.ts';
 import { InputError } from './git.ts';
+import type { ExternalIdentity } from './supabase-auth.ts';
+
+type ExternalAccount = Pick<ExternalIdentity, 'issuer' | 'subject'>;
 
 interface MemberRow { id: string; name: string }
 interface InviteRow { id: string; project: string; name: string; role: ProjectRole; expires: number }
@@ -30,6 +33,11 @@ export class WorkspaceMembers {
         PRIMARY KEY(project, member)
       );
       CREATE INDEX IF NOT EXISTS project_roles_member ON project_roles(member);
+      CREATE TABLE IF NOT EXISTS external_identities(
+        issuer TEXT NOT NULL, subject TEXT NOT NULL,
+        member TEXT NOT NULL UNIQUE REFERENCES members(id),
+        PRIMARY KEY(issuer, subject)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS invites(
         id TEXT PRIMARY KEY, project TEXT NOT NULL, name TEXT NOT NULL,
         role TEXT NOT NULL CHECK(role IN ('reader','contributor','maintainer')),
@@ -48,6 +56,36 @@ export class WorkspaceMembers {
     const token = authorization?.match(/^Bearer (ds_[A-Za-z0-9_-]{43})$/)?.[1];
     if (!token) return;
     return this.db.prepare('SELECT id,name FROM members WHERE token_hash=?').get(tokenHash(token)) as unknown as MemberRow | undefined;
+  }
+
+  findExternal(account: ExternalAccount): MemberRow | undefined {
+    return this.db.prepare(`SELECT members.id,members.name FROM external_identities
+      JOIN members ON members.id=external_identities.member WHERE issuer=? AND subject=?`)
+      .get(account.issuer, account.subject) as unknown as MemberRow | undefined;
+  }
+
+  linkExternal(id: string, account: ExternalAccount) {
+    return this.transaction(() => {
+      const member = this.db.prepare('SELECT id,name FROM members WHERE id=?').get(id) as unknown as MemberRow | undefined;
+      if (!member) throw new InputError('Workspace member not found', 404);
+      this.addIdentity(id, account);
+      return member;
+    });
+  }
+
+  unlinkExternal(id: string, issuer: string) {
+    const change = this.db.prepare('DELETE FROM external_identities WHERE member=? AND issuer=?').run(id, issuer);
+    if (!change.changes) throw new InputError('Linked identity not found', 404);
+    return { revoked: true };
+  }
+
+  private addIdentity(id: string, account: ExternalAccount) {
+    const existing = this.db.prepare('SELECT issuer,subject,member FROM external_identities WHERE member=? OR (issuer=? AND subject=?)')
+      .all(id, account.issuer, account.subject);
+    if (existing.length === 1 && existing[0].issuer === account.issuer && existing[0].subject === account.subject &&
+        existing[0].member === id) return;
+    if (existing.length) throw new InputError('That member or Supabase identity is already linked', 409);
+    this.db.prepare('INSERT INTO external_identities VALUES (?,?,?)').run(account.issuer, account.subject, id);
   }
 
   session(member: MemberRow): WorkspaceAccess {
@@ -81,18 +119,19 @@ export class WorkspaceMembers {
     } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
   }
 
-  private addMember(project: string, name: string, role: ProjectRole) {
+  private addMember(project: string, name: string, role: ProjectRole, account?: ExternalAccount) {
     const count = this.db.prepare('SELECT count(*) AS count FROM members').get();
     if (Number(count?.count) >= 100) throw new InputError('Workspace member limit reached', 409);
     const id = randomUUID();
-    const token = prefix + randomBytes(32).toString('base64url');
-    this.db.prepare('INSERT INTO members VALUES (?,?,?)').run(id, name, tokenHash(token));
+    const token = account ? undefined : prefix + randomBytes(32).toString('base64url');
+    this.db.prepare('INSERT INTO members VALUES (?,?,?)').run(id, name, token ? tokenHash(token) : 'external:' + id);
+    if (account) this.addIdentity(id, account);
     this.db.prepare('INSERT INTO project_roles VALUES (?,?,?)').run(project, id, role);
     return { member: { id, name, role }, token };
   }
 
-  create(project: string, name: string, role: ProjectRole) {
-    return this.transaction(() => this.addMember(project, name, role));
+  create(project: string, name: string, role: ProjectRole, account?: ExternalAccount) {
+    return this.transaction(() => this.addMember(project, name, role, account));
   }
 
   invites(project: string) {
@@ -120,8 +159,9 @@ export class WorkspaceMembers {
     return { revoked: true };
   }
 
-  acceptInvite(code: string, existing?: MemberRow): AcceptedInvitation {
+  acceptInvite(code: string, identity?: { existing?: MemberRow; external?: ExternalAccount }): AcceptedInvitation {
     return this.transaction(() => {
+      const existing = identity?.external ? this.findExternal(identity.external) : identity?.existing;
       const row = this.db.prepare('SELECT id,project,name,role,expires FROM invites WHERE hash=? AND expires>?')
         .get(tokenHash(code), this.now()) as unknown as InviteRow | undefined;
       if (!row) throw new InputError('Invitation is invalid, expired or already used', 404);
@@ -129,7 +169,7 @@ export class WorkspaceMembers {
         const current = this.session(existing).roles[row.project];
         if (!current || rolePower[current] < rolePower[row.role]) this.setRole(row.project, existing.id, row.role);
       }
-      const result = existing ? { project: row.project } : { project: row.project, token: this.addMember(row.project, row.name, row.role).token };
+      const result = existing ? { project: row.project } : { project: row.project, token: this.addMember(row.project, row.name, row.role, identity?.external).token };
       this.db.prepare('DELETE FROM invites WHERE id=?').run(row.id);
       return result;
     });
@@ -146,7 +186,7 @@ export class WorkspaceMembers {
 
   rotate(id: string) {
     const token = prefix + randomBytes(32).toString('base64url');
-    const result = this.db.prepare('UPDATE members SET token_hash=? WHERE id=?').run(tokenHash(token), id);
+    const result = this.db.prepare("UPDATE members SET token_hash=? WHERE id=? AND token_hash NOT LIKE 'external:%'").run(tokenHash(token), id);
     if (!result.changes) throw new InputError('Workspace member not found', 404);
     return { token };
   }

@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { buffer } from 'node:stream/consumers';
 import { extract } from 'tar-stream';
 import { expect, it } from 'vitest';
@@ -92,6 +93,15 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('POST', retryEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, retryHeaders)).statusCode).toBe(409);
     expect((await approve()).statusCode).toBe(200);
     expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
+    // A second persisted report can reference the same candidate SHA, for example when previews are built in one Git timestamp tick.
+    const duplicate = { ...report, id: randomUUID() };
+    const storage = new DatabaseSync(join(root, 'workspace.sqlite'));
+    try {
+      storage.prepare('INSERT INTO integrations VALUES (?,?,?)').run(duplicate.id, project.id, JSON.stringify(duplicate));
+    } finally { storage.close(); }
+    const duplicateApproval = await inject('POST', base + '/integrations/' + duplicate.id + '/approve', { candidate: report.candidate });
+    expect(duplicateApproval.statusCode).toBe(409);
+    expect((await ok<Integration>('GET', base + '/integrations/' + duplicate.id)).approved).toBe(false);
     const completed = (await ok<PipSnapshot>('GET', base + '/pip')).findings;
     expect(completed.some(item => item.rule === 'check')).toBe(false);
     expect(completed.some(item => item.rule === 'integrated')).toBe(true);

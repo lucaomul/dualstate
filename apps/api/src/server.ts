@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import type { FastifyRequest } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import serveStatic from '@fastify/static';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdir, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +12,8 @@ import { Workspace } from './workspace.ts';
 import { configuredGitHub, type GitHubApp } from './github.ts';
 import { githubWebhookRoute, registerGitHubWebhooks } from './github-webhooks.ts';
 import { adminActor, rolePower, WorkspaceMembers } from './access.ts';
+import { matchesCredential, workspaceAuthentication, type Principal } from './authentication.ts';
+import { readSupabaseConfig, SupabaseAuth } from './supabase-auth.ts';
 import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
 import { AnalysisQueue } from './jobs.ts';
 import { lockWorkspace } from './maintenance.ts';
@@ -78,18 +80,18 @@ const productionCsp = [
   "worker-src 'self' blob:", "img-src 'self' data:", "font-src 'self' data:",
   "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
 ].join('; ');
-const digest = (value: string) => createHash('sha256').update(value).digest();
 
 declare module 'fastify' {
-  interface FastifyRequest { access: WorkspaceAccess | null }
+  interface FastifyRequest { access: WorkspaceAccess | null; principal: Principal | null }
 }
 
 function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
   if (!access?.admin) throw new InputError('Workspace administrator access required', 403);
-  if (!configured) throw new InputError('Configure the workspace administrator token before adding members', 409);
+  if (!configured) throw new InputError('Configure workspace authentication before adding members', 409);
 }
 
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
+  supabase?: SupabaseAuth;
   github?: GitHubApp;
   fetchSource?: ConstructorParameters<typeof Workspace>[2];
   githubPublish?: boolean;
@@ -99,7 +101,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
   if (options.runner && (options.runner.token.length < 24 || options.runner.token === options.token)) {
     throw new Error('Use a distinct candidate runner token of at least 24 characters');
   }
-  if (options.github && !options.token) throw new Error('GitHub integration requires a workspace administrator token');
+  if (options.supabase && options.token !== undefined) throw new Error('Local administrator tokens cannot be used with Supabase authentication');
+  const membershipEnabled = Boolean(options.token || options.supabase);
+  if (options.github && !membershipEnabled) throw new Error('GitHub integration requires workspace authentication');
   if (options.githubWebhookSecret && (!options.github || options.githubWebhookSecret.length < 24 ||
       options.githubWebhookSecret === options.token || options.githubWebhookSecret === options.runner?.token)) {
     throw new Error('GitHub webhooks require the configured App and a distinct webhook secret of at least 24 characters');
@@ -109,10 +113,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
   await mkdir(options.root, { recursive: true, mode: 0o700 });
   const unlock = lockWorkspace(options.root);
   const members = new WorkspaceMembers(join(options.root, 'access.sqlite'));
-  if (!options.token && members.hasMembers()) {
+  if (!membershipEnabled && members.hasMembers()) {
     members.close(); unlock();
     throw new Error('This workspace has named members. Set DUALSTATE_TOKEN to protect access.');
   }
+  const auth = workspaceAuthentication(members, options.token, options.supabase);
   const workspace = new Workspace(options.root, undefined, options.fetchSource);
   const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
     workspace.runAnalysis(job.project, job.base, job.revision, signal));
@@ -130,6 +135,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const since = new Date().toISOString();
   const responses = { success: 0, clientError: 0, serverError: 0 };
   api.decorateRequest('access', null);
+  api.decorateRequest('principal', null);
   api.addContentTypeParser('application/zip', { parseAs: 'buffer', bodyLimit: MAX_ARCHIVE }, (_request, body, done) => done(null, body));
   api.addHook('preClose', async () => {
     events.close();
@@ -144,36 +150,33 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (!request.routeOptions.url?.startsWith('/api/') && !request.url.startsWith('/api/')) return;
     reply.header('Cache-Control', 'no-store');
     if (request.routeOptions.url === '/api/health') return;
-    if (!options.token && !loopbackHosts.has(request.hostname)) {
+    if (!membershipEnabled && !loopbackHosts.has(request.hostname)) {
       throw new InputError('Unauthenticated workspace access is restricted to loopback hostnames', 403);
     }
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new InputError('Cross-site API requests are disabled', 403);
     if (request.routeOptions.url === githubWebhookRoute && options.githubWebhookSecret) return;
     if ((request.routeOptions.config as { runner?: boolean }).runner) {
       const expected = options.runner?.token;
-      if (!expected || !timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + expected))) {
+      if (!expected || !matchesCredential(request.headers.authorization, expected)) {
         throw new InputError('Candidate runner authentication required', 401);
       }
       return;
     }
-    if (options.runner && timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + options.runner.token))) {
+    if (options.runner && matchesCredential(request.headers.authorization, options.runner.token)) {
       throw new InputError('Runner credentials are restricted to check routes', 403);
     }
-    if (request.method === 'POST' && request.routeOptions.url === acceptInvitationRoute) {
-      if (!options.token) throw new InputError('Workspace membership requires a configured administrator token', 409);
-      return;
-    }
-    if (!options.token || timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + options.token))) {
-      request.access = { actor: adminActor, admin: true, membershipEnabled: Boolean(options.token), roles: {} };
-      return;
-    }
-    const member = members.authenticate(request.headers.authorization);
-    if (!member) throw new InputError('Workspace access token required', 401);
-    request.access = members.session(member);
     const route = request.routeOptions.url;
+    const acceptingInvite = request.method === 'POST' && route === acceptInvitationRoute;
+    if (acceptingInvite && !membershipEnabled) throw new InputError('Workspace membership requires configured authentication', 409);
+    if (acceptingInvite && !options.supabase && !request.headers.authorization) return;
+    request.principal = await auth.authenticate(request.headers.authorization);
+    const access = auth.access(request.principal);
+    if (!access) throw new InputError('Workspace session expired', 401);
+    request.access = access;
+    if (acceptingInvite || access.admin) return;
     if (request.method === 'GET' && (route === '/api/access/session' || route === '/api/projects' || route === '/api/events')) return;
     const project = (request.params as { project?: string } | undefined)?.project;
-    const role = project ? request.access.roles[project] : undefined;
+    const role = project && Object.hasOwn(access.roles, project) ? access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
     const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute || route === pipResponseRoute ? 'reader'
       : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review') ? 'maintainer' : 'contributor';
@@ -229,14 +232,23 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.get('/api/health', { config: { rateLimit: false } }, async () => ({ status: 'ok' }));
   api.get('/api/events', (request, reply) => {
-    const { authorization } = request.headers;
-    const admin = request.access?.admin;
+    const principal = request.principal!;
+    function canSubscribe(current: WorkspaceAccess | undefined) {
+      return Boolean(current && (current.admin || Object.keys(current.roles).length));
+    }
+    if (!canSubscribe(request.access ?? undefined)) throw new InputError('Project membership is required for live updates', 403);
     const stream = events.connect(change => {
-      if (admin) return true;
-      const member = members.authenticate(authorization);
-      return Boolean(member && (change.membership === member.id ||
-        (change.project && members.canReadProject(member.id, change.project))));
-    });
+      const current = auth.access(principal);
+      if (!current) return false;
+      if (current.admin) return true;
+      return Boolean(change.membership === current.actor.id ||
+        (change.project && Object.hasOwn(current.roles, change.project)));
+    }, () => canSubscribe(auth.access(principal)));
+    let expiration: ReturnType<typeof setTimeout> | undefined;
+    if (principal.kind === 'supabase') {
+      expiration = setTimeout(() => stream.end(), Math.min(2_147_483_647, principal.identity.expiresAt - Date.now())).unref();
+    }
+    stream.once('close', () => clearTimeout(expiration));
     reply.raw.once('close', () => stream.destroy());
     return reply.type('text/event-stream; charset=utf-8').header('X-Accel-Buffering', 'no').send(stream);
   });
@@ -250,51 +262,76 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.get('/api/access/session', request => request.access);
   api.get('/api/projects', request => workspace.list(request.access?.admin ? undefined : new Set(Object.keys(request.access?.roles ?? {}))));
   api.get('/api/projects/:project/members', request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
     return members.list(project);
   });
   api.post('/api/projects/:project/members', request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
-    const { name: label, role } = z.object({ name, role: projectRole }).parse(request.body);
-    return members.create(project, label, role);
+    const { name: label, role, subject } = z.object({ name, role: projectRole, subject: id.optional() }).parse(request.body);
+    if (options.supabase && !subject) throw new InputError('A Supabase user UUID is required', 400);
+    if (subject && !options.supabase) throw new InputError('Supabase authentication is not configured', 409);
+    return members.create(project, label, role, subject && options.supabase
+      ? { issuer: options.supabase.issuer, subject: subject.toLowerCase() } : undefined);
   });
   api.patch('/api/projects/:project/members/:member', request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     const { project, member } = projectParams.extend({ member: id }).parse(request.params);
     workspace.requireProjectAccess(project);
-    return members.setRole(project, member, z.object({ role: projectRole.nullable() }).parse(request.body).role);
+    const role = z.object({ role: projectRole.nullable() }).parse(request.body).role;
+    const updated = members.setRole(project, member, role);
+    if (!role) collaboration.removePresence(member, project);
+    return updated;
   });
   api.get(invitationRoute, request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
     return members.invites(project);
   });
   api.post(invitationRoute, request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
     const input = z.object({ name, role: projectRole }).parse(request.body);
     return members.invite(project, input.name, input.role);
   });
   api.delete(invitationRoute + '/:invite', request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     const { project, invite } = projectParams.extend({ invite: id }).parse(request.params);
     workspace.requireProjectAccess(project);
     return members.revokeInvite(project, invite);
   });
   api.post(acceptInvitationRoute, { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, request => {
     const { code } = z.object({ code: z.string().regex(/^dsi_[A-Za-z0-9_-]{43}$/) }).parse(request.body);
-    const result = members.acceptInvite(code, members.authenticate(request.headers.authorization));
+    const principal = request.principal;
+    const result = members.acceptInvite(code, principal?.kind === 'supabase' ? { external: principal.identity } :
+      { existing: members.authenticate(request.headers.authorization) });
     events.publish({ project: result.project });
     return result;
   });
+  const identityRoute = '/api/access/members/:member/identity';
+  api.put(identityRoute, request => {
+    requireAdmin(request.access, membershipEnabled);
+    if (!options.supabase) throw new InputError('Supabase authentication is not configured', 409);
+    const { member } = z.object({ member: id }).parse(request.params);
+    const { subject } = z.object({ subject: id }).parse(request.body);
+    return members.linkExternal(member, { issuer: options.supabase.issuer, subject: subject.toLowerCase() });
+  });
+  api.delete(identityRoute, request => {
+    requireAdmin(request.access, membershipEnabled);
+    if (!options.supabase) throw new InputError('Supabase authentication is not configured', 409);
+    const { member } = z.object({ member: id }).parse(request.params);
+    const result = members.unlinkExternal(member, options.supabase.issuer);
+    collaboration.removePresence(member);
+    return result;
+  });
   api.post('/api/access/members/:member/rotate', request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
+    if (options.supabase) throw new InputError('Supabase manages session credentials', 409);
     return members.rotate(z.object({ member: id }).parse(request.params).member);
   });
   api.post('/api/projects', request => {
@@ -302,7 +339,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.create(body.name, body.files);
   });
   function github(access: WorkspaceAccess | null) {
-    requireAdmin(access, Boolean(options.token));
+    requireAdmin(access, membershipEnabled);
     if (!options.github) throw new InputError('The workspace operator has not configured a GitHub App installation', 503);
     return options.github;
   }
@@ -357,7 +394,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.publishGitHub(project, report, candidate, app);
   });
   api.delete(githubRoute, request => {
-    requireAdmin(request.access, Boolean(options.token));
+    requireAdmin(request.access, membershipEnabled);
     return workspace.disconnectGitHub(projectParams.parse(request.params).project);
   });
   api.post('/api/import/git', request => {
@@ -471,6 +508,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     workspace.requireStateAccess(ids.project, ids.state, true);
     const key = { ...ids, path: sourcePath(z.object({ path }).parse(request.body).path) };
     const source = await workspace.file(key.project, key.state, key.path);
+    requireCurrentRole(request, ids.project, 'contributor');
     return collaboration.open(key, source.content);
   });
   api.put(sharedRoute, request => {
@@ -488,7 +526,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const body = z.object({ path, version: documentVersion }).parse(request.body);
     const key = { ...ids, path: sourcePath(body.path) };
     return collaboration.publish(key, body.version, () => workspace.file(key.project, key.state, key.path),
-      (text, base) => workspace.save(key.project, key.state, key.path, text, base));
+      (text, base) => workspace.save(key.project, key.state, key.path, text, base,
+        () => requireCurrentRole(request, ids.project, 'contributor')));
   });
   api.get('/api/projects/:project/states/:state/files', request => {
     const { project, state } = fileParams.parse(request.params);
@@ -501,7 +540,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.put('/api/projects/:project/states/:state/file', request => {
     const { project, state } = stateParams.parse(request.params);
     const { path, content, revision } = draft.parse(request.body);
-    return workspace.save(project, state, path, content, revision);
+    return workspace.save(project, state, path, content, revision,
+      () => requireCurrentRole(request, project, 'contributor'));
   });
   api.post('/api/projects/:project/states/:state/file-operation', request => {
     const { project, state } = stateParams.parse(request.params);
@@ -733,11 +773,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }
     return result;
   });
-  function requireCurrentMaintainer(request: FastifyRequest, project: string) {
-    if (request.access?.admin) return;
-    const member = members.authenticate(request.headers.authorization);
-    if (!member || members.session(member).roles[project] !== 'maintainer') {
-      throw new InputError('Maintainer approval access is no longer active', 403);
+  function requireCurrentRole(request: FastifyRequest, project: string, minimum: keyof typeof rolePower) {
+    const current = request.principal && auth.access(request.principal);
+    if (!current) throw new InputError('Workspace session expired', 401);
+    const role = current.roles[project];
+    if (current.actor.id !== request.access?.actor.id || (!current.admin && (!role || rolePower[role] < rolePower[minimum]))) {
+      throw new InputError('Project authorization is no longer active', 403);
     }
   }
 
@@ -745,13 +786,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     const body = z.object({ candidate: revision, decision: z.enum(['looks_good', 'needs_changes']) }).parse(request.body);
     return workspace.reviewIntegration(project, report, body.candidate, body.decision, request.access!.actor,
-      () => requireCurrentMaintainer(request, project));
+      () => requireCurrentRole(request, project, 'maintainer'));
   });
   api.post('/api/projects/:project/integrations/:report/approve', request => {
     const { project, report } = reportParams.parse(request.params);
     const { candidate } = z.object({ candidate: revision }).parse(request.body);
     return workspace.approve(project, report, candidate, request.access!.actor, () => {
-      requireCurrentMaintainer(request, project);
+      requireCurrentRole(request, project, 'maintainer');
       checks.assertPassed(project, report, candidate);
     });
   });
@@ -768,8 +809,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077);
   const host = process.env.DUALSTATE_HOST ?? '127.0.0.1';
-  const token = process.env.DUALSTATE_TOKEN;
-  if ((!['127.0.0.1', '::1'].includes(host) && !token) || (token && token.length < 24)) {
+  const token = process.env.DUALSTATE_TOKEN || undefined;
+  const supabaseConfig = readSupabaseConfig(process.env);
+  if ((!['127.0.0.1', '::1'].includes(host) && !token && !supabaseConfig) || (token && token.length < 24)) {
     throw new Error('Set a high-entropy DUALSTATE_TOKEN of at least 24 characters for network access');
   }
   const runnerToken = process.env.DUALSTATE_RUNNER_TOKEN;
@@ -779,6 +821,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
   }
   const api = await createApi({
+    supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),
     github: await configuredGitHub(process.env),
     githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
     githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,

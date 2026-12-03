@@ -593,7 +593,7 @@ export class Workspace {
     await writeFile(filename, content, { mode: 0o600 });
   }
 
-  async save(project: string, id: string, path: string, content: string, revision: string) {
+  async save(project: string, id: string, path: string, content: string, revision: string, authorize?: () => void) {
     this.stateRow(project, id);
     sourcePath(path);
     if (Buffer.byteLength(content) > MAX_FILE || content.includes('\0')) throw new InputError('Invalid source content');
@@ -614,6 +614,7 @@ export class Workspace {
       await this.write(folder, path, content);
       try {
         await git(folder, 'add', '-f', '--', path);
+        authorize?.();
         await git(folder, 'commit', '-m', 'Edit ' + path, '--', path);
       } catch (error) {
         await git(folder, 'reset', '--hard', current);
@@ -1127,14 +1128,16 @@ export class Workspace {
       if (report.approved) return publicIntegration(report);
       const repo = this.repo(project);
       const stable = await this.head(repo, 'main');
-      if (stable !== report.stable && stable !== candidate) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
-      if (stable !== candidate) {
+      // An existing intent distinguishes a recoverable partial approval from another report reaching the same revision.
+      const recovering = stable === candidate && report.approvalIntent?.revision === candidate;
+      if (!recovering) {
+        if (stable !== report.stable) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
         await this.requireCurrentInputs(project, report);
         requireChecks?.();
         const latest = this.integration(project, id);
         latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate };
         this.update(project, latest);
-        await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
+        if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
       }
       const latest = this.integration(project, id);
       latest.approved = true;
