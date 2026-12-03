@@ -53,7 +53,6 @@ export default function ApplicationPreview({ current, alternatives = [] }: { cur
       <div><h2><Monitor size={16} /> Application preview</h2><small>Static HTML, CSS and images · refreshes after commits</small></div>
       <button onClick={() => setExpanded(!expanded)}><Maximize2 size={15} />{expanded ? 'Collapse preview' : 'Expand preview'}</button>
     </div>
-    <p className="muted">Live Vite and React execution is unavailable. This preview renders committed static files.</p>
     <div className="actions preview-options">
       <label>Viewport<select value={viewport} onChange={event => setViewport(event.target.value as Viewport)}>
         <option value="desktop">Desktop · 1280 px</option><option value="tablet">Tablet · 768 px</option>
