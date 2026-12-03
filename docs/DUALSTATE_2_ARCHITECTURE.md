@@ -1,5 +1,8 @@
 # DualState 2 architecture
 
+The continuation from `139f504` adds team-owned projects, GitHub device authorization, private Builder conversations, scoped BYOK, reviewed proposals and constrained candidates. [Current setup, access rules and API changes](TEAM_WORKSPACES.md)
+
+
 The project uses React, Vite and Monaco in the reference client, Fastify on Node.js, shared TypeScript contracts, local SQLite stores and Git worktrees. A deterministic compiler worker analyzes JS/TS changes. Yjs supports shared editing before explicit Git commits. GitHub access uses a configured App installation. The existing worker claims exact candidate snapshots and runs checks inside a separate gVisor container.
 
 The verified preflight revision contains the published foundation, V2, GitHub/runtime and Pip history. The integration branch builds on that revision. The three additive read contracts let Shay integrate independently.

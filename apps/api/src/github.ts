@@ -27,12 +27,14 @@ export class GitHubApp {
   private key;
   private appId: string;
   readonly installationId: number;
+  readonly webhookSecret?:string;
   private request: typeof fetch;
 
-  constructor(appId: string, installationId: number, pem: string, request = globalThis.fetch) {
+  constructor(appId: string, installationId: number, pem: string, request = globalThis.fetch, webhookSecret?:string) {
     if (!/^[1-9]\d{0,15}$/.test(appId)) throw new Error('Invalid GitHub App ID');
     this.installationId = positiveId.parse(installationId);
     this.appId = appId;
+    this.webhookSecret=webhookSecret;
     this.request = request;
     try { this.key = createPrivateKey(pem); }
     catch { throw new Error('Invalid GitHub App private key'); }
@@ -127,13 +129,14 @@ export class GitHubApp {
     return this.credential(id, { contents: 'write' });
   }
 
-  async openPullRequest(repo: { id: number; name: string }, base: string, branch: string, revision: string) {
+  async openPullRequest(repo: { id: number; name: string }, base: string, branch: string, revision: string, authorize?:()=>void) {
     const token = await this.credential(repo.id, { contents: 'read', pull_requests: 'write' });
     const path = '/repos/' + repo.name + '/pulls';
     const query = new URLSearchParams({ state: 'all', head: repo.name.split('/')[0] + ':' + branch, base, per_page: '10' });
     const existing = await this.json(path + '?' + query, token, z.array(pullRequest).max(10));
     const prior = existing.find(item => item.head.sha === revision);
     if (!prior && existing.length) throw new InputError('GitHub already has a pull request for a different revision of this review branch.', 409);
+    authorize?.();
     const item = prior ?? await this.json(path, token, pullRequest, {
       head: branch, base, title: 'DualState integration ' + revision.slice(0, 8),
       body: 'Approved DualState candidate commit: ' + revision + '. GitHub checks and review rules apply.',
@@ -156,4 +159,20 @@ export async function configuredGitHub(env: NodeJS.ProcessEnv) {
   try { pem = await readFile(keyFile, 'utf8'); }
   catch { throw new Error('Could not read the GitHub App private key file'); }
   return new GitHubApp(app, Number(installation), pem);
+}
+
+/** Operator-managed installation bindings. No customer can choose another tenant's installation. */
+export async function organizationInstallations(file?:string) {
+  const result=new Map<string,GitHubApp>();
+  if(!file) return result;
+  const rows=z.array(z.object({organization:z.uuid(),appId:z.string(),installationId:positiveId,privateKeyFile:z.string().min(1),webhookSecretFile:z.string().min(1).optional()})).max(100)
+    .parse(JSON.parse(await readFile(file,'utf8')));
+  const seen=new Set<number>();
+  for(const row of rows) {
+    if(result.has(row.organization)||seen.has(row.installationId)) throw new Error('Duplicate GitHub installation or organization binding');
+    seen.add(row.installationId);
+    const secret=row.webhookSecretFile?(await readFile(row.webhookSecretFile,'utf8')).trim():undefined;
+    result.set(row.organization,new GitHubApp(row.appId,row.installationId,await readFile(row.privateKeyFile,'utf8'),fetch,secret));
+  }
+  return result;
 }

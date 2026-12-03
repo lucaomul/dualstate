@@ -483,3 +483,9 @@ dialog::backdrop { background: rgb(5 8 15 / .68); backdrop-filter: blur(4px); }
 @keyframes pip-blink { 78% { opacity: 1; } 80%, 100% { opacity: 0; } }
 @keyframes pip-eyes-open { 78% { opacity: 0; } 80%, 100% { opacity: 1; } }
 @keyframes pip-bubble-in { from { opacity: 0; transform: translateY(4px); } }
+
+.builder-workspace .builder-transcript { display: grid; gap: .75rem; min-width: 0 }
+.builder-transcript article { padding: .8rem 1rem; border-inline-start: 2px solid var(--border); min-width: 0 }
+.builder-transcript article[data-role="assistant"] { background: var(--surface); border-radius: 0 .45rem .45rem 0 }
+.builder-transcript article[data-role="tool"] { font-size: .9rem }
+.builder-transcript .patch { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto }

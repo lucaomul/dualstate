@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { AcceptedInvitation, ProjectInvitation, ProjectRole, WorkspaceAccess, WorkspaceMember } from '../../../packages/shared/src/index.ts';
+import { Organizations } from './organizations.ts';
 import { InputError } from './git.ts';
 import type { ExternalIdentity } from './supabase-auth.ts';
 
@@ -18,6 +19,7 @@ const tokenHash = (token: string) => createHash('sha256').update(token).digest('
 export const rolePower: Record<ProjectRole, number> = { reader: 1, contributor: 2, maintainer: 3 };
 
 export class WorkspaceMembers {
+  readonly organizations: Organizations;
   private db: DatabaseSync;
   private now: () => number;
   constructor(database: string, now = Date.now) {
@@ -46,11 +48,12 @@ export class WorkspaceMembers {
       CREATE INDEX IF NOT EXISTS invites_project ON invites(project, expires);
 
     `);
+    this.organizations = new Organizations(this.db);
   }
 
   close() { this.db.close(); }
 
-  hasMembers() { return Boolean(this.db.prepare('SELECT 1 FROM members LIMIT 1').get()); }
+  hasMembers() { return Boolean(this.db.prepare('SELECT 1 FROM members UNION ALL SELECT 1 FROM organizations LIMIT 1').get()); }
 
   authenticate(authorization?: string): MemberRow | undefined {
     const token = authorization?.match(/^Bearer (ds_[A-Za-z0-9_-]{43})$/)?.[1];
@@ -62,6 +65,19 @@ export class WorkspaceMembers {
     return this.db.prepare(`SELECT members.id,members.name FROM external_identities
       JOIN members ON members.id=external_identities.member WHERE issuer=? AND subject=?`)
       .get(account.issuer, account.subject) as unknown as MemberRow | undefined;
+  }
+
+  organizationAccount(account: ExternalAccount, name: string): MemberRow {
+    const existing = this.findExternal(account);
+    if (existing) return existing;
+    const provision = () => {
+      if (Number(this.db.prepare('SELECT count(*) n FROM members').get()?.n) >= 100) throw new InputError('Workspace member limit reached',409);
+      const id = randomUUID();
+      this.db.prepare('INSERT INTO members VALUES(?,?,?)').run(id,name,'external:' + id);
+      this.addIdentity(id,account);
+      return {id,name};
+    };
+    return this.db.isTransaction ? provision() : this.transaction(provision);
   }
 
   linkExternal(id: string, account: ExternalAccount) {
@@ -89,13 +105,13 @@ export class WorkspaceMembers {
   }
 
   session(member: MemberRow): WorkspaceAccess {
-    const rows = this.db.prepare('SELECT project,role FROM project_roles WHERE member=?').all(member.id);
+    const rows = this.db.prepare('SELECT project,role FROM effective_project_roles WHERE member=?').all(member.id);
     return { actor: member, admin: false, membershipEnabled: true,
       roles: Object.fromEntries(rows.map(row => [String(row.project), row.role as ProjectRole])) };
   }
 
   canReadProject(member: string, project: string) {
-    return Boolean(this.db.prepare('SELECT 1 FROM project_roles WHERE member=? AND project=?').get(member, project));
+    return Boolean(this.db.prepare('SELECT 1 FROM effective_project_roles WHERE member=? AND project=?').get(member, project));
   }
 
   list(project: string): WorkspaceMember[] {
@@ -105,8 +121,8 @@ export class WorkspaceMembers {
   }
 
   projectPeople(project: string): { id: string; name: string }[] {
-    return this.db.prepare(`SELECT members.id,members.name FROM members JOIN project_roles
-      ON project_roles.member=members.id WHERE project_roles.project=? ORDER BY members.name,members.id LIMIT 100`)
+    return this.db.prepare(`SELECT members.id,members.name FROM members JOIN effective_project_roles r
+      ON r.member=members.id WHERE r.project=? ORDER BY members.name,members.id LIMIT 100`)
       .all(project) as unknown as { id: string; name: string }[];
   }
 

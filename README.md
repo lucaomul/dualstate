@@ -1,5 +1,8 @@
 # DualState
 
+The continuation from `139f504` adds team-owned projects, GitHub device authorization, private Builder conversations, scoped BYOK, reviewed proposals and constrained candidates. [Current setup, access rules and API changes](docs/TEAM_WORKSPACES.md)
+
+
 DualState gives a project multiple independent Git-backed development states. Review a proposed edit, inspect the modules it affects, and validate a temporary integration candidate before advancing stable. The workspace runs without AI credentials.
 
 ## Local development

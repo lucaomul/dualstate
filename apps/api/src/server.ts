@@ -8,8 +8,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { ActivityAction, ImpactNotice, IntegrationPassport, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import { reactPreviewRoutes, type PreviewBroker } from './react-preview.ts';
+import { KeyVault } from './builder-provider.ts';
+import { builderRoutes } from './builder.ts';
+import { organizationRoutes } from './org-routes.ts';
 import { Workspace } from './workspace.ts';
-import { configuredGitHub, type GitHubApp } from './github.ts';
+import { GitHubConnections, githubDeviceRoutes, readConnectConfig, type GitHubConnectConfig } from './github-connect.ts';
+import { configuredGitHub, organizationInstallations, type GitHubApp } from './github.ts';
 import { githubWebhookRoute, registerGitHubWebhooks } from './github-webhooks.ts';
 import { adminActor, rolePower, WorkspaceMembers } from './access.ts';
 import { matchesCredential, workspaceAuthentication, type Principal } from './authentication.ts';
@@ -91,7 +96,12 @@ function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
 }
 
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
+  previewBroker?: PreviewBroker;
+  builderKey?:string;
+  providerTransport?:typeof fetch;
   supabase?: SupabaseAuth;
+  installations?:ReadonlyMap<string,GitHubApp>;
+  githubConnect?:GitHubConnectConfig;
   github?: GitHubApp;
   fetchSource?: ConstructorParameters<typeof Workspace>[2];
   pushSource?: ConstructorParameters<typeof Workspace>[3];
@@ -104,10 +114,23 @@ export async function createApi(options: { root: string; token?: string; webRoot
   }
   if (options.supabase && options.token !== undefined) throw new Error('Local administrator tokens cannot be used with Supabase authentication');
   const membershipEnabled = Boolean(options.token || options.supabase);
-  if (options.github && !membershipEnabled) throw new Error('GitHub integration requires workspace authentication');
+  if(options.previewBroker && (!membershipEnabled || options.previewBroker.token.length<32 || !Number.isInteger(options.previewBroker.port) ||
+    options.previewBroker.port<1 || options.previewBroker.port>65535 || [options.token,options.runner?.token].includes(options.previewBroker.token))) throw new Error('Configure authentication and a separate loopback preview credential');
+
+  const vault = options.builderKey ? new KeyVault(options.builderKey) : undefined;
+  const installations=[...(options.installations?.values()??[]),...(options.github?[options.github]:[])];
+  if(new Set(installations.map(app=>app.installationId)).size!==installations.length) throw new Error('Each GitHub installation requires an exclusive ownership binding');
+  if ((installations.length || options.githubConnect) && !membershipEnabled) throw new Error('GitHub integration requires workspace authentication');
   if (options.githubWebhookSecret && (!options.github || options.githubWebhookSecret.length < 24 ||
       options.githubWebhookSecret === options.token || options.githubWebhookSecret === options.runner?.token)) {
     throw new Error('GitHub webhooks require the configured App and a distinct webhook secret of at least 24 characters');
+  }
+  const webhookKeys=new Map<number,string>();
+  for(const app of installations) {
+    const key=app===options.github ? options.githubWebhookSecret : app.webhookSecret;
+    if(key===undefined) continue;
+    if(key.length<24 || [options.token,options.runner?.token,options.previewBroker?.token,options.builderKey].includes(key)) throw new Error('Configure a distinct secret for GitHub webhooks');
+    webhookKeys.set(app.installationId,key);
   }
   const requestBudget = z.number().int().min(1).max(10_000).parse(options.requestsPerMinute ?? 600);
   const profile = options.runner && checkProfile.parse(options.runner.profile);
@@ -119,7 +142,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     throw new Error('This workspace has named members. Set DUALSTATE_TOKEN to protect access.');
   }
   const auth = workspaceAuthentication(members, options.token, options.supabase);
+  let connections:GitHubConnections;
+  try { connections=new GitHubConnections(join(options.root,'installations.sqlite'),options.installations??new Map(),options.github?.installationId,options.githubConnect); }
+  catch(issue){members.close();unlock();throw issue;}
   const workspace = new Workspace(options.root, undefined, options.fetchSource, options.pushSource);
+  members.organizations.reconcileProjects(workspace.projectIds());
   const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), (job, signal) =>
     workspace.runAnalysis(job.project, job.base, job.revision, signal));
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
@@ -143,7 +170,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); workspace.close(); members.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { try { await jobs.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -155,7 +182,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       throw new InputError('Unauthenticated workspace access is restricted to loopback hostnames', 403);
     }
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new InputError('Cross-site API requests are disabled', 403);
-    if (request.routeOptions.url === githubWebhookRoute && options.githubWebhookSecret) return;
+    if (request.routeOptions.url === githubWebhookRoute && webhookKeys.size) return;
     if ((request.routeOptions.config as { runner?: boolean }).runner) {
       const expected = options.runner?.token;
       if (!expected || !matchesCredential(request.headers.authorization, expected)) {
@@ -174,13 +201,19 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const access = auth.access(request.principal);
     if (!access) throw new InputError('Workspace session expired', 401);
     request.access = access;
+    const config=request.routeOptions.config as {organization?:boolean;builderAccount?:boolean};
+    if(config.organization || config.builderAccount) return;
+    const scoped = (request.params as {project?:string})?.project;
+    if (scoped && (route === invitationRoute || route?.startsWith(invitationRoute + '/') || route?.includes('/:project/members')) && members.organizations.ownsProject(scoped)) {
+      throw new InputError('Manage project access from the owning organization',409);
+    }
     if (acceptingInvite || access.admin) return;
     if (request.method === 'GET' && (route === '/api/access/session' || route === '/api/projects' || route === '/api/events')) return;
     const project = (request.params as { project?: string } | undefined)?.project;
     const role = project && Object.hasOwn(access.roles, project) ? access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
     const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute || route === pipResponseRoute ? 'reader'
-      : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review') ? 'maintainer' : 'contributor';
+      : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review' || route === integrationsRoute + '/:report/intents') ? 'maintainer' : 'contributor';
     if (rolePower[role] < rolePower[minimum]) throw new InputError('Your project role cannot perform this action', 403);
   });
   function scheduleAnalysis(project: string, state: string) {
@@ -260,6 +293,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
       freeBytes: disk.bavail * disk.bsize, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen() };
   });
+  reactPreviewRoutes(api,workspace,options.previewBroker,requireCurrentRole);
+  builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
+    people: project => members.projectPeople(project),
+    impact: (project,state,revision) => jobs.latest(project,state,revision)?.report ?? null,
+  },requireActiveSession,vault,options.providerTransport);
+  githubDeviceRoutes(api,connections,members.organizations,requireActiveSession);
+  organizationRoutes(api,members,workspace,(actor,project) => {
+    if (actor) collaboration.removePresence(actor,project);
+    events.publish({membership:actor,project});
+  }, requireActiveSession, connections);
   api.get('/api/access/session', request => request.access);
   api.get('/api/projects', request => workspace.list(request.access?.admin ? undefined : new Set(Object.keys(request.access?.roles ?? {}))));
   api.get('/api/projects/:project/members', request => {
@@ -365,12 +408,28 @@ export async function createApi(options: { root: string; token?: string; webRoot
       { installation: app.installationId, repository: source.id, credential: source.credential });
   });
   function githubProject(request: FastifyRequest) {
-    const app = github(request.access);
     const { project } = projectParams.parse(request.params);
+    const org=members.organizations.projectOrganization(project);
+    let app:GitHubApp|undefined;
+    if(org){
+      members.organizations.owner(org,request.access!.actor.id);
+      requireCurrentRole(request,project,'maintainer');
+      app=connections.get(org);
+      if(!app) throw new InputError('Organization installation unavailable',409);
+    } else app=github(request.access);
     const link = workspace.githubLink(project);
     if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
     return { app, project, link };
   }
+  api.get(githubRoute + '/capabilities', request => {
+    const { project } = projectParams.parse(request.params);
+    const org = members.organizations.projectOrganization(project);
+    const actor = request.access!;
+    const permitted = org ? members.organizations.isOwner(org, actor.actor.id) && (actor.admin || actor.roles[project] === 'maintainer') : actor.admin;
+    const app = org ? connections.get(org) : options.github;
+    const canManage = Boolean(permitted && app && workspace.githubLink(project)?.installation === app.installationId);
+    return { canManage, publish: canManage && !!options.githubPublish };
+  });
   api.post(githubRoute + '/fetch', async request => {
     const { app, project, link } = githubProject(request);
     const source = await app.source(link.repository);
@@ -399,11 +458,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (!options.githubPublish) throw new InputError('This workspace has GitHub publishing disabled', 403);
     const { report } = reportParams.parse(request.params);
     const { candidate } = z.object({ candidate: revision }).parse(request.body);
-    return workspace.publishGitHub(project, report, candidate, app);
+    return workspace.publishGitHub(project, report, candidate, app, () => { githubProject(request); });
   });
   api.delete(githubRoute, request => {
-    requireAdmin(request.access, membershipEnabled);
-    return workspace.disconnectGitHub(projectParams.parse(request.params).project);
+    const { project } = projectParams.parse(request.params);
+    if (members.organizations.ownsProject(project)) githubProject(request);
+    else requireAdmin(request.access, membershipEnabled);
+    return workspace.disconnectGitHub(project);
   });
   api.post('/api/import/git', request => {
     const body = z.object({ name, url: z.string().max(250), branch: z.string().max(120) }).parse(request.body);
@@ -562,9 +623,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     requireCurrentRole(request, project, 'reader');
     return profile;
   });
+  function rendererAccess(req:FastifyRequest,project:string){
+    requireCurrentRole(req,project,'reader');
+    return options.previewBroker ? {reactRendererConfigured:true,canRenderReact:req.access!.admin || ['contributor','maintainer'].includes(req.access!.roles[project])}: {};
+  }
   api.get('/api/projects/:project/states/:state/application-preview/runtime', request => {
     const { project, state } = fileParams.parse(request.params);
-    return workspace.applicationRuntime(project, { state }, z.object({ revision }).parse(request.query).revision);
+    return workspace.applicationRuntime(project, { state }, z.object({ revision }).parse(request.query).revision).then(result=>({...result,...rendererAccess(request,project)}));
   });
   api.get('/api/projects/:project/states/:state/application-preview', request => {
     const { project, state } = fileParams.parse(request.params);
@@ -712,9 +777,20 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text, request.access!.actor);
   });
+  const inputPreview=integrationsRoute+'/:report/inputs/:input/application-preview';
+  const inputParams=reportParams.extend({input:z.union([id,z.literal('stable')])});
+  api.get(inputPreview,req=>{
+    const {project,report,input}=inputParams.parse(req.params);
+    const query=z.object({revision,entry:path.default('index.html')}).parse(req.query);
+    return workspace.applicationPreview(project,{report,input},query.entry,query.revision);
+  });
+  api.get(inputPreview+'/runtime',req=>{
+    const {project,report,input}=inputParams.parse(req.params);
+    return workspace.applicationRuntime(project,{report,input},z.object({revision}).parse(req.query).revision).then(result=>({...result,...rendererAccess(req,project)}));
+  });
   api.get('/api/projects/:project/integrations/:report/application-preview/runtime', request => {
     const { project, report } = reportParams.parse(request.params);
-    return workspace.applicationRuntime(project, { report }, z.object({ revision }).parse(request.query).revision);
+    return workspace.applicationRuntime(project, { report }, z.object({ revision }).parse(request.query).revision).then(result=>({...result,...rendererAccess(request,project)}));
   });
   api.get('/api/projects/:project/integrations/:report/application-preview', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -798,6 +874,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }
     return result;
   });
+  function requireActiveSession(request: FastifyRequest) {
+    const current=request.principal && auth.access(request.principal);
+    if(!current || current.actor.id!==request.access?.actor.id) throw new InputError('Workspace authorization expired or changed',401);
+  }
   function requireCurrentRole(request: FastifyRequest, project: string, minimum: keyof typeof rolePower) {
     const current = request.principal && auth.access(request.principal);
     if (!current) throw new InputError('Workspace session expired', 401);
@@ -807,6 +887,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     }
   }
 
+  api.post(integrationsRoute + '/:report/intents', request => {
+    const { project, report } = reportParams.parse(request.params);
+    const body = z.object({ candidate: revision, path, description: z.string().trim().min(1).max(200) }).parse(request.body);
+    return workspace.addPathIntent(project, report, body.candidate, body.path, body.description, request.access!.actor,
+      () => requireCurrentRole(request, project, 'maintainer'));
+  });
   api.post(integrationsRoute + '/:report/review', request => {
     const { project, report } = reportParams.parse(request.params);
     const body = z.object({ candidate: revision, decision: z.enum(['looks_good', 'needs_changes']) }).parse(request.body);
@@ -821,10 +907,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
       return checks.approvalEvidence(project, report, candidate);
     });
   });
-  if (options.github && options.githubWebhookSecret) {
-    const installation = options.github.installationId;
-    await registerGitHubWebhooks(api, options.githubWebhookSecret, installation, (delivery, repo, branch, revision) => {
-      for (const project of workspace.recordGitHubUpdate(installation, repo, branch, revision, delivery)) events.publish({ project });
+  if (webhookKeys.size) {
+    await registerGitHubWebhooks(api, webhookKeys, (installation,delivery, repo, branch, revision) => {
+      for (const project of workspace.recordGitHubUpdate(installation, repo, branch, revision, installation+':'+delivery)) events.publish({ project });
     });
   }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });
@@ -846,7 +931,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
   }
   const api = await createApi({
+    previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
+    builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,
     supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),
+    githubConnect:await readConnectConfig(process.env),
+    installations: await organizationInstallations(process.env.DUALSTATE_INSTALLATIONS_FILE),
     github: await configuredGitHub(process.env),
     githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
     githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,

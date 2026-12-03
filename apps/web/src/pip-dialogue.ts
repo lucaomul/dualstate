@@ -11,6 +11,7 @@ const catalog: Record<PipRule, { expression: PipExpression; cooldown: number; te
   stale: { expression: 'focused', cooldown: 60_000, templates: ['Those revisions moved. Time for a fresh candidate.'] },
   integrated: { expression: 'proud', cooldown: 60_000, templates: ['Integration complete. Teamwork looks good on you.', 'Stable advanced with approval. Nice work.'] },
   static: { expression: 'warning', cooldown: 60_000, templates: ['The candidate has new static diagnostics.'] },
+  intent: { expression: 'concerned', cooldown: 60_000, templates: ['A file on the preserve list changed. Let’s check the candidate.'] },
   checks_required: { expression: 'focused', cooldown: 60_000, templates: ['Required checks need a passing result.'] },
   scope: { expression: 'curious', cooldown: 60_000, templates: ['Did these work items miss the milestone memo?'] },
   task: { expression: 'curious', cooldown: 60_000, templates: ['The work items point to the same place. Want to split the work?'] },
@@ -25,7 +26,7 @@ export function pipDialogue(finding: PipFinding, personality: boolean) {
     cooldown: entry.cooldown, text: !personality || finding.severity === 'blocker' ? finding.conclusion : text };
 }
 
-const safetyPriority: Partial<Record<PipRule, number>> = { conflict: 0, static: 1, check: 2, checks_required: 3, approval: 4 };
+const safetyPriority: Partial<Record<PipRule, number>> = { conflict: 0, intent: 1, static: 1, check: 2, checks_required: 3, approval: 4 };
 export function selectPipIssue(findings: PipFinding[]) {
   const visible = findings.filter(finding => finding.disposition !== 'dismissed');
   return visible.filter(finding => finding.severity === 'blocker')
