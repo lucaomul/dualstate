@@ -11,7 +11,10 @@ Start from your frontend work and create a review branch in your repository. Use
 ```bash
 git fetch https://github.com/lucaomul/dualstate.git feat/dualstate-account-controls
 git log --oneline a67fde27279a10ee42c4728a3a8c42842b455955..FETCH_HEAD
+git worktree add --detach ../dualstate-backend-review FETCH_HEAD
 ```
+
+Run the API and reference client from the separate worktree. Your UI branch remains the integration target in your own repository. Review the stack in order: [Team and Builder](https://github.com/lucaomul/dualstate/pull/4), [persistent Pip](https://github.com/lucaomul/dualstate/pull/5), [review workbench](https://github.com/lucaomul/dualstate/pull/6), [account, feature ownership and publication evidence](https://github.com/lucaomul/dualstate/pull/7).
 
 1. Connect the verified Supabase token, session and project grants first. Keep display identity, project membership and GitHub installation permissions separate. [Setup](SUPABASE_BACKEND_PREFLIGHT.md)
 2. Use the existing worktree, files, Yjs and activity APIs. Show draft editing and Git commits as separate actions. [Existing contract](FRONTEND_INTEGRATION_CONTRACT.md)

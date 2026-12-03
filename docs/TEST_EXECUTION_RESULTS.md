@@ -1,5 +1,10 @@
 # DualState 2 execution results
 
+## Worktree authorization checkpoint
+
+102 Vitest tests in 28 files and 36 Chromium journeys passed. Lint, strict TypeScript, production build and the production dependency audit passed. Four new cases revoke a real SQLite grant while preparing a state, committing a rename or delete, and returning speculative analysis or an unchanged save. The GitHub tracking-ref suite also rejects a grant withdrawn between object import and ref update. All use temporary repositories. [Authorization boundaries](BACKEND_SECURITY_REVIEW.md#state-and-repository-authorization-during-work)
+
+
 ## Published revision evidence
 
 98 Vitest tests in 27 files and 36 Chromium journeys passed with zero failures or skips. Lint, type checks, production build and the production dependency audit passed. The GitHub publication and two-member channel journeys each passed three additional Chromium runs. The browser followed a real local Git review-branch push and used controlled GitHub API responses for the PR, failing check and review records. The new tests verify read-only repository scopes, commit and base mismatches, denied access, pagination and filtering reviews for another revision. [GitHub evidence contract](GITHUB_INTEGRATION_DESIGN.md#check-runs-and-review-evidence)

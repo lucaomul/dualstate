@@ -464,7 +464,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post(githubRoute + '/fetch', async request => {
     const { app, project, link } = githubProject(request);
     const source = await app.source(link.repository);
-    return workspace.fetchGitHub(project, source.url, { ...link, credential: source.credential });
+    return workspace.fetchGitHub(project,source.url,{...link,credential:source.credential},()=>verifyGitHubAccess(request,project,app));
   });
   api.get(githubRoute + '/file', request => {
     const { project, link } = githubProject(request);
@@ -475,9 +475,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { app, project, link } = githubProject(request);
     const body = stateDetails.extend({ revision }).parse(request.body);
     await app.source(link.repository);
-    return workspace.branchGitHub(project, link, body.revision, body.name, body.owner);
+    return workspace.branchGitHub(project,link,body.revision,body.name,body.owner,()=>verifyGitHubAccess(request,project,app));
   });
-  function verifyGitHubRead(request:FastifyRequest,project:string,app:GitHubApp){
+  function verifyGitHubAccess(request:FastifyRequest,project:string,app:GitHubApp){
     requireCurrentRole(request,project,'maintainer');
     if(githubProject(request).app!==app) throw new InputError('The GitHub installation changed during this request',409);
   }
@@ -485,14 +485,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const {app,project}=githubProject(request), {report}=reportParams.parse(request.params);
     const {kind,page}=pages.extend({kind:z.enum(['checks','reviews'])}).strict().parse(request.query);
     const result=await workspace.githubPublicationEvidence(project,report,app,kind,page);
-    verifyGitHubRead(request,project,app);
+    verifyGitHubAccess(request,project,app);
     return result;
   });
   api.get(githubRoute + '/integrations/:report/publication-status', async request => {
     const { app, project } = githubProject(request);
     const { report } = reportParams.parse(request.params);
     const status = await workspace.githubPublicationStatus(project, report, app);
-    verifyGitHubRead(request,project,app);
+    verifyGitHubAccess(request,project,app);
     return status;
   });
   api.post(githubRoute + '/integrations/:report/publish', async request => {
@@ -521,7 +521,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/projects/:project/states', request => {
     const { project } = projectParams.parse(request.params);
     const { name, owner } = stateDetails.parse(request.body);
-    return workspace.createState(project, name, owner);
+    return workspace.createState(project,name,owner,()=>requireCurrentRole(request,project,'contributor'));
   });
   api.patch('/api/projects/:project/states/:state', request => {
     const { project, state } = stateParams.parse(request.params);
@@ -545,7 +545,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/projects/:project/states/:state/rebase/copy', request => {
     const { project, state } = stateParams.parse(request.params);
     const { preview, name, owner } = stateDetails.extend({ preview: id }).parse(request.body);
-    return workspace.copyRebase(project, state, preview, name, owner);
+    return workspace.copyRebase(project,state,preview,name,owner,()=>requireCurrentRole(request,project,'contributor'));
   });
   api.get('/api/projects/:project/states/:state/history', request => {
     const { project, state } = stateParams.parse(request.params);
@@ -659,7 +659,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/projects/:project/states/:state/file-operation', request => {
     const { project, state } = stateParams.parse(request.params);
     const operation = fileOperation.parse(request.body);
-    return workspace.transform(project, state, operation, operation.preview);
+    return workspace.transform(project,state,operation,operation.preview,()=>requireCurrentRole(request,project,'contributor'));
   });
   featureMapRoutes(api,workspace,pip,requireCurrentRole,project=>companion.dirty(project));
   api.get(stateRoute + '/repository-profile', async request => {

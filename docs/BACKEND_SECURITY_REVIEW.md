@@ -16,3 +16,11 @@ This review covers the designated preflight branch with local Git repositories, 
 A provider sign-out alone may leave a previously issued JWT usable until expiry. For immediate project cutoff, revoke the membership or detach the identity. Removing an operator from the deployment allowlist requires reconfiguring all running instances. Use a dedicated API origin behind a same-origin application gateway and keep the runtime data root and runner private. Configure short access-token lifetimes and verify key rotation and session behavior against the real Supabase project before onboarding teams.
 
 Remaining deployment work includes credential rotation drills, gateway and log review, database backup and restore, load measurement, and audit of live GitHub and runner deployments. Local SQLite remains the permission source of truth. Any later Supabase Postgres migration will need its own tenant model, RLS policy tests and reconciliation plan.
+
+## State and repository authorization during work
+
+State creation, copies of clean rebase previews and states created from a GitHub tracking revision recheck the active grant after preparing the worktree and before registering it. Losing the grant rolls back provisional catalog and Git state. Rename and delete operations recheck before committing staged changes. The same check applies when returning their speculative analysis and an unchanged save.
+
+A GitHub fetch first validates the remote tree in quarantine. Supported objects are copied without moving the tracked ref. The connection and project role are checked before the compare-and-swap updating that ref. Rejected updates leave the stable branch and previously recorded tracking revision intact. Unreferenced Git objects can remain until normal garbage collection.
+
+The local tests exercise real Git worktrees and SQLite role removal at the authorization boundaries. These checks apply to the listed operations. Hosted revocation propagation, multi-host locking and external organization permissions still need staging verification.

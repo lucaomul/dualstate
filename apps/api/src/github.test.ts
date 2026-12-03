@@ -92,6 +92,12 @@ it('fetches real commits into a protected tracking ref, rejects stale selection,
     expect(JSON.stringify(project)).not.toContain(providerCredential);
     const local = await workspace.createState(project.id, 'Local work', 'Editor');
     const latest = await commit('export const version = 2;');
+    const tracking=(await git(join(root,project.id,'git'),'for-each-ref','--format=%(objectname)','refs/dualstate/github')).trim();
+    let boundaries=0;
+    await expect(workspace.fetchGitHub(project.id,url,link,()=>{
+      if(++boundaries===2)throw Error('Installation access changed');
+    })).rejects.toThrow('Installation access changed');
+    expect((await git(join(root,project.id,'git'),'for-each-ref','--format=%(objectname)','refs/dualstate/github')).trim()).toBe(tracking);
     expect(await workspace.fetchGitHub(project.id, url, link)).toMatchObject({
       stable: original, previous: original, revision: latest, commonBase: original, commits: [expect.objectContaining({ revision: latest }), expect.objectContaining({ revision: original })], changes: [{ path: 'index.ts', status: 'M' }],
     });

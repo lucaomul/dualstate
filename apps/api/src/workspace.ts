@@ -296,7 +296,7 @@ export class Workspace {
     }
   }
 
-  async fetchGitHub(project: string, url: string, connection: GitHubImport): Promise<GitHubComparison> {
+  async fetchGitHub(project: string, url: string, connection: GitHubImport, authorize?: () => void): Promise<GitHubComparison> {
     return this.mutation(project, async () => {
       const origin = this.linkedGitHub(project, connection);
       const source = remoteSource(url, origin.branch);
@@ -316,14 +316,18 @@ export class Workspace {
         const tracked = (await git(repo, 'for-each-ref', '--format=%(objectname)', ref)).trim();
         const previous = tracked || origin.revision;
         if (tracked !== revision) {
+          // Copy the validated objects first. The durable tracking ref moves only after the grant is rechecked.
+          authorize?.();
           await git(repo, '-c', 'protocol.file.allow=always', 'fetch', '--update-shallow', '--no-tags',
-            '--no-recurse-submodules', '--no-write-fetch-head', scratch, '+refs/heads/main:' + ref);
+            '--no-recurse-submodules', '--no-write-fetch-head', scratch, 'refs/heads/main');
         }
         const [changes, commonBase, log] = await Promise.all([
           delta(repo, stable, revision),
           git(repo, 'merge-base', stable, revision).then(value => value.trim()).catch(() => undefined),
           git(repo, 'log', '--first-parent', '-z', '--format=%H%x00%aI%x00%s', '--max-count=10', revision, '--'),
         ]);
+        authorize?.();
+        if (tracked !== revision) await git(repo, 'update-ref', ref, revision, tracked || '0'.repeat(40));
         if (pending) this.db.prepare('DELETE FROM github_updates WHERE project=? AND revision=? AND receivedAt=?')
           .run(project, pending.revision, pending.receivedAt);
         return { stable, previous, revision, changes, commonBase, commits: stateCommits(log) };
@@ -347,12 +351,12 @@ export class Workspace {
     return { left, right };
   }
 
-  async branchGitHub(project: string, link: GitHubLink, revision: string, name: string, owner: string) {
+  async branchGitHub(project: string, link: GitHubLink, revision: string, name: string, owner: string, authorize?: () => void) {
     return this.mutation(project, async () => {
       this.linkedGitHub(project, link);
       const current = await git(this.repo(project), 'for-each-ref', '--format=%(objectname)', 'refs/dualstate/github');
       if (current.trim() !== revision) throw new InputError('Fetched revision changed. Fetch and review the comparison again.', 409);
-      return this.createWorktreeState(project, name, owner, revision);
+      return this.createWorktreeState(project, name, owner, revision, { authorize });
     });
   }
 
@@ -365,16 +369,20 @@ export class Workspace {
     });
   }
 
-  private async createWorktreeState(project: string, name: string, owner: string, base: string, head = base, copiedFrom?: string) {
+  private async createWorktreeState(project: string, name: string, owner: string, base: string,
+    options: { head?: string; copiedFrom?: string; authorize?: () => void } = {}) {
+    const { head = base, copiedFrom, authorize } = options;
     const count = this.db.prepare('SELECT count(*) AS count FROM states WHERE project=?').get(project);
     if (Number(count?.count) >= 12) throw new InputError('This project has reached the state limit');
     const repo = this.repo(project);
     const row = { id: randomUUID(), name, owner, base };
     const folder = this.work(project, row.id);
     await mkdir(join(this.root, project, 'work'), { recursive: true });
+    authorize?.();
     await git(repo, 'worktree', 'add', '-b', branch(row.id), folder, head);
     this.db.exec('BEGIN');
     try {
+      authorize?.();
       this.db.prepare('INSERT INTO states VALUES (?,?,?,?,?)').run(row.id, project, name, owner, base);
       if (copiedFrom) this.db.prepare('UPDATE state_rebases SET copy=? WHERE state=?').run(row.id, copiedFrom);
       this.db.exec('COMMIT');
@@ -387,10 +395,10 @@ export class Workspace {
     return this.stateInfo(project, row);
   }
 
-  async createState(project: string, name: string, owner: string) {
+  async createState(project: string, name: string, owner: string, authorize?: () => void) {
     this.requireProject(project);
     return this.mutation(project, async () =>
-      this.createWorktreeState(project, name, owner, await this.head(this.repo(project), 'main')));
+      this.createWorktreeState(project, name, owner, await this.head(this.repo(project), 'main'), { authorize }));
   }
 
   private storedRebase(source: string) {
@@ -477,7 +485,7 @@ export class Workspace {
     });
   }
 
-  async copyRebase(project: string, id: string, preview: string, name: string, owner: string) {
+  async copyRebase(project: string, id: string, preview: string, name: string, owner: string, authorize?: () => void) {
     this.stateRow(project, id);
     return this.mutation(project, async () => {
       this.requireActive(id);
@@ -486,6 +494,7 @@ export class Workspace {
         throw new InputError('Build a clean rebase preview first', 409);
       }
       const { report } = stored;
+      authorize?.();
       if (stored.copy) return this.stateInfo(project, this.stateRow(project, stored.copy));
       const repo = this.repo(project);
       if (await this.head(repo, 'main') !== report.stable || await this.revision(project, id) !== report.head) {
@@ -493,7 +502,7 @@ export class Workspace {
       }
       const candidate = await this.head(repo, 'refs/dualstate/rebases/' + id);
       if (candidate !== report.candidate) throw new InputError('Build a fresh rebase preview', 409);
-      return this.createWorktreeState(project, name, owner, report.stable, candidate, id);
+      return this.createWorktreeState(project, name, owner, report.stable, { head: candidate, copiedFrom: id, authorize });
     });
   }
 
@@ -620,7 +629,10 @@ export class Workspace {
       if (entry && entry.size > MAX_FILE) throw new InputError('Source exceeds the editor size limit', 413);
       const previous = entry ? await git(this.repo(project), 'cat-file', 'blob', entry.oid) : undefined;
       if (previous?.includes('\0') || previous?.includes('\uFFFD')) throw new InputError('Only UTF-8 text files can be edited', 415);
-      if (previous === content) return { path, revision, content };
+      if (previous === content) {
+        authorize?.();
+        return { path, revision, content };
+      }
       await this.write(folder, path, content);
       try {
         await git(folder, 'add', '-f', '--', path);
@@ -637,7 +649,7 @@ export class Workspace {
     });
   }
 
-  async transform(project: string, id: string, operation: FileOperation, preview: boolean) {
+  async transform(project: string, id: string, operation: FileOperation, preview: boolean, authorize?: () => void) {
     const state = this.stateRow(project, id);
     const repo = this.repo(project);
     const path = sourcePath(operation.path);
@@ -656,17 +668,23 @@ export class Workspace {
       })) throw new InputError('Destination conflicts with an existing path', 409);
       const content = await git(repo, 'cat-file', 'blob', entry.oid);
       if (content.includes('\0') || content.includes('\uFFFD')) throw new InputError('Only UTF-8 text files can be changed', 415);
-      if (preview) return this.report(repo, state.base, current, [
-        { path, content: null }, ...(to ? [{ path: to, content }] : []),
-      ]);
+      if (preview) {
+        const report = await this.report(repo, state.base, current, [
+          { path, content: null }, ...(to ? [{ path: to, content }] : []),
+        ]);
+        authorize?.();
+        return report;
+      }
 
       const folder = this.work(project, id);
+      authorize?.();
       try {
         if (to) await this.write(folder, to, content);
         await rm(join(folder, path));
         const affected = to ? [path, to] : [path];
         await git(folder, 'add', '-f', '-A', '--', ...affected);
         if (to && entry.mode === '100755') await git(folder, 'update-index', '--chmod=+x', '--', to);
+        authorize?.();
         await git(folder, 'commit', '-m', to ? 'Rename ' + path + ' to ' + to : 'Delete ' + path);
       } catch (error) {
         await git(folder, 'reset', '--hard', current);
