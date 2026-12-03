@@ -1,5 +1,11 @@
 # DualState 2 execution results
 
+## Cross-browser verification for the review inbox
+
+At application commit `4c019b076fb97503bb1ad3a2ffb2b6a6ce872edb`, the hosted Linux WebKit run passed all 37 journeys, including the phone layout, after the local download restriction recorded below. The GitHub push and PR checks both passed. Playwright WebKit exercises a second engine. A physical iPhone Safari session remains a staging check. [WebKit job](https://github.com/lucaomul/dualstate/actions/runs/47226847125) · [Chromium push job](https://github.com/lucaomul/dualstate/actions/runs/47226832292) · [PR verification](https://github.com/lucaomul/dualstate/actions/runs/47226840180)
+
+All four local gVisor suites ran again at that SHA. They verified candidate checks and Pip evidence, retained React renders after restart, interactive clicks and committed Vite HMR, and the two-signed-user workflow through the exact combined candidate and review-branch push. These suites require an operator-managed runsc host and pinned images. The provider fixture boundaries are described below.
+
 ## Project review inbox
 
 109 Vitest tests in 31 files and 37 Chromium journeys passed, with zero failures or skips. The dedicated Chromium inbox journey also passed separately. It captures a maintainer requesting changes on a real candidate, edits the state, approves a second candidate and follows its exact integration link from history. SQLite pagination tests exercise 40 entries, an inserted report between pages, revision filtering and omitted private fields. A real two-project API fixture verifies reader access, cross-project cursor rejection and immediate grant revocation. Lint, type checks, the production build and production dependency audit passed. An additional local WebKit run was blocked during browser installation because this environment's download proxy returned 403 for the WebKit binary. [Desktop screenshot](screenshots/review/review-inbox.png) · [Read benchmark](PERFORMANCE_BASELINE.md#project-review-inbox-reads)

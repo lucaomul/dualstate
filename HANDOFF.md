@@ -1,5 +1,9 @@
 # DualState V2 developer handoff
 
+The latest continuation is [PR #7](https://github.com/lucaomul/dualstate/pull/7). Home now pages through project reviews and shows feedback tied to the candidate commit. Reviewers can share revision-bound GitHub outcome counts in the team's Passport. The live browser can enforce a daily start limit across an organization's projects. Shay can integrate these independently through the existing API. [Handoff and contracts](docs/SHAY_INTEGRATION_HANDOFF.md)
+
+The application checkpoint passed 109 Vitest tests, 37 Chromium journeys, 37 hosted WebKit journeys and four local gVisor suites. GitHub, Supabase and model provider round trips in the two-user acceptance fixture use controlled identities and responses. The next release gate is a two-user staging run against the actual services and Shay's frontend. [Exact SHA and run links](docs/TEST_EXECUTION_RESULTS.md#cross-browser-verification-for-the-review-inbox)
+
 The Team view links confirmed features to actual source revisions, independent state ownership and Pip Coordinator work. [Feature map and API](docs/FEATURE_OWNERSHIP.md)
 
 Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](docs/ACCOUNT_CONTROLS.md)
