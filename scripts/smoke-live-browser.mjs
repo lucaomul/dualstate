@@ -23,6 +23,7 @@ try {
     root,
     token,
     webRoot: resolve('apps/web/dist'),
+    liveStartsPerDay: process.env.PLAYWRIGHT_CHROMIUM ? 3 : 2,
     liveBroker: { token: secret, port: Number(String(line).trim().split(' ')[1]) },
   });
   async function call(method, url, payload, status = 200, actor = token) {
@@ -85,6 +86,7 @@ try {
     await page.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), token);
     await page.goto(origin + '/#team?project=' + p.id);
     await page.getByLabel('Inspect a development state').selectOption(src);
+    await expect(page.getByText('Up to 3 interactive starts per UTC day', {exact:false})).toBeVisible();
     await page.getByRole('button', { name: 'Start interactive preview' }).click();
     const surface = page.getByRole('button', { name: 'Interactive application viewport' });
     await surface.waitFor({ timeout: 40000 });
@@ -101,8 +103,11 @@ try {
     await expect(page.getByText('No current Pip findings reference this file at revision', {exact:false})).toBeVisible();
     await page.getByRole('button', { name: 'Stop live browser' }).click();
     await expect(surface).toHaveCount(0);
+    await page.getByRole('button', { name: 'Start interactive preview' }).click();
+    await expect(page.getByRole('alert').filter({hasText: 'Daily interactive preview start limit reached'})).toBeVisible();
     console.log('Reference UI launched the sandbox, forwarded a click, inspected real JSX and stopped the session.');
   }
+  await call('POST', live, {revision: edit.revision}, 429);
   console.log(
     'Offline Chromium executed React, handled a real click, refreshed a committed change and opened the isolated candidate.',
   );

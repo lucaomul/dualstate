@@ -52,7 +52,7 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
   return <section className={'preview-frame' + (expanded ? ' expanded' : '')} aria-label={target.label + ' preview'}>
     <header><strong>{target.label}</strong><code title={target.revision}>{target.revision.slice(0, 8)}</code>
       <button aria-label={'Refresh ' + target.label + ' preview'} disabled={renderReact ? component.isFetching : report.isFetching} onClick={() => void (renderReact ? component.refetch() : report.refetch())}><RefreshCw size={15} /></button></header>
-    {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision}/>}
+    {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision} dailyLimit={runtime.data.liveStartsPerDay}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
     <div className="actions">
       {runtime.data?.reactRendererConfigured && <button aria-pressed={mode === 'react'}

@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Interactive preview allowance
+
+106 Vitest tests in 30 files and 36 Chromium journeys passed, with zero failures or skips. Lint, strict TypeScript and the production build passed. The API integration test sends concurrent starts against two real Git projects in one organization with one available dispatch, exercises a worker error, reopens the API and checks a separate project's allowance. A distinct gVisor run started Chromium, clicked a React component, applied a committed HMR update, rendered an integration candidate and exercised the daily allowance message in the reference UI. Run `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium node scripts/smoke-live-browser.mjs "$live_image"` with the pinned live image. [Configuration](LIVE_PREVIEW_RUNTIME.md#daily-interactive-start-allowance)
+
 ## Share verified provider evidence
 
 104 Vitest tests in 29 files and 36 Chromium journeys passed with zero failures or skips. Lint, strict TypeScript, the production build and the production dependency audit passed. Both the static and live versions of the two-user Git-to-Passport smoke passed. New coverage includes a real change in the inspected provider fixture between read and share, reader access to outcome counts, confirmed removal, candidate and project isolation, deduplication and expiry. The live fixture now locates the specific contract-to-consumer finding when several valid cross-state findings exist. [Reproduction commands](#reproduce-the-two-user-combined-react-preview-and-publication-journey)

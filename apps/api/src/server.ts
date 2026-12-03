@@ -108,6 +108,7 @@ function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
   previewBroker?: PreviewBroker;
   liveBroker?: PreviewBroker;
+  liveStartsPerDay?: number;
   builderKey?:string;
   providerTransport?:typeof fetch;
   supabase?: SupabaseAuth;
@@ -151,6 +152,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if(key.length<24 || [options.token,options.runner?.token,options.previewBroker?.token,options.builderKey].includes(key)) throw new Error('Configure a distinct secret for GitHub webhooks');
     webhookKeys.set(app.installationId,key);
   }
+  const liveStartsPerDay = z.number().int().min(1).max(100_000).optional().parse(options.liveStartsPerDay);
   const requestBudget = z.number().int().min(1).max(10_000).parse(options.requestsPerMinute ?? 600);
   const profile = options.runner && checkProfile.parse(options.runner.profile);
   await mkdir(options.root, { recursive: true, mode: 0o700 });
@@ -324,7 +326,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
       freeBytes: disk.bavail * disk.bsize, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen() };
   });
-  livePreviewRoutes(api,workspace,options.liveBroker,requireCurrentRole);
+  livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveStartsPerDay === undefined
+    ? undefined : {limit: liveStartsPerDay, organization: project => members.organizations.projectOrganization(project)});
   reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
   const builder = builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
     people: project => members.projectPeople(project),
@@ -696,7 +699,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     requireCurrentRole(req,project,'reader');
     const contributor=req.access!.admin || ['contributor','maintainer'].includes(req.access!.roles[project]);
     return {canRemoveSavedRender:req.access!.admin || req.access!.roles[project]==='maintainer',
-      ...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true}:{})};
+      ...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true,liveStartsPerDay}:{})};
   }
   for(const pathPrefix of previewPaths){
     const route='/api/projects/:project'+pathPrefix+'/application-preview';
@@ -1018,6 +1021,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
   }
   const api = await createApi({
+    liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
     liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
     previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
     builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,

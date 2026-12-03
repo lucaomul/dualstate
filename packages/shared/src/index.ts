@@ -201,7 +201,7 @@ export interface SharedDocument {
   people: WorkspacePresence[];
 }
 
-export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
+export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; liveStartsPerDay?:number; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
   | { runtime: null; status: 'unsupported' }
 );

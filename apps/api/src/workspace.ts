@@ -1,3 +1,4 @@
+import { PreviewStartBudget } from './preview-budget.ts';
 import {PublicationReceipts} from './publication-receipts.ts';
 import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -53,6 +54,7 @@ function publicIntegration({ resolutions, approvalIntent, approvalChecks, create
 }
 
 export class Workspace {
+  readonly previewStartBudget: PreviewStartBudget;
   readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
   private root: string;
@@ -94,6 +96,7 @@ export class Workspace {
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
 
     `);
+    this.previewStartBudget = new PreviewStartBudget(this.db);
     this.publicationReceipts=new PublicationReceipts(this.db);
   }
 
