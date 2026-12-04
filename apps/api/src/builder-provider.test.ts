@@ -63,3 +63,32 @@ it('rejects unfinished provider output before a replacement draft can be offered
     ),
   ).rejects.toThrow('incomplete');
 });
+
+it.each(['openai', 'openrouter', 'xai'] as const)('uses the %s bounded chat contract and withholds reasoning metadata', async provider => {
+  const credential = 'credential-fixture',
+    expectedOrigin = { openai: 'https://api.openai.com', openrouter: 'https://openrouter.ai', xai: 'https://api.x.ai' }[provider];
+  const visible: string[] = [];
+  const transport: typeof fetch = async (input, config) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe(expectedOrigin);
+    expect(url.pathname).toBe((provider === 'openrouter' ? '/api' : '') + '/v1/' +
+      (config?.method === 'GET' ? 'models' : 'chat/completions'));
+    expect(new Headers(config?.headers).get('authorization')).toBe('Bearer ' + credential);
+    expect(config?.redirect).toBe('error');
+    if (config?.method === 'GET') return Response.json({ data: [{ id: 'opaque-discovered-id' }] });
+    const body = JSON.parse(String(config?.body));
+    expect(body[provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']).toBe(2048);
+    return new Response('data: {"choices":[{"delta":{"reasoning_content":"private","content":"Visible"}}]}\n\n' +
+      'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  };
+  expect(await discoverModels(provider, credential, transport)).toEqual(['opaque-discovered-id']);
+  await streamChat(provider, credential, 'opaque-discovered-id', [{ role: 'user', content: 'Review' }],
+    AbortSignal.timeout(2000), text => visible.push(text), transport);
+  expect(visible).toEqual(['Visible']);
+});
+
+it('rejects a provider-requested tool action as an incomplete Builder response', async () => {
+  await expect(streamChat('xai', 'fixture', 'model', [], AbortSignal.timeout(1000), () => {},
+    async () => new Response('data: {"choices":[{"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')))
+    .rejects.toThrow('could not complete');
+});

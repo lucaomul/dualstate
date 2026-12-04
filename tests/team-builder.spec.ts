@@ -170,6 +170,7 @@ test('reviews a multi-file proposal, applies it once, and opens an exact-revisio
   const app = await createApi({
     root, token, webRoot: resolve('apps/web/dist'), builderKey: randomBytes(32).toString('base64'),
     providerTransport: async url => {
+      expect(new URL(String(url)).origin).toBe('https://api.x.ai');
       if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled-model' }] });
       const proposal = { changes: [
         { kind: 'update', path: 'index.html', content: '<!doctype html><h1>Updated together</h1>' },
@@ -192,6 +193,7 @@ test('reviews a multi-file proposal, applies it once, and opens an exact-revisio
     const room = await post(base + '/spaces', { state: state.id, revision: state.head, title: 'Review two changes', kind: 'assistant' });
     await page.addInitScript(key => sessionStorage.setItem('dualstate-token', key), token);
     await page.goto(origin + '/#builder?project=' + project.id + '&room=' + room.id);
+    await page.getByLabel('Provider', { exact: true }).selectOption('xai');
     await page.getByLabel('Personal API key').fill(randomBytes(24).toString('hex'));
     await page.getByRole('button', { name: 'Connect provider' }).click();
     await page.getByLabel('Request', { exact: true }).fill('Update and document the application.');

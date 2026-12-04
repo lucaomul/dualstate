@@ -2,13 +2,14 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { InputError } from './git.ts';
 
-export const providerNames = z.enum(['openai', 'openrouter', 'anthropic', 'gemini']);
+export const providerNames = z.enum(['openai', 'openrouter', 'anthropic', 'gemini', 'xai']);
 export type ProviderName = z.infer<typeof providerNames>;
 const origins: Record<ProviderName, string> = {
   openai: 'https://api.openai.com/v1',
   openrouter: 'https://openrouter.ai/api/v1',
   anthropic: 'https://api.anthropic.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
+  xai: 'https://api.x.ai/v1',
 };
 
 export class KeyVault {
@@ -109,7 +110,8 @@ export async function streamChat(
   const system = messages.find((m) => m.role === 'system')?.content;
   const conversation = messages.filter((m) => m.role === 'assistant' || m.role === 'user');
   let path = '/chat/completions',
-    body: object = { model, messages, stream: true, max_tokens: 2048 };
+    body: object = { model, messages, stream: true,
+      ...(provider === 'openai' ? { max_completion_tokens: 2048 } : { max_tokens: 2048 }) };
   if (provider === 'anthropic') {
     path = '/messages';
     body = { model, system, messages: conversation, stream: true, max_tokens: 2048 };
@@ -143,12 +145,12 @@ export async function streamChat(
         pending = pending.slice(end + 1);
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
-        if (data === '[DONE]' && (provider === 'openai' || provider === 'openrouter')) return;
+        if (data === '[DONE]' && (provider === 'openai' || provider === 'openrouter' || provider === 'xai')) return;
         const chunk = JSON.parse(data);
+        const reason = chunk.choices?.[0]?.finish_reason;
         if (
           chunk.error ||
-          chunk.choices?.[0]?.finish_reason === 'length' ||
-          chunk.choices?.[0]?.finish_reason === 'content_filter'
+          (reason && reason !== 'stop')
         )
           throw new InputError('Provider could not complete this response', 502);
         if (provider === 'anthropic') {

@@ -4,11 +4,17 @@ The requirement inventory tracks implementation, test evidence and remaining wor
 
 ## Backend work that can proceed locally
 
-1. Expand trusted Builder skills and model-specific controls. Atomic multi-file proposals now have an explicit acceptance gate and recoverable Git receipts. Extend proposal analysis, including additional rename patterns and multi-file checks before acceptance.
-2. Expand the isolated runner profiles and improve structured check artifacts, including per-test outcomes and durations. Extend source inspection to supported project layouts beyond the managed React entry. Add retention controls for preview artifacts and exact-revision history.
-3. Extend Intent Contracts beyond exact-file preservation to reviewed test-backed invariants. Organization-wide file preservation and independent review now retain their governing policy versions at approval. Broaden authenticated GitHub synchronization and repository connection lifecycle coverage. Add larger-repository and additional-language analysis evidence.
-4. Extend Pip's authorized job catalog beyond static analysis and isolated candidate-check dispatch. Expand notification settings and long-running task recovery. Validate memory, project revocation and cleanup on a multi-instance deployment.
-5. Extend organization billing to seat entitlements and resource meters beyond interactive preview starts. Stripe checkout and subscription reconciliation are implemented and need live test-mode validation. Extend identity erasure and portability to upstream records, artifacts and backups. Test restores, sustained collaboration load and runtime capacity.
+| Area | Remaining work |
+| --- | --- |
+| Atomic Builder changes | Extend the bounded text contract with reviewed case-only and chained renames, analysis of a complete proposed tree before acceptance, and recovery tooling for a worktree left dirty by host interruption before Git advances. |
+| Builder and BYOK | Expand trusted tools and model-specific capabilities without allowing repository content to grant permissions. Add wider authorized context and provider-specific usage evidence. |
+| Isolated runtime | Add reviewed dependency and framework profiles, structured per-test artifacts, and wider source provenance. Define retention and cleanup for application images, builds, and historical outputs. |
+| Future State and validation | Implement reusable test-backed Intent Contracts and additional state-combination evidence. Expand candidate retention and cross-project analysis under explicit sharing policy. |
+| Pip | Extend scheduled work beyond static analysis and isolated-check dispatch. Add authorization and cancellation boundaries per task type and strengthen crash recovery and notification delivery. |
+| Teams and identity | Expand organization/project lifecycle, upstream identity erasure and complete exports. Exercise grant revocation and collaborative editing at multi-instance scale. |
+| GitHub and integrations | Add webhook coverage for dynamically connected Apps and broader upstream history and synchronization. Design a provider-neutral capability registry after the scoped adapters. |
+| Commercial operations | Add seat entitlements, further resource meters and approved trial policy. Stripe checkout and subscription reconciliation are implemented and require hosted test-mode validation. |
+| Production infrastructure | Separate the Git writer from horizontally scaled clients, make job and event transport shared, and validate backup restoration, capacity and incident recovery. |
 
 ## External validation
 

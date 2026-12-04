@@ -263,3 +263,9 @@ The final local regression passed 120 Vitest cases across 34 files and 44 Chromi
 The standalone smoke initially caught a Node strip-only syntax error in newly added services. The services now use erasable syntax, the API TypeScript configuration enforces it, and importing the TypeScript server directly with Node passed.
 
 The gVisor check fixture passed success, intentional test failure, sandbox timeout and cancellation. The first acknowledgment was dropped to verify a single durable result despite retransmission. An expired container was recovered from the same runner scope, and an unrelated scope's container survived. Run `node scripts/smoke-runner.mjs <offline-image-id> --retry-result --recover-orphan --cancel --timeout` on a configured gVisor host.
+
+## Fifth BYOK adapter and final regression
+
+The final provider checkpoint passed lint, strict TypeScript, the production build, **124 Vitest cases across 34 files**, and **44 Chromium journeys**. The production dependency audit reported zero known vulnerabilities. The multi-file browser journey selected xAI, used a controlled models/chat transport, reviewed a diff, applied it once and opened the updated preview. Transport cases cover the OpenAI completion bound, xAI and OpenRouter endpoints, ignored reasoning metadata and rejection of unsupported tool-action responses. No live vendor credentials or paid requests were used.
+
+The isolated team run on the runner checkpoint passed with two signed clients, actual Git worktrees, both live states, the combined React candidate, frozen stable and the real offline check runner. Provider responses and the JWT issuer were controlled. Git publication went to a local remote.

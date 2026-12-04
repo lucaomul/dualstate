@@ -38,7 +38,7 @@ Start with the [review workbench walkthrough](docs/REVIEW_WORKBENCH.md) for orga
 | Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
 | Pip companion and Coordinator | Implemented and tested | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
 | Pip starter imagery and motion | Implemented and tested | Approved board archived unchanged. Ten supplied transparent head crops drive eleven moods, with CSS floating, blinking, pose transitions, and notification entrances. Full-body and final 3D assets remain pending. |
-| Personal BYOK providers | Implemented, requires live provider validation | OpenAI, OpenRouter, Anthropic and Gemini adapters, model discovery, streaming, cancellation, reviewed edits and daily caps. |
+| Personal BYOK providers | Implemented, requires live provider validation | OpenAI, OpenRouter, Anthropic, Gemini and xAI adapters, model discovery, streaming, cancellation, reviewed edits and daily caps. |
 
 ## Run the application
 

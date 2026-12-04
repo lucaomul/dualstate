@@ -280,6 +280,7 @@ export function Builder({
               <label>
                 Provider
                 <select
+                  aria-label="Provider"
                   value={provider}
                   onChange={(e) => {
                     setProvider(e.target.value);
@@ -290,6 +291,7 @@ export function Builder({
                   <option value="openrouter">OpenRouter</option>
                   <option value="anthropic">Anthropic</option>
                   <option value="gemini">Google Gemini</option>
+                  <option value="xai">xAI</option>
                 </select>
               </label>
               {connected ? (
