@@ -233,7 +233,7 @@ export interface SharedDocument {
 
 export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; liveStartsPerDay?:number; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
-  | { runtime: null; status: 'unsupported' }
+  | { runtime: null; status: 'unsupported'; manifestDiagnostic?: 'missing' | 'not_regular' | 'too_large' | 'invalid' | 'vite_not_declared' }
 );
 export interface ApplicationPreview {
   revision: string;

@@ -1300,8 +1300,7 @@ export class Workspace {
     const current = refs.get('refs/heads/main');
     if (!current) throw new InputError('Stable Git revision is unavailable', 409);
     const regular = files.filter(file => ['100644', '100755'].includes(file.mode));
-    const manifest = regular.find(file => file.path === 'package.json' && file.size <= 64 * 1024);
-    const text = manifest && await git(repo, 'cat-file', 'blob', manifest.oid);
+    const runtime = original.candidate ? await previewRuntime(repo, original.candidate, files) : null;
     const report = this.integration(project, id);
     const inputs = report.states.map(state => ({ state: state.id, revision: state.head,
       currentRevision: refs.get('refs/heads/' + branch(state.id)) ?? null, archived: this.archived(state.id),
@@ -1321,7 +1320,7 @@ export class Workspace {
         stoppedAt: report.conflictedState ?? null },
       changedFiles: impact?.changed ?? null, analysis,
       preview: { entry, staticHtml: !candidate ? 'no_candidate' : html ? 'entry_detected' : 'unavailable',
-        runtime: candidate ? previewRuntime(candidate, text, regular.some(file => file.path === 'package-lock.json')) : null },
+        runtime },
       reviews: report.reviews ?? [],
       approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null, peerReview: report.approved ? report.approvalReview : undefined },
       publication: report.publication ?? null,
@@ -1436,10 +1435,8 @@ export class Workspace {
   async applicationRuntime(project: string, target: PreviewRef, expectedRevision: string) {
     const revision = await this.previewRevision(project, target, expectedRevision);
     const repo = this.repo(project);
-    const files = (await tree(repo, revision, ['package.json', 'package-lock.json'])).filter(file => ['100644', '100755'].includes(file.mode));
-    const manifest = files.find(file => file.path === 'package.json');
-    const text = manifest && manifest.size <= 64 * 1024 ? await git(repo, 'cat-file', 'blob', manifest.oid) : undefined;
-    return previewRuntime(revision, text, files.some(file => file.path === 'package-lock.json'));
+    const files = await tree(repo, revision, ['package.json', 'package-lock.json']);
+    return previewRuntime(repo, revision, files);
   }
 
   async applicationPreview(project: string, target: PreviewRef, entry: string, expectedRevision?: string) {
