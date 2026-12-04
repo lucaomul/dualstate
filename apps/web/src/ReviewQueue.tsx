@@ -1,8 +1,20 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Project } from '../../../packages/shared/src/index';
-import type { ReviewQueueItem, ReviewQueuePage, ReviewQueueView } from '../../../packages/shared/src/review-queue';
+import type { ReviewQueueItem, ReviewQueuePage, ReviewQueueValidation, ReviewQueueView } from '../../../packages/shared/src/review-queue';
 import { api } from './api';
+
+const validationLabels: Record<ReviewQueueValidation, string> = {
+  no_candidate: 'Checks need a candidate',
+  unavailable: 'Isolated checks unavailable',
+  not_requested: 'Isolated checks not requested for this revision',
+  queued: 'Isolated checks queued',
+  running: 'Isolated checks running',
+  passed: 'Isolated checks passed for this revision',
+  failed: 'Isolated checks failed',
+  error: 'Isolated checks could not complete',
+  cancelled: 'Isolated checks cancelled',
+};
 
 export function ReviewQueue({project, identity, open}: {
   project: Project; identity: number; open: (id: string, conflicts: boolean) => void;
@@ -41,7 +53,9 @@ export function ReviewQueue({project, identity, open}: {
       {!results.data.items.length && <p className="muted">{view === 'open' ? 'No pending reviews' : 'No integrated candidates'} on this page.</p>}
       {results.data.items.map(item => <div className="review-summary" key={item.id}>
         <div><strong>{label(item)}</strong><small>{item.states.map(ref => project.states.find(s => s.id === ref.id)?.name ?? ref.head.slice(0,8)).join(' · ')}</small>
-          <small>{item.candidate ? 'Candidate ' + item.candidate.slice(0,8) : 'Base ' + item.stable.slice(0,8)}</small></div>
+          <small>{item.candidate ? 'Candidate ' + item.candidate.slice(0,8) : 'Base ' + item.stable.slice(0,8)}</small>
+          {item.validation && <small>{validationLabels[item.validation]}</small>}
+        </div>
         <button onClick={() => open(item.id, item.conflicts > 0)}>Open review</button>
       </div>)}
     </>}

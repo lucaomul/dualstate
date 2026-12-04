@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Review inbox check status
+
+Lint, TypeScript, the production build, all 109 Vitest tests and all 37 Chromium journeys passed. The pending inbox joins one page of reports with the configured check profile. API integration tests check the transition from not requested through running and failure to a passing rerun, then verify that the approved candidate leaves the pending view. The browser journey checks the unavailable state and the separate integrated history. The signed two-developer gVisor smoke again passed through React previews, a real candidate check, local Git publication and the Passport with controlled provider responses.
+
 ## Firefox mobile accessibility scan
 
 Two hosted Firefox runs at `7a1b24f` completed 36 of 37 journeys. Both crashed inside axe's partial-frame analysis on the first-run mobile page. The journey now asserts a single frame and audits the full document with axe's single-page mode. It retains the same WCAG tags and mobile navigation assertions. [Initial Firefox result](https://github.com/lucaomul/dualstate/actions/runs/47227564123)

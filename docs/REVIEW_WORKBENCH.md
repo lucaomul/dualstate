@@ -82,3 +82,6 @@ Home opens the project's pending reviews. Switch to **Integrated history** for h
 Each item contains report ID, stable base, candidate revision (nullable), state IDs and revisions, conflict count, whether a maintainer requested changes on that candidate, and compiler diagnostic count (nullable). The reference client compares the recorded revisions with the project's latest loaded Git heads to label stale inputs. The result is a read-only summary. All review, check, publication and integration actions keep their existing server-side revision and permission checks.
 
 [Desktop inbox with a real maintainer decision](screenshots/review/review-inbox.png) · [Measured SQLite read latency](PERFORMANCE_BASELINE.md#project-review-inbox-reads)
+
+
+Pending rows also include `validation` for the currently configured isolated-runner profile. Only a run for that row's exact candidate revision is eligible. The field distinguishes unavailable checks, no candidate, a run that has yet to be requested, and each actual worker status. Integrated history links to the original Passport for approval-time evidence. GitHub checks remain in the publication view.

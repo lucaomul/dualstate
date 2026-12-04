@@ -1,3 +1,7 @@
+import type { CandidateCheck } from './index.ts';
+
+export type ReviewQueueValidation = CandidateCheck['status'] | 'unavailable' | 'not_requested' | 'no_candidate';
+
 export type ReviewQueueView = 'open' | 'integrated';
 
 export interface ReviewQueueItem {
@@ -8,6 +12,7 @@ export interface ReviewQueueItem {
   conflicts: number;
   changesRequested: boolean;
   diagnostics: number | null;
+  validation?: ReviewQueueValidation;
 }
 
 export interface ReviewQueuePage {

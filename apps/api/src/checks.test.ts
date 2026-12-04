@@ -42,6 +42,7 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     const endpoint = base + '/integrations/' + report.id;
     const approve = () => inject('POST', endpoint + '/approve', { candidate: report.candidate });
     const passport = () => ok<IntegrationPassport>('GET', endpoint + '/passport');
+    const queue = () => ok<{ items: { id: string; validation?: string }[] }>('GET', base + '/review-queue');
     expect((await passport())).toMatchObject({ freshness: 'current', createdAt: expect.any(String),
       checks: { availability: 'not_requested', required: true, check: null },
       merge: { status: 'candidate', revision: report.candidate }, changedFiles: ['src/math.ts'],
@@ -50,12 +51,14 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('POST', '/runner/claim', { profile })).statusCode).toBe(401);
     expect((await inject('GET', '/projects', undefined, runnerHeaders)).statusCode).toBe(403);
     expect((await inject('POST', endpoint + '/checks', undefined, runnerHeaders)).statusCode).toBe(403);
+    expect((await queue()).items).toMatchObject([{id:report.id,validation:'not_requested'}]);
     const queued = await ok<CandidateCheck>('POST', endpoint + '/checks');
     expect((await ok<CandidateCheck>('POST', endpoint + '/checks')).id).toBe(queued.id);
     expect((await inject('POST', '/runner/claim', { profile: 'sha256:' + 'b'.repeat(64) }, runnerHeaders)).statusCode).toBe(409);
 
     const claimed = await ok<{ job: { id: string; lease: string } }>('POST', '/runner/claim', { profile }, runnerHeaders);
     expect(claimed.job.id).toBe(queued.id);
+    expect((await queue()).items).toMatchObject([{id:report.id,validation:'running'}]);
     const workerEndpoint = '/runner/jobs/' + queued.id;
     const leased = { ...runnerHeaders, 'x-dualstate-lease': claimed.job.lease };
     expect((await inject('GET', workerEndpoint + '/archive', undefined, runnerHeaders)).statusCode).toBe(400);
@@ -83,6 +86,7 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await approve()).statusCode).toBe(409);
     expect((await passport()).checks).toMatchObject({ availability: 'recorded',
       check: { revision: report.candidate, status: 'failed', outcome: 'test' } });
+    expect((await queue()).items).toMatchObject([{id:report.id,validation:'failed'}]);
     const failed = (await ok<PipSnapshot>('GET', base + '/pip')).findings.find(item => item.rule === 'check');
     expect(failed).toMatchObject({ severity: 'blocker', action: { kind: 'report', report: report.id },
       evidence: [expect.anything(), expect.objectContaining({ source: 'checks', revision: report.candidate })] });
@@ -98,7 +102,9 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect(againArchive.headers['x-content-sha256']).toBe(sha);
     await ok('POST', retryEndpoint + '/result', { outcome: 'passed', revision: report.candidate, checksum: sha }, retryHeaders);
     expect((await inject('POST', retryEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, retryHeaders)).statusCode).toBe(409);
+    expect((await queue()).items).toMatchObject([{id:report.id,validation:'passed'}]);
     expect((await approve()).statusCode).toBe(200);
+    expect((await queue()).items).toEqual([]);
     expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
     expect((await passport())).toMatchObject({ freshness: 'integrated',
       approval: { approved: true, decision: { revision: report.candidate }, checkEvidence: {

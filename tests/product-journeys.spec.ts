@@ -160,6 +160,7 @@ test('the review inbox tracks maintainer feedback, stale inputs and integrated h
   await page.goto('/#home?project=' + p.id);
   const inbox = page.getByRole('region',{name:'Integration review queue'});
   await expect(inbox.getByText('Maintainer requested changes')).toBeVisible();
+  await expect(inbox.getByText('Isolated checks unavailable')).toBeVisible();
   const captures = process.env.DUALSTATE_REVIEW_SCREENSHOTS;
   if (captures) {
     await mkdir(captures, {recursive:true});
@@ -172,6 +173,7 @@ test('the review inbox tracks maintainer feedback, stale inputs and integrated h
   await expect(inbox.getByText('Inputs changed · prepare a fresh candidate')).toBeVisible();
   await inbox.getByRole('button',{name:'Integrated history'}).click();
   await expect(inbox.getByText('Integrated into local stable')).toBeVisible();
+  await expect(inbox.getByText('Isolated checks unavailable')).toHaveCount(0);
   await expect(inbox.getByText('Candidate ' + second.candidate.slice(0,8))).toBeVisible();
   await inbox.getByRole('button',{name:'Open review',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(second.id));
