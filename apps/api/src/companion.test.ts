@@ -478,3 +478,42 @@ it.each(['revoked','expired','cancelled','complete'])('resumes one recurring occ
       .toBe(outcome === 'complete' ? 'complete' : outcome === 'cancelled' ? 'cancelled' : 'failed');
   } finally {store.db.close();}
 });
+
+it('filters the trusted task catalog, enforces selected-team grants despite other project access, and persists private preferences',async()=>{
+ const f=await session(),{call,a,b,admin}=f;
+ try{
+ const org='/organizations/'+(await call(a.token,'POST','/organizations',{name:'Scoped tasks'})).id;
+ const invitation=await call(a.token,'POST',org+'/invitations');await call(b.token,'POST','/organizations/join',{code:invitation.code});
+ const p=await call(a.token,'POST',org+'/projects',{name:'Team scheduling'}),base='/projects/'+p.id;
+ const team=(await call(a.token,'POST',org+'/teams',{name:'Platform'})).id;
+ const other=(await call(a.token,'POST',org+'/teams',{name:'Other project access'})).id;
+ for(const t of [team,other]){
+  await call(a.token,'PUT',org+'/teams/'+t+'/members',{actor:b.member.id,enabled:true});
+  await call(a.token,'PUT',org+'/teams/'+t+'/projects/'+p.id,{role:'contributor'});
+ }
+ const catalog=await call(b.token,'GET',base+'/pip/task-catalog');
+ expect(catalog.teams.map((row:{id:string})=>row.id).sort()).toEqual([team,other].sort());
+ expect(catalog.tasks.find((row:{kind:string})=>row.kind==='candidate_check').canSchedule).toBe(false);
+ const state=await call(b.token,'POST',base+'/states',{name:'Scoped state',owner:'Shay'});
+ const job={state:state.id,revision:state.head,delaySeconds:2};
+ const scoped=await call(b.token,'POST',base+'/pip/jobs',{...job,team,requestKey:'28f5b322-8cb7-4359-a47e-20b94365a021'});
+ await call(b.token,'POST',base+'/pip/jobs',{...job,requestKey:'28f5b322-8cb7-4359-a47e-20b94365a021'},409);
+ const projectJob=await call(b.token,'POST',base+'/pip/jobs',job);expect(projectJob.id).not.toBe(scoped.id);
+ await call(b.token,'POST',base+'/pip/jobs',{...job,team:'8b5d26f4-9f8c-4980-a71b-e56e8f4e8391'},403);
+ const db=new DatabaseSync(join(f.root,'companion.sqlite'));
+ const scopedGrant=JSON.parse(String(db.prepare('SELECT grant_json FROM companion_jobs WHERE id=?').get(scoped.id)?.grant_json));
+ const projectGrant=JSON.parse(String(db.prepare('SELECT grant_json FROM companion_jobs WHERE id=?').get(projectJob.id)?.grant_json));db.close();
+ expect(scopedGrant.epoch).toBe(projectGrant.epoch+':team:'+team); // A pre-upgrade worker fails closed.
+ await call(a.token,'PUT',org+'/teams/'+team+'/members',{actor:b.member.id,enabled:false});
+ await expect.poll(async()=>(await call(b.token,'GET',base+'/pip/jobs')).find((row:{id:string})=>row.id===scoped.id)?.detail,{timeout:10000}).toContain('revoked');
+ await expect.poll(async()=>(await call(b.token,'GET',base+'/pip/jobs')).find((row:{id:string})=>row.id===projectJob.id)?.status,{timeout:10000}).toBe('complete');
+ await call(b.token,'POST',base+'/pip/jobs/'+scoped.id+'/retry',{revision:state.head,confirm:true},403);
+ expect(await call(a.token,'GET',base+'/pip/jobs/'+scoped.id+'/history',undefined,404)).toBeDefined();
+ const route=base+'/pip/notifications';
+ await call(b.token,'PUT',route,{version:0,enabledKinds:[]});
+ await call(b.token,'PUT',route,{version:0,enabledKinds:['analysis']},409);
+ await call(b.token,'PUT',route,{version:1,enabledKinds:['shell']},400);
+ await f.restart();expect(await call(b.token,'GET',route)).toEqual({version:1,enabledKinds:[]});
+ expect((await call(admin,'GET',route)).enabledKinds).toHaveLength(3);
+ }finally{await f.close();}
+},30000);

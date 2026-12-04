@@ -1,3 +1,4 @@
+import { taskKinds } from './companion-notifications.ts';
 import { accountIdentity, personalScope } from './account-store.ts';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -67,13 +68,23 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
       epoch: principal.kind === 'local-admin' ? adminEpoch : members.sessionEpoch(actor),
     };
   }
+  function taskGrant(req:FastifyRequest,project:string,team?:string){
+    const result=grant(req);if(!team)return result;
+    if(!members.organizations.teamTaskAccess(project,team,result.actor))throw new InputError('Contributor access through the selected team is required',403);
+    result.team=team;
+    // Older workers compare these authority fields exactly and therefore reject team-bound grants.
+    if(result.kind==='supabase')result.issuer+=':team:'+team;else result.epoch+=':team:'+team;
+    return result;
+  }
   function allowed(g: WatchGrant, project: string) {
-    if (g.kind === 'local-admin') return !o.supabase && g.epoch === adminEpoch;
-    if (g.kind === 'local-member' && (o.supabase || !o.localToken || members.sessionEpoch(g.actor) !== g.epoch))
+    const suffix=g.team?':team:'+g.team:'';
+    if(g.team&&!members.organizations.teamTaskAccess(project,g.team,g.actor))return false;
+    if (g.kind === 'local-admin') return !o.supabase && g.epoch === adminEpoch+suffix;
+    if (g.kind === 'local-member' && (o.supabase || !o.localToken || members.sessionEpoch(g.actor)+suffix !== g.epoch))
       return false;
     if (g.kind === 'supabase') {
-      if (!o.supabase || g.issuer !== o.supabase.issuer || !g.subject) return false;
-      const identity = { issuer: g.issuer, subject: g.subject, expiresAt: g.expires };
+      if (!o.supabase || g.issuer !== o.supabase.issuer+suffix || !g.subject) return false;
+      const identity = { issuer: o.supabase.issuer, subject: g.subject, expiresAt: g.expires };
       if (o.supabase.isAdministrator(identity)) return g.actor === 'supabase:' + g.subject;
       if (members.findExternal(identity)?.id !== g.actor) return false;
     }
@@ -154,7 +165,7 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
   timer.unref();
   api.addHook('preClose', async () => {
     clearInterval(timer);
-    await processing;
+    jobs.stop();await processing;
   });
   const base = '/api/projects/:project/pip';
   const projectId = (req: FastifyRequest) => z.object({ project: id }).parse(req.params).project;
@@ -271,6 +282,31 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
     store.policy(p, owner(req), { start, end, snooze });
     return { start, end, snooze };
   });
+  api.get(base+'/task-catalog',req=>{
+    const project=projectId(req);o.requireRole(req,project,'reader');
+    const role=members.session(req.access!.actor).roles[project],canSchedule=req.access!.admin||role==='maintainer'||role==='contributor';
+    return {version:1,tasks:taskKinds.options.map(kind=>({kind,canSchedule:canSchedule&&(kind!=='candidate_check'||!!o.checks.profile),recurrence:kind==='candidate_review'})),teams:members.organizations.taskTeams(project,req.access!.actor.id)};
+  });
+  api.get(base+'/notifications',req=>store.notifications.get(projectId(req),owner(req)));
+  api.put(base+'/notifications',preference,req=>{
+    const input=z.object({version:z.number().int().nonnegative(),enabledKinds:z.array(taskKinds).max(3)}).strict().parse(req.body);
+    const result=store.notifications.set(projectId(req),owner(req),input.version,input.enabledKinds);o.taskChanged(req.access!.actor.id);return result;
+  });
+  api.post(base+'/jobs/:job/retry',async req=>{
+    const project=projectId(req),job=z.object({job:id}).parse(req.params).job;
+    const input=z.object({revision,confirm:z.literal(true)}).strict().parse(req.body);
+    o.requireRole(req,project,'contributor');const target=jobs.retryTarget(project,owner(req),job);
+    if(target.revision!==input.revision)throw new InputError('Task revision changed',409);
+    const retry=()=>{o.requireRole(req,project,'contributor');return jobs.retry(project,owner(req),job,input.revision,taskGrant(req,project,target.team));};
+    if(target.report)return workspace.dispatchCandidateCheck(project,target.report,input.revision,retry);
+    if((await workspace.analysisTarget(project,target.state)).revision!==input.revision)throw new InputError('Source revision changed',409);
+    return retry();
+  });
+  api.post(base+'/jobs/series/:series',req=>{
+    const project=projectId(req);o.requireRole(req,project,'contributor');
+    const input=z.object({revision,action:z.enum(['pause','resume','cancel']),confirm:z.literal(true)}).strict().parse(req.body);
+    return jobs.controlSeries(project,owner(req),z.object({series:id}).parse(req.params).series,input.revision,input.action,g=>allowed(g,project));
+  });
   api.get(base + '/jobs', (req) => jobs.list(projectId(req), owner(req)));
   api.get(base + '/jobs/:job/history', (req) =>
     jobs.history(projectId(req), owner(req), z.object({ job: id }).parse(req.params).job),
@@ -278,18 +314,19 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
   api.post(base + '/jobs', async (req) => {
     const p = projectId(req);
     const data = z
-      .object({ state: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0), requestKey: id.optional() })
+      .object({ state: id, revision, team:id.optional(), delaySeconds: z.number().int().min(0).max(86_399).default(0), requestKey: id.optional() })
       .strict()
       .parse(req.body);
     if ((await workspace.analysisTarget(p, data.state)).revision !== data.revision)
       throw new InputError('The selected revision changed', 409);
     o.requireRole(req, p, 'contributor');
-    return jobs.schedule(p, owner(req), data.state, data.revision, Date.now() + data.delaySeconds * 1000, grant(req), undefined, data.requestKey);
+    return jobs.schedule(p, owner(req), data.state, data.revision, Date.now() + data.delaySeconds * 1000, taskGrant(req,p,data.team), undefined, data.requestKey);
   });
   for (const kind of ['candidate_check', 'candidate_review'] as const) {
     api.post(base + '/jobs/' + kind.replace('_', '-'), async req => {
       const project = projectId(req);
-      const { report, revision: candidate, delaySeconds, requestKey, recurrence } = z.object({
+      const { report, revision: candidate, delaySeconds, requestKey, recurrence,team } = z.object({
+        team:id.optional(),
         recurrence: kind === 'candidate_review'
           ? z.object({ occurrences: z.number().int().min(2).max(8), intervalSeconds: z.number().int().min(60).max(86400) }).strict().optional()
           : z.never().optional(),
@@ -299,7 +336,7 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
       if (kind === 'candidate_check' && !profile) throw new InputError('An isolated check runner is not configured', 503);
       return workspace.dispatchCandidateCheck(project, report, candidate, () => {
         o.requireRole(req, project, 'contributor');
-        return jobs.schedule(project, owner(req), '', candidate, Date.now() + delaySeconds * 1000, grant(req),
+        return jobs.schedule(project, owner(req), '', candidate, Date.now() + delaySeconds * 1000, taskGrant(req,project,team),
           kind === 'candidate_check' ? { report, profile } : { report, kind }, requestKey, recurrence);
       });
     });

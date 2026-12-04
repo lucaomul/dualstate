@@ -167,6 +167,10 @@ test('quiet hours, scoped memories and a scheduled check can be managed from a n
     await page.goto(origin + '/#coordinator?project=' + project.id);
     await page.getByText('Briefing & memory', { exact: true }).click();
     await page.getByText('Briefing notifications', { exact: true }).click();
+    await page.getByText('Scheduled result notifications', {exact:true}).click();
+    await page.getByLabel('analysis results', {exact:true}).uncheck();
+    await page.getByRole('button',{name:'Save result notifications'}).click();
+    await expect.poll(async()=> (await (await page.request.get(origin+'/api/projects/'+project.id+'/pip/notifications',{headers})).json()).enabledKinds).toEqual(['candidate_check','candidate_review']);
     await page.getByLabel('Quiet from (UTC hour)').fill('21');
     await page.getByLabel('Until (UTC hour)').fill('8');
     await page.getByRole('button', { name: 'Save quiet hours' }).click();
@@ -184,6 +188,8 @@ test('quiet hours, scoped memories and a scheduled check can be managed from a n
     await page.getByText('Scheduled analysis', { exact: true }).click();
     await page.getByRole('button', { name: 'Schedule analysis' }).click();
     await expect(page.getByText('complete · Review state')).toBeVisible({ timeout: 15000 });
+    await page.getByText('Task execution history', {exact:true}).click();
+    await expect(page.locator('summary').filter({hasText:'Task execution history'}).locator('..').getByText(/· complete$/)).toBeVisible();
     await page.getByText('Pip preferences', { exact: true }).click();
     await page.getByLabel('Text-only companion').check();
     await expect(page.locator('.pip-character')).toHaveCount(0);
@@ -236,8 +242,13 @@ test('Pip schedules a revision-bound candidate check and opens the actual queue'
     await expect(pending).toBeVisible({timeout:12000});
     await pending.getByRole('button',{name:'Pause task'}).click();
     await expect(pending).toContainText('paused');
-    await pending.getByRole('button',{name:'Cancel scheduled review'}).click();
+    await pending.getByRole('button',{name:'Pause remaining series'}).click();
+    await expect(pending.getByRole('button',{name:'Resume remaining series'})).toBeVisible();
+    await pending.getByRole('button',{name:'Resume remaining series'}).click();
+    await expect(pending).toContainText('queued');
+    await pending.getByRole('button',{name:'Cancel remaining series'}).click();
     await expect(pending).toContainText('cancelled');
+    await expect(pending.getByRole('button',{name:'Retry this revision'})).toHaveCount(0);
     await page.getByRole('button', { name: 'Open candidate and checks' }).first().click();
     await expect(page.getByRole('region', { name: 'Isolated candidate checks' }).getByText('Queued', { exact: true })).toBeVisible();
   } finally {

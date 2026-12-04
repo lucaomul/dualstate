@@ -302,6 +302,16 @@ export class Organizations {
   isTeamMember(org: string, team: string, actor: string) {
     return this.hasSeat(org, actor) && !!this.one('SELECT 1 FROM team_people WHERE org=? AND team=? AND actor=?',org,team,actor);
   }
+  teamTaskAccess(project:string,team:string,actor:string) {
+    const org=this.projectOrganization(project);
+    return !!org&&this.isTeamMember(org,team,actor)&&['maintainer','contributor'].includes(String(this.one('SELECT role FROM team_grants WHERE org=? AND team=? AND project=?',org,team,project)?.role));
+  }
+  taskTeams(project:string,actor:string) {
+    const org=this.projectOrganization(project);if(!org||!this.hasSeat(org,actor))return [];
+    return this.db.prepare(`SELECT t.id,t.name FROM teams t JOIN team_people p ON p.org=t.org AND p.team=t.id
+      JOIN team_grants g ON g.org=t.org AND g.team=t.id WHERE t.org=? AND p.actor=? AND g.project=? AND g.role IN ('contributor','maintainer') ORDER BY t.name,t.id`)
+      .all(org,actor,project).map(row=>({id:String(row.id),name:String(row.name)}));
+  }
   teamProjects(org: string, team: string) {
     return this.db
       .prepare('SELECT project FROM team_grants WHERE org=? AND team=?')

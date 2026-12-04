@@ -99,7 +99,7 @@ export default function PersonalAccount({
           <details>
             <summary>Download account data</summary>
             <p>
-              Download your profile, memberships, project roles, pending ownership transfers, briefing preferences, personal Pip memories, connected provider names
+              Download your profile, memberships, project roles, pending ownership transfers, briefing and task notification preferences, personal Pip memories, connected provider names
               and current Builder usage as JSON.
             </p>
             <button disabled={busy} onClick={() => void act(download)}>

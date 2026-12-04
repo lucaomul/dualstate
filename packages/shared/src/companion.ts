@@ -33,7 +33,13 @@ export interface Briefing {
   through: { event: number; activity: number };
   more: boolean;
 }
+export type CompanionTaskKind='analysis'|'candidate_check'|'candidate_review';
+export interface CompanionNotificationPolicy {version:number;enabledKinds:CompanionTaskKind[]}
+export interface CompanionTaskCatalog {version:number;tasks:{kind:CompanionTaskKind;canSchedule:boolean;recurrence:boolean}[];teams:{id:string;name:string}[]}
 export interface CompanionJob {
+  team?:string|null;
+  authorizationExpires?:number;
+  seriesStatus?:'active'|'paused'|'cancelled';
   id: string;
   state: string;
   revision: string;

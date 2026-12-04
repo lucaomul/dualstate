@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CompanionJob } from '../../../packages/shared/src/companion.ts';
 import { InputError } from './git.ts';
+import { CompanionNotifications } from './companion-notifications.ts';
 
 export interface WatchGrant {
   kind: 'supabase' | 'local-member' | 'local-admin';
@@ -10,6 +11,7 @@ export interface WatchGrant {
   issuer?: string;
   subject?: string;
   epoch?: string;
+  team?:string;
 }
 interface JobRow extends CompanionJob {
   project: string;
@@ -25,6 +27,7 @@ type Execute = (
 export class CompanionJobs {
   private db: DatabaseSync;
   private running?: { id: string; abort: AbortController };
+  private stopped=false;
   private now: () => number;
 
   constructor(db: DatabaseSync, now = Date.now) {
@@ -36,7 +39,8 @@ export class CompanionJobs {
       CREATE INDEX IF NOT EXISTS job_due ON companion_jobs(status,due);
       CREATE INDEX IF NOT EXISTS job_owner ON companion_jobs(project,owner,updated);
       CREATE TABLE IF NOT EXISTS job_history(seq INTEGER PRIMARY KEY, job TEXT,at INTEGER, status TEXT);
-      CREATE INDEX IF NOT EXISTS job_history_id ON job_history(job,seq);`);
+      CREATE INDEX IF NOT EXISTS job_history_id ON job_history(job,seq);
+      CREATE TABLE IF NOT EXISTS companion_series_control(series TEXT PRIMARY KEY,project TEXT,owner TEXT,state TEXT NOT NULL,updated INTEGER NOT NULL);`);
     const columns = db.prepare('PRAGMA table_info(companion_jobs)').all();
     for (const column of ['report', 'profile', 'check_id', 'kind', 'request_key', 'series']) {
       if (!columns.some(field => field.name === column)) db.exec('ALTER TABLE companion_jobs ADD COLUMN ' + column + ' TEXT');
@@ -46,8 +50,8 @@ export class CompanionJobs {
     }
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS companion_request_key ON companion_jobs(project,owner,request_key)');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_occurrence ON companion_jobs(series,occurrence)');
-    for (const row of this.db.prepare("SELECT id,attempts FROM companion_jobs WHERE status='running'").all())
-      this.change(String(row.id), Number(row.attempts) < 3 ? 'queued' : 'failed', 'Interrupted during service restart');
+    for (const row of this.db.prepare("SELECT id,attempts,series FROM companion_jobs WHERE status='running'").all())
+      this.change(String(row.id), Number(row.attempts) < 3 ? (row.series&&db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(row.series)?.state==='paused'?'paused':'queued') : 'failed', 'Interrupted during service restart');
   }
   private atomic<T>(action: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
@@ -62,8 +66,16 @@ export class CompanionJobs {
     const now = this.now();
     const updated=this.db.prepare('UPDATE companion_jobs SET status=?,detail=?,updated=? WHERE id=?').run(status, detail, now, id);
     if (!updated.changes) return;
-    this.db.prepare('INSERT INTO job_history(job,at,status) VALUES(?,?,?)').run(id, now, status);
+    this.record(id,status);
   }
+  private record(id:string,status:string){
+    this.db.prepare('INSERT INTO job_history(job,at,status) VALUES(?,?,?)').run(id,this.now(),status);
+    this.db.prepare('DELETE FROM job_history WHERE job=? AND seq NOT IN (SELECT seq FROM job_history WHERE job=? ORDER BY seq DESC LIMIT 100)').run(id,id);
+  }
+  private capacity(project:string,owner:string){
+    if(Number(this.db.prepare("SELECT count(*) n FROM companion_jobs WHERE status IN ('queued','running','paused') AND (owner=? OR project=?)").get(owner,project)?.n)>=12||Number(this.db.prepare("SELECT count(*) n FROM companion_jobs WHERE status IN ('queued','running','paused')").get()?.n)>=100)throw new InputError('Pip’s scheduled job queue is full',429);
+  }
+  stop(){this.stopped=true;this.running?.abort.abort(new InputError('Worker stopping. Retry after service restart.',503));}
   schedule(project: string, owner: string, state: string, revision: string, due: number, grant: WatchGrant,
     candidate?: { report: string; profile?: string; kind?: 'candidate_review' }, requestKey?: string,
     recurrence?: { occurrences: number; intervalSeconds: number }) {
@@ -74,35 +86,24 @@ export class CompanionJobs {
     return this.atomic(() => {
       const kind = candidate?.kind ?? (candidate ? 'candidate_check' : 'analysis');
       if (requestKey) {
-        const previous = this.db.prepare('SELECT id,state,revision,report,kind,profile,occurrences,intervalSeconds FROM companion_jobs WHERE project=? AND owner=? AND request_key=?')
+        const previous = this.db.prepare("SELECT id,state,revision,report,kind,profile,occurrences,intervalSeconds,json_extract(grant_json,'$.team') AS team FROM companion_jobs WHERE project=? AND owner=? AND request_key=?")
           .get(project, owner, requestKey);
         if (previous) {
           if (previous.state !== state || previous.revision !== revision || previous.report !== (candidate?.report ?? null) ||
               previous.profile !== (candidate?.profile ?? null) || previous.kind !== kind ||
-              previous.occurrences !== (recurrence?.occurrences ?? null) || previous.intervalSeconds !== (recurrence?.intervalSeconds ?? null))
+              previous.team !== (grant.team??null) || previous.occurrences !== (recurrence?.occurrences ?? null) || previous.intervalSeconds !== (recurrence?.intervalSeconds ?? null))
             throw new InputError('This request has already scheduled different work', 409);
           return { id: String(previous.id) };
         }
       }
       const existing = this.db
         .prepare(
-          "SELECT id FROM companion_jobs WHERE project=? AND owner=? AND state=? AND revision=? AND report IS ? AND profile IS ? AND coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END)=? AND occurrences IS ? AND intervalSeconds IS ? AND status IN ('queued','running','paused')",
+          "SELECT id FROM companion_jobs WHERE project=? AND owner=? AND state=? AND revision=? AND report IS ? AND profile IS ? AND coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END)=? AND occurrences IS ? AND intervalSeconds IS ? AND json_extract(grant_json,'$.team') IS ? AND status IN ('queued','running','paused')",
         )
-        .get(project, owner, state, revision, candidate?.report ?? null, candidate?.profile ?? null, kind, recurrence?.occurrences ?? null, recurrence?.intervalSeconds ?? null);
+        .get(project, owner, state, revision, candidate?.report ?? null, candidate?.profile ?? null, kind, recurrence?.occurrences ?? null, recurrence?.intervalSeconds ?? null,grant.team??null);
       if (existing && !requestKey) return { id: String(existing.id) };
       if (due + (recurrence ? (recurrence.occurrences - 1) * recurrence.intervalSeconds * 1000 : 0) >= grant.expires) throw new InputError('The session grant expires before the requested check', 409);
-      if (
-        Number(
-          this.db
-            .prepare(
-              "SELECT count(*) n FROM companion_jobs WHERE status IN ('queued','running','paused') AND (owner=? OR project=?)",
-            )
-            .get(owner, project)?.n,
-        ) >= 12 ||
-        Number(this.db.prepare("SELECT count(*) n FROM companion_jobs WHERE status IN ('queued','running','paused')").get()?.n) >=
-          100
-      )
-        throw new InputError('Pip’s scheduled job queue is full', 429);
+      this.capacity(project,owner);
       const id = randomUUID();
       this.db
         .prepare(`INSERT INTO companion_jobs(id,project,owner,state,revision,due,updated,attempts,status,detail,analysis,grant_json,report,profile,kind,request_key)
@@ -117,14 +118,14 @@ export class CompanionJobs {
   list(project: string, owner: string): CompanionJob[] {
     return this.db
       .prepare(
-        'SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id,kind,notified_at,acknowledged_at,series,occurrence,occurrences,intervalSeconds FROM companion_jobs WHERE project=? AND owner=? ORDER BY updated DESC,rowid DESC LIMIT 50',
+        `SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id,kind,notified_at,acknowledged_at,series,occurrence,occurrences,intervalSeconds, json_extract(grant_json,'$.team') AS team,json_extract(grant_json,'$.expires') AS authorizationExpires, coalesce((SELECT state FROM companion_series_control c WHERE c.series=companion_jobs.series),'active') AS seriesStatus FROM companion_jobs WHERE project=? AND owner=? ORDER BY CASE WHEN status IN ('queued','running','paused') THEN 0 ELSE 1 END,updated DESC,rowid DESC LIMIT 50`,
       )
       .all(project, owner)
       .map(
         ({ report, check_id, kind, notified_at, acknowledged_at, series, occurrence, occurrences, intervalSeconds, ...row }) =>
           ({ ...row, analysis: row.analysis ? JSON.parse(String(row.analysis)) : null,
             ...(series && {series, occurrence, occurrences, intervalSeconds}),
-            ...(report && { kind: kind ?? 'candidate_check', report, checkId: check_id || undefined }),
+            kind:kind??(report?'candidate_check':'analysis'),...(report && {report, checkId: check_id || undefined }),
             ...(notified_at !== null && { notifiedAt: Number(notified_at) }),
             ...(acknowledged_at !== null && { acknowledgedAt: Number(acknowledged_at) }) }) as unknown as CompanionJob,
       );
@@ -132,9 +133,9 @@ export class CompanionJobs {
   history(project: string, owner: string, id: string) {
     return this.db
       .prepare(
-        'SELECT h.at,h.status FROM job_history h JOIN companion_jobs j ON j.id=h.job WHERE j.project=? AND j.owner=? AND j.id=? ORDER BY h.seq',
+        'SELECT h.at,h.status FROM job_history h JOIN companion_jobs j ON j.id=h.job WHERE j.project=? AND j.owner=? AND j.id=? ORDER BY h.seq DESC LIMIT 100',
       )
-      .all(project, owner, id);
+      .all(project, owner, id).reverse();
   }
   cancel(project: string, owner: string, id: string) {
     if (
@@ -148,9 +149,10 @@ export class CompanionJobs {
   }
   pause(project: string, owner: string, id: string, paused: boolean) {
     this.atomic(() => {
-      const prior = this.db.prepare('SELECT status,grant_json FROM companion_jobs WHERE project=? AND owner=? AND id=?')
+      const prior = this.db.prepare('SELECT status,grant_json,series FROM companion_jobs WHERE project=? AND owner=? AND id=?')
         .get(project, owner, id);
       if (!prior || !['queued','paused'].includes(String(prior.status))) throw new InputError('Pending task not found', 404);
+      if(!paused&&prior.series&&this.db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(prior.series)?.state==='paused')throw new InputError('Resume the series before resuming an occurrence',409);
       if (!paused && (JSON.parse(String(prior.grant_json)) as WatchGrant).expires <= this.now())
         throw new InputError('The original task authorization has expired', 409);
       const status = paused ? 'paused' : 'queued';
@@ -158,15 +160,50 @@ export class CompanionJobs {
     });
   }
 
+  retryTarget(project:string,owner:string,id:string){
+    const row=this.db.prepare('SELECT * FROM companion_jobs WHERE project=? AND owner=? AND id=?').get(project,owner,id) as unknown as JobRow|undefined;
+    if(!row)throw new InputError('Task not found',404);
+    return {state:row.state,revision:row.revision,report:row.report,team:(JSON.parse(row.grant_json) as WatchGrant).team};
+  }
+  retry(project:string,owner:string,id:string,revision:string,grant:WatchGrant){return this.atomic(()=>{
+    const row=this.db.prepare('SELECT * FROM companion_jobs WHERE project=? AND owner=? AND id=?').get(project,owner,id) as unknown as JobRow|undefined;
+    if(!row)throw new InputError('Task not found',404);
+    if(!['failed','cancelled'].includes(row.status)||row.attempts>=3||row.revision!==revision)throw new InputError('Task retry is unavailable or stale',409);
+    const prior=JSON.parse(row.grant_json) as WatchGrant;
+    if(prior.actor!==grant.actor||prior.team!==grant.team)throw new InputError('Retry cannot change task ownership or scope',403);
+    if(row.series&&['paused','cancelled'].includes(String(this.db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(row.series)?.state)))throw new InputError('The series is paused or cancelled. Review its controls before retrying.',409);
+    if(this.now()+((row.occurrences??1)-(row.occurrence??1))*(row.intervalSeconds??0)*1000>=grant.expires)throw new InputError('Authorization expires before the remaining task occurrences',409);
+    this.capacity(project,owner);
+    this.db.prepare('UPDATE companion_jobs SET grant_json=?,due=?,notified_at=NULL,acknowledged_at=NULL WHERE id=?').run(JSON.stringify(grant),this.now(),id);
+    this.change(id,'queued','Explicit retry requested by its owner');return {id,status:'queued'};
+  });}
+  controlSeries(project:string,owner:string,series:string,revision:string,action:'pause'|'resume'|'cancel',allowed:(g:WatchGrant)=>boolean){
+    const ids=this.atomic(()=>{
+      const rows=this.db.prepare("SELECT * FROM companion_jobs WHERE project=? AND owner=? AND series=? AND status IN ('queued','paused','running')").all(project,owner,series) as unknown as JobRow[];
+      if(!rows.length)throw new InputError('Pending series not found',404);
+      if(rows.some(row=>row.revision!==revision))throw new InputError('Series revision changed',409);
+      if(action==='resume'&&rows.some(row=>{const grant=JSON.parse(row.grant_json) as WatchGrant;return grant.expires<=this.now()||!allowed(grant);}))throw new InputError('Series authorization expired or was revoked',403);
+      const state=action==='resume'?'active':action==='pause'?'paused':'cancelled';
+      this.db.prepare('INSERT INTO companion_series_control VALUES(?,?,?,?,?) ON CONFLICT(series) DO UPDATE SET state=excluded.state,updated=excluded.updated').run(series,project,owner,state,this.now());
+      for(const row of rows)if(action==='cancel'||row.status!=='running')this.change(row.id,action==='cancel'?'cancelled':action==='pause'?'paused':'queued','Owner changed the remaining series: '+state);
+      this.record(series,'series_'+state);return rows.map(row=>row.id);
+    });
+    if(action==='cancel'&&this.running&&ids.includes(this.running.id))this.running.abort.abort();
+    return {series,action};
+  }
   briefing(project: string, owner: string, quiet: boolean) {
     if (quiet) return [];
+    const selected=new CompanionNotifications(this.db).get(project,owner).enabledKinds;
+    if(!selected.length)return [];
+    const mask=selected.map(()=>'?').join(',');
     return this.atomic(() => {
       this.db.prepare(`UPDATE companion_jobs SET notified_at=?
         WHERE id IN (SELECT id FROM companion_jobs WHERE project=? AND owner=? AND notified_at IS NULL
-          AND status IN ('complete','failed') ORDER BY updated DESC LIMIT 20)`).run(this.now(), project, owner);
+          AND coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END) IN (${mask})
+          AND status IN ('complete','failed') ORDER BY updated DESC LIMIT 20)`).run(this.now(), project, owner,...selected);
       return this.db.prepare(`SELECT id,detail,status,revision,report,notified_at AS notifiedAt FROM companion_jobs
-        WHERE project=? AND owner=? AND notified_at IS NOT NULL AND acknowledged_at IS NULL
-        ORDER BY updated DESC LIMIT 20`).all(project, owner) as unknown as
+        WHERE project=? AND owner=? AND notified_at IS NOT NULL AND acknowledged_at IS NULL AND coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END) IN (${mask})
+        ORDER BY updated DESC LIMIT 20`).all(project, owner,...selected) as unknown as
           Pick<CompanionJob, 'id' | 'detail' | 'status' | 'revision' | 'report' | 'notifiedAt'>[];
     });
   }
@@ -183,10 +220,10 @@ export class CompanionJobs {
       .run(this.now() - 30 * 86_400_000);
     for (const row of this.db.prepare("SELECT id FROM companion_jobs WHERE status='paused' AND json_extract(grant_json,'$.expires')<=?").all(this.now()))
       this.atomic(() => this.change(String(row.id), 'failed', 'Task authorization expired while paused'));
-    this.db.exec('DELETE FROM job_history WHERE job NOT IN (SELECT id FROM companion_jobs)');
+    this.db.exec('DELETE FROM job_history WHERE job NOT IN (SELECT id FROM companion_jobs);DELETE FROM companion_series_control WHERE series NOT IN (SELECT series FROM companion_jobs WHERE series IS NOT NULL)');
   }
   async tick(allowed: (grant: WatchGrant, project: string) => boolean, execute: Execute, notify?: (actor: string) => void) {
-    if (this.running) return;
+    if (this.running||this.stopped) return;
     const row = this.atomic(() => {
       const next = this.db.prepare(`UPDATE companion_jobs SET attempts=attempts+1
         WHERE id=(SELECT id FROM companion_jobs WHERE due<=? AND status='queued' ORDER BY due,rowid LIMIT 1)
@@ -200,6 +237,7 @@ export class CompanionJobs {
     this.running = { id: row.id, abort };
     const grant: WatchGrant = JSON.parse(row.grant_json);
     const check = () => {
+      abort.signal.throwIfAborted();
       if (this.now() >= deadline) throw new InputError('Scheduled check timed out', 408);
       if (grant.expires <= this.now() || !allowed(grant, row.project))
         throw new InputError('The task authorization expired or was revoked', 403);
@@ -212,16 +250,19 @@ export class CompanionJobs {
         abort.abort(issue);
       }
     }, 200);
+    let onAbort=()=>{};
+    const interrupted=new Promise<never>((_,reject)=>{onAbort=()=>reject(abort.signal.reason);abort.signal.addEventListener('abort',onAbort,{once:true});});
     try {
       check();
-      const result = await execute(row, abort.signal, check);
+      const result = await Promise.race([execute(row, abort.signal, check),interrupted]);
       check();
       this.atomic(() => {
         this.db
           .prepare('UPDATE companion_jobs SET analysis=?,check_id=? WHERE id=?')
           .run(JSON.stringify(result.diagnostics), result.checkId ?? null, row.id);
         this.change(row.id, 'complete', result.summary);
-        if (row.series && row.occurrence! < row.occurrences!) {
+        const seriesState=row.series?this.db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(row.series)?.state:undefined;
+        if (row.series && row.occurrence! < row.occurrences!&&seriesState!=='cancelled') {
           const next = randomUUID();
           // Completion and its sole successor commit together. Downtime never causes catch-up bursts.
           this.db.prepare(`INSERT INTO companion_jobs(id, project, owner, state, revision, due, updated, attempts, status, detail,
@@ -229,7 +270,7 @@ export class CompanionJobs {
             SELECT ?, project, owner, state, revision, ?, ?, 0, 'queued', '', grant_json, report, kind, series,
             occurrence+1, occurrences, intervalSeconds FROM companion_jobs WHERE id=? AND kind='candidate_review'`)
             .run(next, this.now() + row.intervalSeconds! * 1000, this.now(), row.id);
-          this.change(next, 'queued', 'Waiting for next review');
+          this.change(next,seriesState==='paused'?'paused':'queued',seriesState==='paused'?'Remaining series paused by its owner':'Waiting for next review');
         }
       });
     } catch (issue) {
@@ -238,7 +279,8 @@ export class CompanionJobs {
       if (failure instanceof InputError && [408, 429, 503].includes(failure.statusCode) && row.attempts < 3 &&
           this.now() + 1000 * 2 ** row.attempts < grant.expires) {
         this.atomic(() => {
-          this.change(row.id, 'queued', 'Worker temporarily unavailable. Retrying shortly.');
+          const paused=row.series&&this.db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(row.series)?.state==='paused';
+          this.change(row.id, paused?'paused':'queued', 'Worker temporarily unavailable. Retrying shortly.');
           this.db.prepare('UPDATE companion_jobs SET due=? WHERE id=?').run(this.now() + 1000 * 2 ** row.attempts, row.id);
         });
       } else
@@ -249,6 +291,7 @@ export class CompanionJobs {
         ));
     } finally {
       clearInterval(guard);
+      abort.signal.removeEventListener('abort',onAbort);
       this.running = undefined;
     }
     const status = this.db.prepare('SELECT status FROM companion_jobs WHERE id=?').get(row.id)?.status;

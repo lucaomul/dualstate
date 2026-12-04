@@ -94,6 +94,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       version: 1,
       exportedAt: new Date().toISOString(),
       ...store.export(actor),
+      ...companion.notifications.export(scope),
       briefingPreferences: preferences.slice(0, 100),
       briefingPreferencesTruncated: preferences.length > 100,
       personalMemories: companion.memories('personal', personalScope(identity)),
