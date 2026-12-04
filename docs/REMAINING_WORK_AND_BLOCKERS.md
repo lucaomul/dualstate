@@ -12,7 +12,7 @@ The requirement inventory tracks implementation, test evidence and remaining wor
 | Future State and validation | Implement reusable test-backed Intent Contracts and additional state-combination evidence. Expand candidate retention and cross-project analysis under explicit sharing policy. |
 | Pip | Extend scheduled work beyond static analysis and isolated-check dispatch. Add authorization and cancellation boundaries per task type and strengthen crash recovery and notification delivery. |
 | Teams and identity | Expand organization/project lifecycle, upstream identity erasure and complete exports. Exercise grant revocation and collaborative editing at multi-instance scale. |
-| GitHub and integrations | Add webhook coverage for dynamically connected Apps and broader upstream history and synchronization. Design a provider-neutral capability registry after the scoped adapters. |
+| GitHub and integrations | Dynamic App webhooks, durable revocation/reactivation, branch-deletion observations and a trusted GitHub/Vercel capability registry are implemented. Validate live protected repositories and accounts; broader history scale and additional provider adapters remain open. |
 | Commercial operations | Add seat entitlements, further resource meters and approved trial policy. Stripe checkout and subscription reconciliation are implemented and require hosted test-mode validation. |
 | Production infrastructure | Separate the Git writer from horizontally scaled clients, make job and event transport shared, and validate backup restoration, capacity and incident recovery. |
 

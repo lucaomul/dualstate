@@ -100,3 +100,19 @@ The profile writes per-step logs, Chromium JSON and failed traces, and `summary.
 Success requires all requested steps exit zero and full summary PASSED, zero unexpected/flaky browser cases, no unexplained retained fixture containers, and exact candidate/image provenance. An expected failure/timeout/cancellation scenario counts as successful only when the smoke's assertions pass. Any unexecuted check remains PENDING. Record storage-blocked live-browser, Vue, Svelte and simultaneous-preview workflows exactly as **ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER**. Never classify them as application failures or passes.
 
 Report results on PR #8 with exact A/B/candidate/tree, runner specification and storage peak, immutable images, command/exit-code table, browser counts, artifact location/checksums and failed traces or blockers. Keep the PR draft and unmerged until combined verification and review finish. Hosted Supabase, vendor BYOK, GitHub protection/revocation, Vercel and Stripe tests still need authorized staging access. Shay's production frontend remains separate and unchanged.
+
+## After the authorized development consolidation
+
+PR #8 merged normally at `86448a2d626e30e8db6781bf651eb502dcd5abf0` with the exact original A/B parents. The verified tree was `760462408566655ae95e1f3557e927e6b58c74e8`. Later Batch 05 commits continue on `feat/dualstate-account-controls`; use the exact final reviewed SHA recorded in the batch report, not a moving branch name. To validate unified development directly later:
+
+```bash
+# Set this to the exact SHA from the development review report.
+: "${DUALSTATE_UNIFIED_REVISION:?Set the exact reviewed unified development SHA}"
+git fetch origin "$DUALSTATE_UNIFIED_REVISION"
+git worktree add --detach ../dualstate-unified-review "$DUALSTATE_UNIFIED_REVISION"
+cd ../dualstate-unified-review
+npm ci
+PLAYWRIGHT_CHROMIUM=/usr/bin/chromium DUALSTATE_VALIDATION_OUTPUT="$PWD/../unified-evidence" npm run validate:full
+```
+
+The original two-head recovery script remains available to reproduce historical evidence. Development consolidation does not remove any pending live workflow or permit a production release.

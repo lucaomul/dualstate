@@ -1,3 +1,4 @@
+import { builtinIntegrationCapabilities } from './integration-capabilities.ts';
 import { agentToolRoutes } from './agent-tools.ts';
 import { evaluateTestIntents, testIntentSchema } from './test-intents.ts';
 import type { TestIntentEvidence, TestIntentResult } from '../../../packages/shared/src/intent-policy.ts';
@@ -172,9 +173,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
   for(const app of installations) {
     const key=app===options.github ? options.githubWebhookSecret : app.webhookSecret;
     if(key===undefined) continue;
-    if(key.length<24 || [options.token,options.runner?.token,options.previewBroker?.token,options.builderKey].includes(key)) throw new Error('Configure a distinct secret for GitHub webhooks');
+    if(key.length<24 || [options.token,options.runner?.token,options.previewBroker?.token,options.liveBroker?.token,options.builderKey].includes(key)) throw new Error('Configure a distinct secret for GitHub webhooks');
     webhookKeys.set(app.installationId,key);
   }
+  const connectWebhook=options.githubConnect?.webhookSecret;
+  if(connectWebhook!==undefined&&(connectWebhook.length<24||[options.token,options.runner?.token,options.previewBroker?.token,options.liveBroker?.token,options.builderKey].includes(connectWebhook)))throw new Error('Configure a distinct secret for self-service GitHub webhooks');
+  const webhookEnabled=!!(webhookKeys.size||connectWebhook);
   const liveStartsPerDay = z.number().int().min(1).max(100_000).optional().parse(options.liveStartsPerDay);
   const requestBudget = z.number().int().min(1).max(10_000).parse(options.requestsPerMinute ?? 600);
   const profile = options.runner && checkProfile.parse(options.runner.profile);
@@ -252,7 +256,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       throw new InputError('Unauthenticated workspace access is restricted to loopback hostnames', 403);
     }
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new InputError('Cross-site API requests are disabled', 403);
-    if (request.routeOptions.url === githubWebhookRoute && webhookKeys.size) return;
+    if (request.routeOptions.url === githubWebhookRoute && webhookEnabled) return;
     if (request.routeOptions.url === stripeWebhookRoute && billing) return;
     if ((request.routeOptions.config as { runner?: boolean }).runner) {
       const expected = options.runner?.token;
@@ -537,7 +541,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if(org){
       members.organizations.owner(org,request.access!.actor.id);
       requireCurrentRole(request,project,'maintainer');
-      app=connections.get(org);
+      app=connections.get(org,allowBlocked);
       if(!app) throw new InputError('Organization installation unavailable',409);
     } else app=github(request.access);
     const link = workspace.githubLink(project);
@@ -548,21 +552,32 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.get(githubRoute + '/capabilities', request => {
     const { project } = projectParams.parse(request.params);
     const org = members.organizations.projectOrganization(project);
-    const actor = request.access!;
+    const actor=auth.access(request.principal!);if(!actor)throw new InputError('Workspace session expired',401);
     const permitted = org ? members.organizations.isOwner(org, actor.actor.id) && (actor.admin || actor.roles[project] === 'maintainer') : actor.admin;
-    const app = org ? connections.get(org) : options.github;
+    const app = org ? connections.get(org,true) : options.github;
     const link = workspace.githubLink(project);
     const canManage = Boolean(permitted && app && link?.installation === app.installationId);
-    const blocked = canManage && !!link && workspace.githubAccessBlocked(link);
+    const blocked = canManage && !!link && (workspace.githubAccessBlocked(link)||!!(org&&connections.status(org).accessBlocked));
     return { canManage, publish: canManage && !blocked && !!options.githubPublish, ...(blocked && { accessBlocked: true }) };
+  });
+  const capabilityRegistry=builtinIntegrationCapabilities();
+  api.get('/api/projects/:project/integration-capabilities',request=>{
+    const {project}=projectParams.parse(request.params);requireCurrentRole(request,project,'reader');workspace.requireProjectAccess(project);
+    const org=members.organizations.projectOrganization(project),actor=auth.access(request.principal!);if(!actor)throw new InputError('Workspace session expired',401);
+    const app=org?connections.get(org):options.github,link=workspace.githubLink(project);
+    const permitted=org?members.organizations.isOwner(org,actor.actor.id)&&(actor.admin||actor.roles[project]==='maintainer'):actor.admin;
+    const configured=new Set<string>();
+    if(permitted&&app&&link?.installation===app.installationId&&!workspace.githubAccessBlocked(link))configured.add('github');
+    if(options.githubPublish&&configured.has('github'))configured.add('github_publish');
+    if(vercel.configured(project))configured.add('vercel');
+    return {version:1,authorization:'current-server-policy',upstreamValidation:'not-implied',adapters:capabilityRegistry.catalog({project,actor:actor.actor.id,role:actor.admin?'maintainer':actor.roles[project],connections:configured})};
   });
   api.post(githubRoute + '/revalidate-access', async request => {
     const { app, project, link } = githubProject(request, true);
     return workspace.revalidateGitHub(project, link, async () => {
-      await app.source(link.repository);
-      requireCurrentRole(request, project, 'maintainer');
-      if (githubProject(request, true).app !== app)
-        throw new InputError('The GitHub installation changed during this request', 409);
+      const verify=()=>{requireCurrentRole(request,project,'maintainer');if(githubProject(request,true).app!==app)throw new InputError('The GitHub installation changed during this request',409);};
+      const org=members.organizations.projectOrganization(project);
+      if(org)await connections.revalidate(org,verify,link.repository);else {await app.source(link.repository);verify();}
     });
   });
   api.post(githubRoute + '/fetch', async request => {
@@ -1269,12 +1284,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
       return { policy, review: review.peer };
     }, () => organizationIntentPolicy(project));
   });
-  if (webhookKeys.size) {
-    await registerGitHubWebhooks(api, webhookKeys, (installation,delivery, repo, branch, revision) => {
-      for (const project of workspace.recordGitHubUpdate(installation, repo, branch, revision, installation+':'+delivery)) events.publish({ project });
+  if (webhookEnabled) {
+    await registerGitHubWebhooks(api, ()=>new Map([...webhookKeys,...connections.webhookKeys()]), (installation,delivery, repo, branch, revision, deleted) => {
+      for (const project of workspace.recordGitHubUpdate(installation, repo, branch, revision, installation+':'+delivery,deleted)) events.publish({ project });
     }, (installation, delivery, repositories) => {
+      if(repositories===null)connections.block(installation,installation+':'+delivery);
       for (const project of workspace.revokeGitHubAccess(installation, repositories, installation + ':' + delivery)) events.publish({ project });
-    });
+    },connectWebhook);
   }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });
   events.recover();

@@ -336,11 +336,13 @@ function OrganizationGitHub({ base, imported }: { base: string; imported: () => 
     queryFn: () =>
       api<{
         connected: boolean;
+        accessBlocked?:boolean;
         selfService: boolean;
         binding: 'self_service' | 'operator' | null;
         account: string | null;
         installUrl: string | null;
       }>(source),
+    refetchInterval:15000,
   });
   const repos = useQuery({
     queryKey: [source, 'repositories', page],
@@ -350,7 +352,7 @@ function OrganizationGitHub({ base, imported }: { base: string; imported: () => 
   const repo = repos.data?.items.find((r) => r.id === chosen) ?? repos.data?.items[0];
   const branches = useQuery({
     queryKey: [source, 'branches', repo?.id, branchPage],
-    enabled: !!repo,
+    enabled: connection.data?.connected===true&&!!repo,
     queryFn: () =>
       api<{ items: { name: string }[]; more: boolean }>(
         source + '/repositories/' + repo?.id + '/branches?page=' + branchPage,
@@ -371,7 +373,8 @@ function OrganizationGitHub({ base, imported }: { base: string; imported: () => 
             </p>
           ),
       )}
-      {connection.data?.connected === false && !connection.data.selfService && (
+      {connection.data?.accessBlocked&&<div><p>GitHub installation access was revoked. Restore access at GitHub, then verify it again. Linked repositories keep their own access checks.</p><button type="button" disabled={busy} onClick={async()=>{setBusy(true);try{await api(source+'/revalidate','POST');await imported();}catch(issue){setNotice((issue as Error).message);}finally{setBusy(false);}}}>Verify restored installation access</button></div>}
+      {connection.data?.connected === false && !connection.data.selfService && !connection.data.binding && (
         <p>Ask your workspace operator to bind this organization to a GitHub App installation.</p>
       )}
       {connection.data?.selfService && !connection.data.binding && connection.data.installUrl && (

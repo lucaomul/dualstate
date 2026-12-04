@@ -25,7 +25,7 @@ export interface GitHubComparison {
   commits: StateCommit[];
   changes: Change[];
 }
-export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin; github?: boolean; githubUpdate?: { revision: string; receivedAt: string } }
+export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin; github?: boolean; githubUpdate?: { revision: string; receivedAt: string; deleted?:boolean } }
 export interface RepositoryProfile {
   revision: string;
   files: number;

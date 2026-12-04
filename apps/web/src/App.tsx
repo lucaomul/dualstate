@@ -503,7 +503,7 @@ export function App() {
         </div>}
         {page === 'Project Overview' && project && <div className="stack"><Panel title={project.name} extra={<code>main · {short(project.stable)}</code>}>
           {project.origin && <p>Source <a className="link" href={project.origin.url} target="_blank" rel="noreferrer">{project.origin.url}</a> <code>{project.origin.branch}</code></p>}
-          {project.githubUpdate && <Notice>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</Notice>}
+          {project.githubUpdate && <Notice>{project.githubUpdate.deleted ? <>GitHub reported that the upstream branch was deleted. Local states and stable remain pinned; verify branch access before fetching again.</> : <>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</>}</Notice>}
           <div className="actions"><button onClick={() => go('Independent States')}>Manage development states</button><button onClick={() => go('Activity')}>View project activity</button></div>
         </Panel>{project.github && githubCapabilities.data?.canManage && <GitHubProject key={project.id} project={project}
           accessBlocked={githubCapabilities.data.accessBlocked}

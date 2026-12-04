@@ -274,6 +274,13 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
   const api = await createApi({ root, token: admin, github: app, githubWebhookSecret: webhookSecret });
   try {
     const original = { ref: 'refs/heads/trunk', after: 'a'.repeat(40), deleted: false, repository: { id: 700 }, installation: { id: 200 } };
+    const catalog=async(credential=admin)=>(await api.inject({url:'/api/projects/'+linked.id+'/integration-capabilities?role=maintainer&connections=github',headers:{authorization:'Bearer '+credential}})).json();
+    const initialCatalog=await catalog();
+    expect(initialCatalog.adapters[0].operations.find((o:{id:string})=>o.id==='fetch').available).toBe(true);
+    expect(initialCatalog.adapters[0].operations.find((o:{id:string})=>o.id==='publish_candidate').available).toBe(false);
+    const member=(await api.inject({method:'POST',url:'/api/projects/'+linked.id+'/members',headers,payload:{name:'Reader',role:'reader'}})).json();
+    expect((await catalog(member.token)).adapters[0].operations.every((o:{available:boolean})=>!o.available)).toBe(true);
+
     function deliver(payload: object, delivery = randomUUID(), signedBody?: string, kind = 'push') {
       const body = JSON.stringify(payload, null, 2);
       const signature = createHmac('sha256', webhookSecret).update(signedBody ?? body).digest('hex');
@@ -294,12 +301,19 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
     expect((await project(linked.id)).githubUpdate.revision).toBe(original.after);
     expect((await project(linked.id)).stable).toBe(linked.stable);
     expect((await project(unlinked.id)).githubUpdate).toBeUndefined();
+    expect((await deliver({...original,deleted:true,after:'0'.repeat(40)})).statusCode).toBe(204);
+    expect((await project(linked.id)).githubUpdate.deleted).toBe(true);
+    expect((await project(linked.id)).stable).toBe(linked.stable);
+    expect((await deliver(original)).statusCode).toBe(204);
+    expect((await project(linked.id)).githubUpdate.deleted).toBeUndefined();
+
     const changed = { action: 'removed', installation: { id: 200 }, repositories_removed: [{ id: 700 }] };
     const revokedDelivery = randomUUID(), endpoint = '/api/projects/' + linked.id + '/github';
     const capabilities = async (id: string) => (await api.inject({ url: '/api/projects/' + id + '/github/capabilities', headers })).json();
     expect((await deliver(changed, randomUUID(), JSON.stringify(changed), 'installation_repositories')).statusCode).toBe(401);
     expect((await capabilities(linked.id)).accessBlocked).toBeUndefined();
     expect((await deliver(changed, revokedDelivery, undefined, 'installation_repositories')).statusCode).toBe(204);
+    expect((await catalog()).adapters[0].operations.every((o:{available:boolean})=>!o.available)).toBe(true);
     expect((await capabilities(linked.id)).accessBlocked).toBe(true);
     expect((await capabilities(sibling.id)).accessBlocked).toBeUndefined();
     expect((await project(linked.id)).githubUpdate).toBeUndefined();

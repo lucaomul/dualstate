@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ it('requires both organization ownerships, persists only the binding, and releas
   const root = await mkdtemp(join(tmpdir(), 'ds-device-'));
   const apiKey = randomBytes(32).toString('hex'),
     oauth = 'ephemeral-user-grant',
-    secretDevice = 'server-device-code';
+    secretDevice = 'server-device-code', webhook='self-service-webhook-fixture-secret';
   let administrator = false,
     now = Date.now();
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -58,9 +58,10 @@ it('requires both organization ownerships, persists only the binding, and releas
       pem: String(
         generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'pem', type: 'pkcs8' }),
       ),
-      transport,
+      transport,webhookSecret:webhook,
     },
   };
+  await expect(createApi({...config,githubConnect:{...config.githubConnect,webhookSecret:apiKey}})).rejects.toThrow('distinct secret');
   let api = await createApi(config);
   async function call(token: string, method: 'POST' | 'GET' | 'DELETE', path: string, payload?: object, status = 200) {
     const res = await api.inject({
@@ -72,9 +73,12 @@ it('requires both organization ownerships, persists only the binding, and releas
     expect(res.statusCode, res.body).toBe(status);
     expect(res.body).not.toContain(secretDevice);
     expect(res.body).not.toContain(oauth);
+    expect(res.body).not.toContain(webhook);
     return res.json();
   }
+  async function deliver(payload:object,delivery=randomUUID(),key=webhook,event='installation') {const body=JSON.stringify(payload);return api.inject({method:'POST',url:'/api/github/webhooks',payload:body,headers:{'content-type':'application/json','x-github-event':event,'x-github-delivery':delivery,'x-hub-signature-256':'sha256='+createHmac('sha256',key).update(body).digest('hex')}});}
   try {
+    expect((await deliver({zen:'signed ping'},randomUUID(),webhook,'ping')).statusCode).toBe(204);
     const org = '/organizations/' + (await call(apiKey, 'POST', '/organizations', { name: 'Team' })).id;
     const project = await call(apiKey, 'POST', '/projects', { name: 'Personal' });
     const other = (
@@ -97,6 +101,20 @@ it('requires both organization ownerships, persists only the binding, and releas
     await call(apiKey, 'POST', path + '/bind', { installation: 13 }, 403);
     expect((await call(apiKey, 'POST', path + '/bind', { installation: 12 })).binding).toBe('self_service');
     await call(apiKey, 'POST', path + '/bind', { installation: 12 }, 404);
+    const revoked=randomUUID(),payload={action:'suspend',installation:{id:12,app_id:34,account:{id:99}}};
+    expect((await deliver(payload,randomUUID(),'incorrect-webhook-fixture-secret')).statusCode).toBe(401);
+    expect((await call(apiKey,'GET',base)).connected).toBe(true);
+    expect((await deliver(payload,revoked)).statusCode).toBe(204);
+    expect(await call(apiKey,'GET',base)).toMatchObject({connected:false,accessBlocked:true,binding:'self_service'});
+    expect((await deliver({...payload,action:'unsuspend'})).statusCode).toBe(204);
+    expect((await call(apiKey,'GET',base)).accessBlocked).toBe(true);
+    await call(other,'POST',base+'/revalidate',undefined,403);
+    await api.close();api=await createApi(config);
+    expect((await call(apiKey,'GET',base)).accessBlocked).toBe(true);
+    expect(await call(apiKey,'POST',base+'/revalidate')).toMatchObject({connected:true,accessBlocked:false});
+    expect((await deliver(payload,revoked)).statusCode).toBe(204);
+    expect((await call(apiKey,'GET',base)).accessBlocked).toBe(false);
+
     await api.close();
     api = await createApi(config);
     expect((await call(apiKey, 'GET', base)).connected).toBe(true);
@@ -107,4 +125,26 @@ it('requires both organization ownerships, persists only the binding, and releas
     await api.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it('does not clear a newer revocation that arrives during provider verification',async()=>{
+  const {GitHubConnections}=await import('./github-connect.ts');const {GitHubApp}=await import('./github.ts');
+  const root=await mkdtemp(join(tmpdir(),'ds-binding-race-')),org=randomUUID(),pem=String(generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs8'}));
+  let interrupt=false,allowed=true;
+  const app=new GitHubApp('34',12,pem,async url=>{
+    if(!allowed)return Response.json({}, {status:403});
+    if(String(url).endsWith('/access_tokens'))return Response.json({token:'fixture-installation-token'});
+    if(interrupt)connections.block(12,'newer-revocation');
+    return Response.json({repositories:[]});
+  },'fixture-race-webhook-secret');
+  const connections=new GitHubConnections(join(root,'bindings.sqlite'),new Map([[org,app]]),undefined);
+  try {
+    connections.block(12,'original-revocation');allowed=false;
+    await expect(connections.revalidate(org,()=>{})).rejects.toBeDefined();expect(connections.status(org).accessBlocked).toBe(true);
+    allowed=true;interrupt=true;
+    await expect(connections.revalidate(org,()=>{})).rejects.toMatchObject({statusCode:409});
+    expect(connections.status(org)).toMatchObject({connected:false,accessBlocked:true});expect(connections.webhookKeys().get(12)).toBe('fixture-race-webhook-secret');
+    interrupt=false;await connections.revalidate(org,()=>{});expect(connections.status(org).connected).toBe(true);
+    connections.block(12,'original-revocation');connections.block(12,'newer-revocation');expect(connections.status(org).connected).toBe(true);
+  }finally{connections.close();await rm(root,{recursive:true,force:true});}
 });

@@ -92,6 +92,7 @@ export class Workspace {
       CREATE INDEX IF NOT EXISTS github_repositories ON github_links(installation, repository);
       CREATE TABLE IF NOT EXISTS github_updates(project TEXT PRIMARY KEY REFERENCES github_links(project) ON DELETE CASCADE,
         revision TEXT NOT NULL, receivedAt TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS github_deleted_branches(project TEXT PRIMARY KEY REFERENCES github_updates(project) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS github_deliveries(delivery TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS github_revocations(
         installation INTEGER NOT NULL, repository INTEGER NOT NULL, delivery TEXT NOT NULL, PRIMARY KEY(installation,repository)
@@ -219,6 +220,7 @@ export class Workspace {
     const github = this.githubLink(id) ? true : undefined;
     const githubUpdate = github ? this.db.prepare('SELECT revision, receivedAt FROM github_updates WHERE project=?').get(id) as
       unknown as Project['githubUpdate'] : undefined;
+    if(githubUpdate&&this.db.prepare('SELECT 1 FROM github_deleted_branches WHERE project=?').get(id))githubUpdate.deleted=true;
     return { ...row, origin, stable, states: result, github, githubUpdate };
   }
 
@@ -357,7 +359,7 @@ export class Workspace {
     } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
   }
 
-  recordGitHubUpdate(installation: number, repository: number, branch: string, revision: string, delivery: string) {
+  recordGitHubUpdate(installation: number, repository: number, branch: string, revision: string, delivery: string, deleted=false) {
     if (this.githubAccessBlocked({ installation, repository })) return [];
     const rows = this.db.prepare(`SELECT link.project FROM github_links AS link
       JOIN origins ON origins.project=link.project
@@ -370,7 +372,8 @@ export class Workspace {
         ON CONFLICT(project) DO UPDATE SET revision=excluded.revision, receivedAt=excluded.receivedAt`);
       const receivedAt = new Date().toISOString();
       const projects = rows.map(row => String(row.project));
-      for (const project of projects) upsert.run(project, revision, receivedAt);
+      const deletion=this.db.prepare(deleted?'INSERT OR IGNORE INTO github_deleted_branches VALUES(?)':'DELETE FROM github_deleted_branches WHERE project=?');
+      for (const project of projects) {upsert.run(project, revision, receivedAt);deletion.run(project);}
       this.db.exec('COMMIT');
       return projects;
     } catch (error) {
