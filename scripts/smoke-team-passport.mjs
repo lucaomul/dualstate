@@ -4,7 +4,7 @@ import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -50,7 +50,8 @@ const github = new GitHubApp('100', 200, String(appKey), async (input, config) =
   throw new Error('Unexpected GitHub fixture request');
 });
 
-let api,broker;
+let api, broker, browser;
+const browserPath = liveImage && process.env.PLAYWRIGHT_CHROMIUM;
 const renderComponent=title=>"import React from 'react';import { detail } from './detail.js';export default function App(){return <h1>"+title+" | {detail}</h1>}";
 try {
   let liveBroker;
@@ -94,7 +95,7 @@ try {
     .setSubject(subject).setExpirationTime('5m').setProtectedHeader({ alg: 'ES256', kid: 'team-fixture' }).sign(keys.privateKey);
   const [operator, avery, blair] = await Promise.all([admin, maintainer, contributor].map(sign));
   api = await createApi({
-    root: join(root, 'workspace'), liveBroker, github, githubPublish: true, runner: { token: runnerToken, profile, required: true },
+    root: join(root, 'workspace'), webRoot: browserPath ? resolve('apps/web/dist') : undefined, liveBroker, github, githubPublish: true, runner: { token: runnerToken, profile, required: true },
     supabase: new SupabaseAuth({ issuer, audience: 'authenticated', administrators: [admin] }, async () => Response.json({ keys: [jwk] })),
     fetchSource: async (folder, _url, branch, credential, depth = 1) => {
       assert.equal(credential, appToken);
@@ -185,7 +186,43 @@ try {
   assert.ok(contractRisk, 'Pip identified the changed contract and its consumer across both states');
   assert.deepEqual(contractRisk.evidence.map(record => record.revision), [aHead, bHead]);
 
-  const report = await call(blair, base + '/integrations', 'POST', { states: [first.id, second.id] });
+  let report;
+  if (browserPath) {
+    const { chromium, expect } = await import('@playwright/test');
+    browser = await chromium.launch({ executablePath: browserPath });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    page.setDefaultTimeout(15000);
+    await page.addInitScript(token => sessionStorage.setItem('dualstate-token', token), blair);
+    await page.goto(origin + '/#states?project=' + project.id + '&state=' + first.id + '&compare=' + second.id);
+    await page.getByRole('button', { name: 'Preview compared applications' }).click();
+    async function livePane(label, revision, text) {
+      const pane = page.getByRole('region', { name: label + ' preview', exact: true });
+      await pane.getByRole('button', { name: 'Start interactive preview' }).click();
+      await pane.getByRole('button', { name: 'Interactive application viewport' }).waitFor({ timeout: 40000 });
+      await pane.getByText('Application text and runtime diagnostics').click();
+      await expect(pane.getByText(text, { exact: false })).toBeVisible();
+      await expect(pane.locator('.live-browser code[title="' + revision + '"]')).toBeVisible();
+      return pane;
+    }
+    const contractPreview = await livePane('Contract', aHead, 'Contract view | Baseline');
+    const consumerPreview = await livePane('Consumer', bHead, 'Base view | Consumer view');
+    await expect(contractPreview.getByRole('button', { name: 'Interactive application viewport' })).toBeVisible();
+    for (const pane of [consumerPreview, contractPreview]) await pane.getByRole('button', { name: 'Stop live browser' }).click();
+    await page.getByRole('button', { name: 'Build combined candidate' }).click();
+    await expect(page).toHaveURL(/#integration.*report=/);
+    const reportId = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('report');
+    report = await call(blair, base + '/integrations/' + reportId);
+    assert.deepEqual(report.states.map(input => [input.id, input.head]), [[first.id, aHead], [second.id, bHead]]);
+    await page.getByRole('button', { name: 'Preview candidate app' }).click();
+    await page.getByLabel('Compare with').selectOption({ label: 'Stable' });
+    const candidatePreview = await livePane('Integration candidate', report.candidate, 'Contract view | Consumer view');
+    const baselinePreview = await livePane('Stable', initial, 'Base view | Baseline');
+    await expect(candidatePreview.getByRole('button', { name: 'Interactive application viewport' })).toBeVisible();
+    for (const pane of [baselinePreview, candidatePreview]) await pane.getByRole('button', { name: 'Stop live browser' }).click();
+    console.log('The browser compared both development revisions, built their candidate, and compared the live candidate with frozen stable.');
+  } else {
+    report = await call(blair, base + '/integrations', 'POST', { states: [first.id, second.id] });
+  }
   const target = base + '/integrations/' + report.id;
   const candidate = report.candidate;
   assert.ok(candidate);
@@ -193,7 +230,7 @@ try {
   const combined = await preview(avery, target, candidate);
   assert.match(combined, /Shared interface/);
   assert.match(combined, /rebeccapurple/);
-  if(liveImage)await seeLive(avery,target,candidate,'Contract view | Consumer view');
+  if(liveImage && !browserPath)await seeLive(avery,target,candidate,'Contract view | Consumer view');
   await call(avery, target + '/review', 'POST', { candidate, decision: 'looks_good' });
   await call(blair, target + '/approve', 'POST', { candidate }, 403);
   await call(avery, target + '/approve', 'POST', { candidate }, 409);
@@ -224,5 +261,5 @@ try {
   if(liveImage)console.log('Isolated Chromium rendered both signed developers’ states and their combined candidate at the exact preview revisions.');
   console.log('Team passport smoke passed with two signed clients, real Git and gVisor, static previews, and controlled provider responses.');
 } finally {
-  try { await api?.close(); } finally { broker?.kill();await rm(root, { force: true, recursive: true }); }
+  try { await browser?.close(); await api?.close(); } finally { broker?.kill();await rm(root, { force: true, recursive: true }); }
 }

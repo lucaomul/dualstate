@@ -89,3 +89,9 @@ Pending rows also include `validation` for the currently configured isolated-run
 ## From a comparison to a combined candidate
 
 Contributors can build a combined candidate directly from **Compare states**, including when arriving from Feature State Radar. The request keeps the comparison order and the two displayed commit IDs, along with the loaded stable revision. The existing forecast endpoint checks all three revisions under the project mutation guard and reuses an identical forecast. Open the returned report in Integration Sandbox to review its actual Git conflicts or inspect the combined preview and checks. Stable advancement still requires authorized human approval.
+
+## Compare running applications
+
+Choose **Preview compared applications** to open both development snapshots at the commits shown in the comparison. Start one or both isolated browsers when configured. Building a combined candidate from this view uses the pinned input revisions. If a state advances, close and reopen the paired preview to review its new head. The existing forecast gate rejects stale inputs.
+
+In the original report, compare the combined candidate with the report's frozen stable or either frozen input. The output stays tied to that report even as current worktrees change. The interactive worker allows two active sessions per instance, so stop unused sessions before opening another comparison.

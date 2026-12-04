@@ -88,10 +88,12 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
   </section>;
 }
 
-export default function ApplicationPreview({ current, alternatives = [] }: { current: PreviewTarget; alternatives?: PreviewTarget[] }) {
+export default function ApplicationPreview({ current, alternatives = [], initialComparison = '' }: {
+  current: PreviewTarget; alternatives?: PreviewTarget[]; initialComparison?: string;
+}) {
   const [entry, setEntry] = useState('index.html');
   const [viewport, setViewport] = useState<Viewport>('desktop');
-  const [compare, setCompare] = useState('');
+  const [compare, setCompare] = useState(initialComparison);
   const [expanded, setExpanded] = useState(false);
   const expandedDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -103,7 +105,7 @@ export default function ApplicationPreview({ current, alternatives = [] }: { cur
   </div>;
   return <div className="application-preview">
     <div className="preview-toolbar">
-      <div><h2><Monitor size={16} /> Application preview</h2><small>Static HTML, CSS and images · refreshes after commits</small></div>
+      <div><h2><Monitor size={16} /> Application preview</h2><small>Committed output · interactive runtime when available</small></div>
       <button onClick={() => setExpanded(!expanded)}><Maximize2 size={15} />{expanded ? 'Collapse preview' : 'Expand preview'}</button>
     </div>
     <div className="actions preview-options">

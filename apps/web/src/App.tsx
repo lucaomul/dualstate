@@ -844,6 +844,10 @@ function Compare({ project, theme, initial, forecast, building }: {
   const [left, setLeft] = useState(project.states.find(state => state.id === initial?.left)?.id ?? project.states[0].id);
   const [right, setRight] = useState(project.states.find(state => state.id === initial?.right)?.id ?? project.states[1].id);
   const [file, setFile] = useState(initial?.file ?? '');
+  const [previewPair, setPreviewPair] = useState<{
+    left: { id: string; label: string; revision: string };
+    right: { id: string; label: string; revision: string };
+  }>();
   const [sideBySide, setSideBySide] = useState(() => matchMedia('(min-width: 1000px)').matches);
   const a = project.states.find(state => state.id === left)!;
   const b = project.states.find(state => state.id === right)!;
@@ -852,12 +856,15 @@ function Compare({ project, theme, initial, forecast, building }: {
   const comparison = useQuery({ queryKey: key, enabled: left !== right, queryFn: () => api<StateComparison>(url), refetchInterval: 12_000 });
   const patch = useQuery({ queryKey: [...key, file], enabled: Boolean(file && left !== right),
     queryFn: () => api<StateComparison>(url + '&path=' + encodeURIComponent(file)) });
+  const previewTargets = previewPair && [previewPair.left, previewPair.right].map(({ id, label, revision }) => ({
+    label, revision, url: stateUrl(project.id, id) + '/checkpoints/' + revision,
+  }));
   return <Panel title="Compare states">
     <div className="actions">
-      <label>First state<select value={left} onChange={event => { setLeft(event.target.value); setFile(''); }}>
+      <label>First state<select value={left} onChange={event => { setLeft(event.target.value); setFile(''); setPreviewPair(undefined); }}>
         {project.states.map(state => <option key={state.id} value={state.id}>{state.name}</option>)}
       </select></label><GitCompare size={18} />
-      <label>Second state<select value={right} onChange={event => { setRight(event.target.value); setFile(''); }}>
+      <label>Second state<select value={right} onChange={event => { setRight(event.target.value); setFile(''); setPreviewPair(undefined); }}>
         {project.states.map(state => <option key={state.id} value={state.id}>{state.name}</option>)}
       </select></label>
     </div>
@@ -872,10 +879,29 @@ function Compare({ project, theme, initial, forecast, building }: {
           <span>Isolated checks {side.check ?? 'unavailable or not run'}</span>
         </div>)}</div>
       {comparison.data.overlap.length > 0 && <p className="notice">{comparison.data.overlap.length} {comparison.data.overlap.length === 1 ? 'file' : 'files'} changed in both states. Build an integration candidate to check for Git conflicts.</p>}
+      <button aria-expanded={!!previewPair} onClick={() => {
+        if (previewPair) {
+          setPreviewPair(undefined);
+          return;
+        }
+        const result = comparison.data;
+        if (result) setPreviewPair({
+          left: { id: a.id, label: a.name, revision: result.left.head },
+          right: { id: b.id, label: b.name, revision: result.right.head },
+        });
+      }}>{previewPair ? 'Hide compared applications' : 'Preview compared applications'}</button>
+      {previewTargets && <Suspense fallback={<p>Loading compared applications…</p>}>
+        <p>These previews are pinned to the compared revisions.</p>
+        <ApplicationPreview current={previewTargets[0]} alternatives={[previewTargets[1]]} initialComparison={previewTargets[1].url} />
+      </Suspense>}
       {forecast && !a.archived && !b.archived && (
         <button disabled={building || comparison.isFetching || Boolean(comparison.error)} onClick={() => {
           const result = comparison.data;
-          if (result) forecast([{id: a.id, head: result.left.head}, {id: b.id, head: result.right.head}]);
+          if (previewPair) {
+            forecast([previewPair.left, previewPair.right].map(({ id, revision }) => ({ id, head: revision })));
+          } else if (result) {
+            forecast([{ id: a.id, head: result.left.head }, { id: b.id, head: result.right.head }]);
+          }
         }}>Build combined candidate</button>
       )}
       <Changes changes={comparison.data.changes} />

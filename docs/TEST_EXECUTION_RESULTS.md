@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Future State application comparison
+
+Three focused Chromium preview journeys passed. Both input applications render from pinned checkpoints, stale build inputs are rejected, and an older report retains its original application output after a state advances. The signed two-developer gVisor smoke drove the reference UI through two simultaneous live previews, built their candidate, and compared the live candidate with frozen stable. It also collected Pip dependency evidence, ran the isolated check, enforced approval and pushed to a local Git remote behind a controlled GitHub API.
+
 ## Builder draft to live application
 
 Baseline at `420aa46` passed lint, type checks, production build, 109 Vitest tests and 37 Chromium journeys. Four focused Builder and Pip browser journeys passed after the change. The isolated live-browser smoke used an authenticated controlled provider request and a real gVisor Chromium/Vite session. It observed the original output while the replacement was a draft, then verified the accepted Git commit, updated output, HMR and the unchanged stable revision. The first run exposed an ambiguous label locator. The test passed after the update status was given its own element.
