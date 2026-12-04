@@ -166,7 +166,9 @@ test('peer review policy requires a different active maintainer and preserves th
     await page.goto(origin + '/#integration?project=' + project.id + '&report=' + report.id);
     const approval = page.getByRole('button', { name: 'Approve and update stable' });
     await expect(approval).toBeDisabled();
-    await expect(page.getByText('A different active project maintainer must review this candidate before approval.')).toBeVisible();
+    await expect(page.locator('#main-content').getByText(
+      'A different active project maintainer must review this candidate before approval.',
+    )).toBeVisible();
     await call(admin, 'PATCH', base + '/members/' + peer.member.id, { role: 'maintainer' });
     await review(peer.token, 'looks_good');
     await page.reload();

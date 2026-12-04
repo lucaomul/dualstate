@@ -4,9 +4,11 @@ Open **Team → Feature map and work ownership** in a project. Contributors can 
 
 Members can open the captured version of a file from the feature card. The API checks that the commit is reachable from that project state and returns the file at that commit. The inline preview shows up to 16,000 characters. A maintainer can rename a feature using its current version. The evidence stays bound to the originally confirmed revision.
 
-To work independently, select a development state and choose **Claim work in this state**. The server checks the current head, the selected path's presence and the authenticated contributor's membership while holding the project mutation guard. It creates a normal Coordinator work item with the immutable claim revision. A repeated claim returns the existing open item. A feature can have no assignee. Two open items targeting the same file feed Pip’s existing coordination warning. It indicates possible duplicate work. Actual source changes and Git conflicts have separate evidence. Completing the Coordinator item updates the feature card. Retargeting the item or changing its assigned person or state removes its original claim association.
+To work independently, select a development state and choose **Claim work in this state**. The server checks the current head, the selected path's presence and the authenticated contributor's membership while holding the project mutation guard. It creates a Coordinator work item with the immutable claim revision. A repeated claim returns the existing active item. A feature can have no assignee. Two open items targeting the same file feed Pip’s coordination warning for possible duplicate work. Actual source changes and Git conflicts have separate evidence. Completing the Coordinator item updates the feature card.
 
 Maintainers can assign confirmed work to a current project contributor on a selected state and revision. The assignment is open until the contributor claims the same state and path. Claiming starts that existing work item and preserves its original revision. The project roster is filtered to contributors and maintainers for this action. The server verifies both permissions again when saving the request.
+
+The assigned contributor or a maintainer can update the linked work item in Coordinator. The original state, path and assignee stay fixed so the claim remains attached to its evidence. For a different target or assignee, record a decision on the old item and create new work from the feature map. A maintainer can close an item whose assignee has left the project.
 
 ## Client contract
 
@@ -20,6 +22,7 @@ Maintainers can assign confirmed work to a current project contributor on a sele
 | GET /api/projects/:project/features/assignees | Maintainer. Lists named project contributors eligible for assignment. |
 | POST /api/projects/:project/features/:feature/work | Contributor can self-claim with state, revision, path and feature version. An optional assignee UUID requires maintainer permission when targeting another user. |
 | GET /api/projects/:project/pip | Existing project API. Related work items and overlap findings include the real target and claim evidence. |
+| PUT /api/projects/:project/pip/tasks/:task | Existing Coordinator update with an `updatedAt` concurrency check. A feature-linked task allows updates by its assignee or a maintainer. A change to its path, state or assignee returns 409. |
 
 Feature metadata is persisted alongside Coordinator tasks in the existing Pip SQLite database. The per-project limit is 100 confirmed features. Signal discovery runs on demand and is cached in the reference client per project, actor, state and exact revision. A feature can link several source files. The work claim starts with one implementation target. Automatic classification of business features, arbitrary repository-wide semantic clustering and bulk assignment are outside this milestone.
 

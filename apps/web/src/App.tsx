@@ -590,7 +590,7 @@ export function App() {
           } : undefined} /> }
       </div> : page === 'Coordinator' && pipProject && identity ? <Suspense fallback={<Notice>Opening Coordinator…</Notice>}>
         <Pip key={pipProject.id + ':' + identity} project={pipProject} actor={identity} state={state?.id} coordinator
-          signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
+          signed={!!access.data?.membershipEnabled} canEdit={canEdit} canManage={canIntegrate} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
       </Suspense> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}

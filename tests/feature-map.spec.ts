@@ -171,6 +171,15 @@ test('a project maintainer assigns confirmed work and the named developer starts
     await work.getByLabel('My development state').selectOption(state.id);
     await work.getByRole('button', { name: 'Claim work in this state' }).click();
     await expect(work.getByText(/Dev · Development · in progress/)).toBeVisible();
+    await work.goto(origin + '/#coordinator?project=' + project.id);
+    await work.getByRole('button', { name: 'Manage work items' }).click();
+    await work.getByRole('button', { name: 'Edit work item' }).click();
+    await expect(work.getByLabel('Assignee')).toBeDisabled();
+    await expect(work.getByLabel('Development state')).toBeDisabled();
+    await expect(work.getByLabel('Implementation path')).toHaveValue('src/main.ts');
+    await work.getByLabel('Work status').selectOption('done');
+    await work.getByRole('button', { name: 'Save work item' }).click();
+    await expect(work.getByText(/Done · Dev · Development/i)).toBeVisible();
   } finally {
     await manager.close();
     await developer.close();

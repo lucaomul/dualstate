@@ -26,9 +26,9 @@ function preferences(): Preferences {
   } catch { return { quiet: false, personality: true, reduced: false }; }
 }
 
-type Props = { project: Project; actor: string; report?: string; state?: string; coordinator: boolean; proactive?: boolean;
+type Props = { project: Project; actor: string; report?: string; state?: string; coordinator: boolean; proactive?: boolean; canManage?: boolean;
   signed:boolean; canEdit: boolean; fix?: (finding:PipFinding,discussion?:boolean)=>Promise<void>; openAction: (action: PipAction) => void; openActivity: () => void };
-export default function Pip({ project, actor, report, coordinator, proactive = false, signed, canEdit, fix, openAction, openActivity, state }: Props) {
+export default function Pip({ project, actor, report, coordinator, proactive = false, signed, canEdit, canManage, fix, openAction, openActivity, state }: Props) {
   const client = useQueryClient();
   const url = '/projects/' + project.id + '/pip';
   const queryKey = ['pip', project.id, actor];
@@ -104,8 +104,9 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    const fields = { title: values.get('title'), target: values.get('target'), state: values.get('state') || undefined,
-      assignee: values.get('assignee') || undefined, status: values.get('status'), milestone: values.get('milestone') || undefined,
+    const binding = editing?.feature ? { target: editing.target, state: editing.state, assignee: editing.assignee }
+      : { target: values.get('target'), state: values.get('state') || undefined, assignee: values.get('assignee') || undefined };
+    const fields = { title: values.get('title'), ...binding, status: values.get('status'), milestone: values.get('milestone') || undefined,
       dependsOn: values.get('dependsOn') || undefined, criteria: values.get('criteria') || undefined,
       decision: values.get('decision') || undefined, pullRequest: values.get('pullRequest') || undefined };
     await mutate('Saving work item…', async () => {
@@ -152,10 +153,12 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
     onSubmit={saveTask}>
     <h3>{editing ? 'Edit work item' : 'New work item'}</h3>
     <label>Work item title<input name="title" defaultValue={editing?.title} maxLength={140} required /></label>
-    <label>Implementation path<input name="target" defaultValue={editing?.target ?? followUp} placeholder="src/auth.ts" maxLength={240} required /></label>
-    <label>Development state<select name="state" defaultValue={editing?.state ?? state ?? ''}>
+    {editing?.feature && <p className="muted">This work item is linked to the confirmed path, state and assignee in the Feature Map.</p>}
+    <label>Implementation path<input name="target" defaultValue={editing?.target ?? followUp} placeholder="src/auth.ts" maxLength={240} required readOnly={Boolean(editing?.feature)} /></label>
+    <label>Development state<select name="state" defaultValue={editing?.state ?? state ?? ''} disabled={Boolean(editing?.feature)}>
       <option value="">No state</option>{project.states.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-    <label>Assignee<select name="assignee" defaultValue={editing?.assignee ?? ''}><option value="">Unassigned</option>
+    <label>Assignee<select name="assignee" defaultValue={editing?.assignee ?? ''} disabled={Boolean(editing?.feature)}><option value="">Unassigned</option>
+      {editing?.assignee && !snapshot.data?.people.some(person => person.id === editing.assignee) && <option value={editing.assignee}>Former member</option>}
       {snapshot.data?.people.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
     <label>Work status<select name="status" defaultValue={editing?.status ?? 'open'}><option value="open">Open</option>
       <option value="in_progress">In progress</option><option value="done">Done</option></select></label>
@@ -223,7 +226,8 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
         {task.dependsOn && <small>Depends on {snapshot.data.tasks.find(item => item.id === task.dependsOn)?.title ?? 'another work item'}</small>}
         {task.criteria && <p>{task.criteria}</p>}{task.decision && <p>{task.decision}</p>}
         {task.pullRequest && <a className="link" href={task.pullRequest} target="_blank" rel="noreferrer">Open GitHub pull request</a>}
-        {coordinator && canEdit && <button onClick={() => setEditing(task)}>Edit work item</button>}
+        {coordinator && canEdit && (!task.feature || canManage || task.assignee === actor) &&
+          <button onClick={() => setEditing(task)}>Edit work item</button>}
       </li>)}</ul>
       {snapshot.data?.tasks.length === 0 && <p className="muted">No work items yet.</p>}
     </> : command === 'changes' ? <>

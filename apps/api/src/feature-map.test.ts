@@ -194,6 +194,16 @@ it('allows a maintainer to assign a feature to an active contributor who can cla
   const start = await call('POST', target, claims, teammate.token);
   expect(start).toMatchObject({ id: assigned.id, status: 'in_progress', claimedRevision: state.head });
   expect((await call('GET', endpoint)).features[0].work).toHaveLength(1);
+  const taskUrl = base + '/pip/tasks/' + start.id;
+  const completion = {
+    title: start.title, target: start.target, state: start.state, assignee: start.assignee, updatedAt: start.updatedAt,
+    status: 'done',
+  };
+  await call('PUT', taskUrl, completion, owner.token, 403);
+  await call('PUT', taskUrl, { ...completion, target: 'src/main.test.ts' }, teammate.token, 409);
+  await call('PUT', taskUrl, { ...completion, assignee: owner.member.id }, undefined, 409);
   await call('PATCH', base + '/members/' + teammate.member.id, { role: null });
+  const completed = await call('PUT', taskUrl, completion);
+  expect(completed).toMatchObject({ feature: feature.id, claimedRevision: state.head, status: 'done' });
   await call('POST', target, { ...claims, assignee: teammate.member.id }, undefined, 422);
 });

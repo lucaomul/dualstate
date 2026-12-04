@@ -865,7 +865,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (task.state) workspace.requireStateAccess(project, task.state);
     const administrator = task.assignee === adminActor.id && !options.supabase ||
       (request.access!.admin && task.assignee===request.access!.actor.id) ||
-      (task.assignee?.startsWith('supabase:') && task.assignee===originalAssignee);
+      (task.assignee !== undefined && task.assignee === originalAssignee);
     if (task.assignee && !administrator && !members.canReadProject(task.assignee, project)) {
       throw new InputError('Assign the work item to a member of this project', 422);
     }
@@ -878,7 +878,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.put(pipRoute + '/tasks/:task', request => {
     const { project, task } = projectParams.extend({ task: id }).parse(request.params);
     const { updatedAt, ...fields } = taskFields.extend({ updatedAt: z.iso.datetime() }).parse(request.body);
-    return pip.save(project, request.access!.actor.id, verifyTask(project, fields,request,pip.tasks(project).find(t=>t.id===task)?.assignee), { id: task, updatedAt });
+    const actor = request.access!.actor.id;
+    const current = pip.tasks(project).find(item => item.id === task);
+    if (current?.feature) {
+      if (current.assignee !== actor) requireCurrentRole(request, project, 'maintainer');
+      if (fields.target !== current.target || fields.state !== current.state || fields.assignee !== current.assignee)
+        throw new InputError('Feature work is tied to its confirmed path, state and assignee', 409);
+    }
+    return pip.save(project, actor, verifyTask(project, fields, request, current?.assignee), { id: task, updatedAt });
   });
   api.post(pipRoute + '/milestones', request => {
     const { project } = projectParams.parse(request.params);
