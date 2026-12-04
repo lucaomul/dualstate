@@ -39,6 +39,7 @@ const profile = z
   })
   .strict();
 interface Services {
+  collaboration: Pick<import('./collaboration.ts').Collaboration, 'visibility' | 'setVisibility'>;
   authoredReviewExport:(actor:string,projects:string[],after:string,limit:number)=>{next:string|null;[key:string]:unknown};
   authoredMessageExport:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
   applicationExportIndex:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
@@ -66,6 +67,16 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
     const identity = accountIdentity(actor.id, external);
     return { actor, external, identity };
   }
+  api.get(root + '/presence-visibility', route, (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { mode: services.collaboration.visibility(self(req).actor.id) };
+  });
+  api.put(root + '/presence-visibility', route, req => {
+    const { actor } = self(req);
+    const { mode } = z.object({ mode: z.enum(['workspace', 'online', 'hidden']) }).strict().parse(req.body);
+    services.collaboration.setVisibility(actor.id, mode);
+    return { mode };
+  });
   function clean() {
     for (const [key, value] of challenges) if (value.expires <= Date.now()) challenges.delete(key);
     try {
@@ -155,6 +166,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       manifest:root+'/export/manifest',
       ...store.export(actor),
       ...companion.notifications.export(scope),
+      presenceVisibility: services.collaboration.visibility(actor.id),
       briefingPreferences: preferences.slice(0, 100),
       briefingPreferencesTruncated: preferences.length > 100,
       personalMemories: companion.memories('personal', personalScope(identity)),

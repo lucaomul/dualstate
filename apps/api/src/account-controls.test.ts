@@ -167,6 +167,8 @@ it('revokes local access and erases private storage while preserving a teammateâ
     await call(user.token, 'POST', '/pip/memories', { note: 'Personal review preference', source: 'Me' });
   await call(a.token, 'PUT', '/builder/usage', { maximum: 3 });
   const db = sql('builder');
+  await call(a.token, 'PUT', '/account/presence-visibility', { mode: 'hidden' });
+  await call(b.token, 'PUT', '/account/presence-visibility', { mode: 'online' });
   const owner = accountIdentity(a.member.id);
   db.prepare('INSERT INTO credentials VALUES(?,?,?)').run(owner, 'openai', 'test-ciphertext');
   db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(
@@ -195,6 +197,9 @@ it('revokes local access and erases private storage while preserving a teammateâ
   await restart();
   await call(a.token, 'GET', '/account', undefined, 401);
   expect((await call(b.token, 'GET', '/account/export')).personalMemories).toHaveLength(1);
+  const privacy = sql('collaboration');
+  expect(privacy.prepare('SELECT actor,mode FROM presence_privacy').all()).toEqual([{ actor: b.member.id, mode: 'online' }]);
+  privacy.close();
   const access = sql('access');
   expect(access.prepare('SELECT scope FROM closed_identities').all()).toEqual([{ scope: personalScope(owner) }]);
   expect(access.prepare('SELECT * FROM account_cleanup').all()).toEqual([]);

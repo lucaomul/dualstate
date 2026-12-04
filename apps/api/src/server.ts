@@ -224,7 +224,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     { profile, required: options.runner?.required, artifactRetentionDays: options.runner?.artifactRetentionDays }));
   const readiness = new WorkspaceReadiness(options.root, readyConfig, () => { workspace.counts(); }, () => checks.lastSeen());
   services.defer(() => readiness.stop());
-  const collaboration = own(new Collaboration(join(options.root, 'collaboration.sqlite')));
+  const collaboration = own(new Collaboration(join(options.root, 'collaboration.sqlite'), Date.now,
+    (project, actor) => actor === adminActor.id || members.organizations.hasProjectSeat(project, actor)));
   const pip = own(new PipStore(join(options.root, 'pip.sqlite')));
   const timeline = own(new ProjectTimeline(join(options.root, 'timeline.sqlite')));
   const pendingAnalysis = new Map<string, ReturnType<typeof setTimeout>>();
@@ -748,7 +749,6 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
     return collaboration.people(project)
-      .filter(entry => entry.actor.id === adminActor.id || members.organizations.hasProjectSeat(project, entry.actor.id))
       .map(({ client, actor, state, path }) => ({ client, actor, state, path }));
   });
   api.put(presenceRoute, (request, reply) => {
@@ -758,6 +758,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (presence.state) workspace.requireStateAccess(project, presence.state);
     if (presence.path) sourcePath(presence.path);
     collaboration.heartbeat(project, { ...presence, actor: request.access!.actor });
+    return reply.code(204).send();
+  });
+  api.delete(presenceRoute, (request, reply) => {
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    const { client } = z.object({ client: id }).strict().parse(request.query);
+    collaboration.disconnect(project, request.access!.actor.id, client);
     return reply.code(204).send();
   });
   api.get(sharedRoute, request => {
@@ -964,9 +971,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
     },
   });
   accountRoutes(api,{identityErasure:options.identityErasure,authoredReviewExport:(actor,projects,after,limit)=>workspace.exportAuthoredReviews(actor,projects,after,limit),
-    members,companion,personalData:builder.personalData,privateConversationIndex:builder.privateConversationIndex,applicationExportIndex:builder.applicationExportIndex,authoredMessageExport:builder.authoredMessageExport,
+    members,companion,collaboration,personalData:builder.personalData,privateConversationIndex:builder.privateConversationIndex,applicationExportIndex:builder.applicationExportIndex,authoredMessageExport:builder.authoredMessageExport,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
-    erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
+    erase:(actor,identity)=>{collaboration.setVisibility(actor,'workspace');builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
   });
   api.get('/api/projects/:project/features/radar', async (request): Promise<FeatureRadar> => {
     const { project } = projectParams.parse(request.params);

@@ -112,3 +112,14 @@ Detail is limited to 8192 UTF-8 bytes, serialized analysis to 65536 bytes, diagn
 ### Portability acceptance audit
 
 The retained personal-data collections now cover summary/preferences, current project discovery, private conversations, provider usage, durable application evidence and attempt journal, personal memory and finding history, authored project/direct/org messages, integration notes/reviews, and metadata plus opt-in source-bearing task results. Existing retention and current access fences apply to all content. Historical purged data, overwritten pre-journal attempts and client-local drafts have explicit coverage disclosures. Source credentials use the omission policy above. Export routes preserve authorization, private ownership and read-only state. Consent-based upstream erasure coordination, retry/status evidence and local closure are implemented separately. On this retained-data contract the account portability/erasure implementation package is COMPLETE. Hosted-provider verification remains pending, as do the other account/organization lifecycle packages.
+
+Named accounts can GET or PUT `/api/account/presence-visibility` with
+`{mode}`. The existing `workspace` mode allows project collaborators to see
+shared state/file and editor cursor metadata. `online` shares only client and
+actor on the project roster. `hidden` suppresses presence across projects
+and devices, including shared-document heartbeats. Changing modes clears
+existing entries immediately. The next heartbeat uses the new preference.
+Personal export includes `presenceVisibility` and closure erases the preference.
+A project reader can disconnect an individual client with
+`DELETE /api/projects/:project/collaboration/presence?client=<uuid>`.
+This affects only the caller's entry. A subsequent heartbeat reconnects it.
