@@ -45,6 +45,10 @@ export interface CompanionJob {
   analysis: { path: string; line: number; code: number; message: string }[] | null;
   kind?: 'analysis' | 'candidate_check' | 'candidate_review';
   report?: string;
+  series?: string;
+  occurrence?: number;
+  occurrences?: number;
+  intervalSeconds?: number;
   checkId?: string;
   notifiedAt?: number;
   acknowledgedAt?: number;

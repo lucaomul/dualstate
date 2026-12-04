@@ -328,8 +328,10 @@ export function CompanionDesk({
                   event.preventDefault();
                   const delaySeconds = Number(new FormData(event.currentTarget).get('delay'));
                   const button = (event.nativeEvent as SubmitEvent).submitter;
-                  const mode = button instanceof HTMLButtonElement && button.value === 'review' ? 'candidate-review' : 'candidate-check';
-                  void act(() => api(url + '/jobs/' + mode, 'POST', { ...candidate, delaySeconds }));
+                  const mode = button instanceof HTMLButtonElement && ['review','recurring'].includes(button.value) ? 'candidate-review' : 'candidate-check';
+                  const recurrence = button instanceof HTMLButtonElement && button.value === 'recurring'
+                    ? { occurrences: 3, intervalSeconds: 300 } : undefined;
+                  void act(() => api(url + '/jobs/' + mode, 'POST', { ...candidate, delaySeconds, recurrence }));
                 }}>
                   <label>Queue isolated candidate checks
                     <select name="delay">
@@ -341,6 +343,7 @@ export function CompanionDesk({
                   <small>Candidate revision {candidate.revision.slice(0, 12)}</small>
                   <button disabled={busy}>Schedule candidate checks</button>
                   <button disabled={busy} value="review">Schedule review summary</button>
+                  <button disabled={busy} value="recurring">Schedule three reviews five minutes apart</button>
                 </form>}
                 {!jobs.error &&
                   jobs.data?.map((job) => (
@@ -349,7 +352,7 @@ export function CompanionDesk({
                         {job.status} · {job.kind === 'candidate_review' ? 'Candidate review summary' : job.report ? 'Candidate check request' : project.states.find((x) => x.id === job.state)?.name ?? 'Development state'}
                       </strong>
                       <code>{job.revision.slice(0, 12)}</code>
-                      <small>{job.detail}</small>
+                      <small>{job.series && `Review ${job.occurrence} of ${job.occurrences} · `}{job.detail}</small>
                       {job.report && <button onClick={() => go({ kind: 'report', report: job.report! })}>Open candidate and checks</button>}
                       {job.analysis?.map((d, i) => (
                         <div key={i}>

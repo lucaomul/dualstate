@@ -231,6 +231,13 @@ test('Pip schedules a revision-bound candidate check and opens the actual queue'
     await expect(notice).toBeVisible({ timeout: 12000 });
     await notice.getByRole('button', { name: 'Mark scheduled result read' }).click();
     await expect(notice).toHaveCount(0);
+    await page.getByRole('button', {name:'Schedule three reviews five minutes apart'}).click();
+    const pending = page.locator('article').filter({hasText:'Review 2 of 3'});
+    await expect(pending).toBeVisible({timeout:12000});
+    await pending.getByRole('button',{name:'Pause task'}).click();
+    await expect(pending).toContainText('paused');
+    await pending.getByRole('button',{name:'Cancel scheduled review'}).click();
+    await expect(pending).toContainText('cancelled');
     await page.getByRole('button', { name: 'Open candidate and checks' }).first().click();
     await expect(page.getByRole('region', { name: 'Isolated candidate checks' }).getByText('Queued', { exact: true })).toBeVisible();
   } finally {
