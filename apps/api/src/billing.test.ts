@@ -10,8 +10,8 @@ it('reconciles an organization subscription from signed events and applies its l
   const root = await mkdtemp(join(tmpdir(), 'ds-billing-'));
   const config: StripeBillingConfig = {
     key: 'sk_test_' + randomBytes(24).toString('hex'), webhookSecret: 'whsec_' + randomBytes(24).toString('hex'),
-    returnOrigin: 'http://127.0.0.1:3100', unsubscribedPreviewStarts: 0,
-    plans: [{ id: 'preview', label: 'Operator configured', price: 'price_Configured1', previewStarts: 3 }],
+    returnOrigin: 'http://127.0.0.1:3100', unsubscribedPreviewStarts: 0, unsubscribedSeats: 2, unsubscribedBuilderRequests: 0,
+    plans: [{ id: 'preview', label: 'Operator configured', price: 'price_Configured1', previewStarts: 3, seatsPerUnit: 1, builderRequests: 3 }],
   };
   const token = randomBytes(32).toString('hex');
   const customer = 'cus_Fixture01', checkoutKeys: string[] = [];
@@ -47,7 +47,7 @@ it('reconciles an organization subscription from signed events and applies its l
     liveBroker: { token: randomBytes(32).toString('hex'), port: 1 } });
   let api = await start();
   try {
-    async function call(actor: string, method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, status = 200) {
+    async function call(actor: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: object, status = 200) {
       const result = await api.inject({ method, url: '/api' + url, payload, headers: { authorization: 'Bearer ' + actor } });
       expect(result.statusCode, result.body).toBe(status);
       return result.json();
@@ -57,7 +57,17 @@ it('reconciles an organization subscription from signed events and applies its l
     const owner = await createActor('Owner'), member = await createActor('Member'), outside = await createActor('Outside');
     const org = '/organizations/' + (await call(owner, 'POST', '/organizations', { name: 'Billing workspace' })).id;
     const invite = await call(owner, 'POST', org + '/invitations');
-    await call(member, 'POST', '/organizations/join', { code: invite.code });
+    const other = await createActor('Concurrent seat applicant');
+    const competingInvite = await call(owner, 'POST', org + '/invitations');
+    const joins = [[member, invite.code], [other, competingInvite.code]].map(([actor, code]) =>
+      api.inject({ method: 'POST', url: '/api/organizations/join', payload: { code }, headers: { authorization: 'Bearer ' + actor } }));
+    const admission = await Promise.all(joins);
+    expect(admission.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    if (admission[1].statusCode === 200) {
+      const actor = (await call(other, 'GET', '/access/session')).actor.id;
+      await call(owner, 'DELETE', org + '/members/' + actor);
+      await call(member, 'POST', '/organizations/join', { code: invite.code });
+    }
     const ownerId = (await call(owner, 'GET', '/access/session')).actor.id;
     const team = org + '/teams/' + (await call(owner, 'POST', org + '/teams', { name: 'Preview operators' })).id;
     await call(owner, 'PUT', team + '/members', { actor: ownerId, enabled: true });
@@ -80,7 +90,7 @@ it('reconciles an organization subscription from signed events and applies its l
     const now = Math.floor(Date.now() / 1000);
     const subscription = { id: 'sub_Fixture1', customer, status: 'trialing', created: now - 60,
       current_period_end: now + 86400, cancel_at_period_end: false,
-      items: { has_more: false, data: [{ price: { id: config.plans[0].price } }] } };
+      items: { has_more: false, data: [{ price: { id: config.plans[0].price }, quantity: 3 }] } };
     async function deliver(id: string, liveMode = false, time = now, signed = true) {
       const payload = JSON.stringify({ id: 'evt_' + id, type: 'customer.subscription.updated', livemode: liveMode,
         data: { object: { customer, status: 'trialing' } } });
@@ -97,6 +107,10 @@ it('reconciles an organization subscription from signed events and applies its l
     expect((await deliver('fixture01')).statusCode).toBe(204);
     expect(reads).toBe(first);
     const entitled = await call(member, 'GET', base);
+    expect(entitled).toMatchObject({ seats: { used: 2, limit: 3, quantity: 3 }, builder: { used: 0, dailyLimit: 3 } });
+    const extra = await call(owner, 'POST', org + '/invitations');
+    await call(other, 'POST', '/organizations/join', { code: extra.code });
+    expect((await call(owner, 'GET', base)).entitlementVersion).toBe(entitled.entitlementVersion);
     expect(entitled).toMatchObject({ plan: 'preview', status: 'trialing', usage: { dailyLimit: 2, previewStarts: 0 } });
     expect(JSON.stringify(entitled)).not.toContain(customer);
     expect(JSON.stringify(entitled)).not.toContain(config.plans[0].price);
@@ -112,7 +126,8 @@ it('reconciles an organization subscription from signed events and applies its l
     subscriptions = [{ ...subscription, status: 'canceled' }];
     // The event only triggers reconciliation. Its stale subscription fields cannot reinstate access.
     expect((await deliver('fixture03')).statusCode).toBe(204);
-    expect((await call(owner, 'GET', base)).status).toBe('canceled');
+    expect(await call(owner, 'GET', base)).toMatchObject({ status: 'canceled', seats: { used: 3, limit: 2 }, builder: { dailyLimit: 0 } });
+    expect((await call(owner, 'GET', base)).entitlementVersion).toBeGreaterThan(entitled.entitlementVersion);
     await call(owner, 'POST', live, { revision: state.head }, 429);
     await api.close();
     await expect(createApi({ root, token, billing: { ...config, key: config.key.replace('_test_', '_live_'),

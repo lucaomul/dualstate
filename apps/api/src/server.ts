@@ -369,7 +369,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
   }
   livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveBudget);
   reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
+  if (billing) members.organizations.configureSeatLimit(org => billing.seats(org));
   const builder = builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
+    budget: project => {
+      const organization = members.organizations.projectOrganization(project);
+      const limit = organization ? billing?.builderBudget(organization) : undefined;
+      if (organization && limit !== undefined) return { organization, limit };
+    },
     people: project => members.projectPeople(project),
     impact: (project,state,revision) => jobs.latest(project,state,revision)?.report ?? null,
   },requireActiveSession,vault,options.providerTransport);
@@ -385,7 +391,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   await registerStripeBilling(api, billing, members.organizations, requireActiveSession,
     org => workspace.previewStartBudget.used('', org),
-    org => { for (const project of members.organizations.projectIds(org)) events.publish({ project }); }, liveStartsPerDay);
+    org => { for (const project of members.organizations.projectIds(org)) events.publish({ project }); }, liveStartsPerDay, builder.organizationUsed);
   registerVercel(api, workspace, vercel, (req, project) => requireCurrentRole(req, project, 'reader'));
   api.get('/api/access/session', request => request.access);
   api.get('/api/projects', request => workspace.list(request.access?.admin ? undefined : new Set(Object.keys(request.access?.roles ?? {}))));

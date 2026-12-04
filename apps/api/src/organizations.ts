@@ -229,13 +229,21 @@ export class Organizations {
     if (!this.db.prepare('DELETE FROM org_invites WHERE org=? AND id=?').run(org, id).changes)
       throw new InputError('Invitation not found', 404);
   }
+  private seatLimit?: (org: string) => number | undefined;
+  configureSeatLimit(limit: (org: string) => number | undefined) { this.seatLimit = limit; }
+  seatsUsed(org: string) { return Number(this.one('SELECT count(*) n FROM org_people WHERE org=?', org)?.n ?? 0); }
+
   join(code: string, resolveActor: () => Actor) {
     return this.transaction(() => {
       const row = this.db
         .prepare('DELETE FROM org_invites WHERE digest=? AND expires>? RETURNING org')
         .get(createHash('sha256').update(code).digest('hex'), Date.now());
       if (!row) throw new InputError('Invitation expired, revoked or already used', 404);
+      const org = String(row.org);
       const actor = resolveActor();
+      const limit = this.seatLimit?.(org);
+      if (limit !== undefined && !this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor.id) &&
+          this.seatsUsed(org) >= limit) throw new InputError('Organization seat limit reached', 409);
       this.db.prepare('INSERT OR IGNORE INTO org_people VALUES(?,?,?)').run(row.org, actor.id, actor.name);
       return { org: row.org };
     });

@@ -14,10 +14,16 @@ const configSchema = z.object({
   key: z.string().regex(/^(sk|rk)_(test|live)_[a-zA-Z0-9]{12,200}$/),
   webhookSecret: z.string().regex(/^whsec_[a-zA-Z0-9]{16,200}$/),
   returnOrigin: z.url(),
+  unsubscribedSeats: z.number().int().min(1).max(10_000).optional(),
+  unsubscribedBuilderRequests: z.number().int().min(0).max(100_000).optional(),
   unsubscribedPreviewStarts: z.number().int().min(0).max(100_000),
   plans: z.array(z.object({ id: z.string().regex(/^[a-z0-9-]{1,40}$/), label: z.string().trim().min(1).max(80),
-    price, previewStarts: z.number().int().min(0).max(100_000) }).strict()).min(1).max(10),
-}).strict();
+    price, previewStarts: z.number().int().min(0).max(100_000),
+    seatsPerUnit: z.number().int().min(1).max(1000).optional(), builderRequests: z.number().int().min(0).max(100_000).optional() }).strict()).min(1).max(10),
+}).strict().refine(value =>
+  (!value.plans.some(plan => plan.seatsPerUnit !== undefined) || value.unsubscribedSeats !== undefined) &&
+  (!value.plans.some(plan => plan.builderRequests !== undefined) || value.unsubscribedBuilderRequests !== undefined),
+  { message: 'Configure unsubscribed fallbacks for every metered resource' });
 export type StripeBillingConfig = z.infer<typeof configSchema>;
 
 export function billingConfig(env: NodeJS.ProcessEnv): StripeBillingConfig | undefined {
@@ -27,18 +33,20 @@ export function billingConfig(env: NodeJS.ProcessEnv): StripeBillingConfig | und
   try {
     if (!values.every(Boolean)) throw new Error('incomplete');
     return configSchema.parse({ key: values[0], webhookSecret: values[1], returnOrigin: values[2],
-      unsubscribedPreviewStarts: Number(values[3]), plans: JSON.parse(values[4]!) });
+      unsubscribedPreviewStarts: Number(values[3]),
+      unsubscribedSeats: env.DUALSTATE_BILLING_UNSUBSCRIBED_SEATS ? Number(env.DUALSTATE_BILLING_UNSUBSCRIBED_SEATS) : undefined,
+      unsubscribedBuilderRequests: env.DUALSTATE_BILLING_UNSUBSCRIBED_BUILDER ? Number(env.DUALSTATE_BILLING_UNSUBSCRIBED_BUILDER) : undefined, plans: JSON.parse(values[4]!) });
   } catch { throw new Error('Configure all Stripe billing settings with explicit plans and preview allowances'); }
 }
 
 type Status = OrganizationBilling['status'];
-type Subscription = { status: Status; plan: string | null; price_id: string | null; period_end: number | null; cancel_at_end: boolean };
+type Subscription = { status: Status; plan: string | null; price_id: string | null; period_end: number | null; cancel_at_end: boolean; quantity?: number; version?: number };
 const eligible = (status: Status) => status === 'active' || status === 'trialing';
 const maySubscribe = (status: Status) => status === 'none' || status === 'canceled' || status === 'incomplete_expired';
 const linkedSubscription = z.object({
   id: z.string().regex(/^sub_[a-zA-Z0-9]{3,100}$/), customer, status: statuses, created: z.number().int().nonnegative(),
   current_period_end: z.number().int().positive().max(9999999999), cancel_at_period_end: z.boolean(),
-  items: z.object({ has_more: z.boolean(), data: z.array(z.object({ price: z.object({ id: price }) })).max(10) }),
+  items: z.object({ has_more: z.boolean(), data: z.array(z.object({ price: z.object({ id: price }), quantity: z.number().int().min(1).max(10_000).optional() })).max(10) }),
 });
 type StripeSubscription = z.infer<typeof linkedSubscription>;
 
@@ -71,6 +79,11 @@ export class StripeBilling {
       CREATE TABLE IF NOT EXISTS billing_deliveries(event TEXT PRIMARY KEY, received INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS billing_delivery_expiry ON billing_deliveries(received);
       CREATE TABLE IF NOT EXISTS billing_checkout(org TEXT PRIMARY KEY, plan TEXT NOT NULL, nonce TEXT NOT NULL, expires INTEGER NOT NULL);`);
+    const columns = this.db.prepare('PRAGMA table_info(billing_subscriptions)').all();
+    if (!columns.some(column => column.name === 'quantity'))
+      this.db.exec('ALTER TABLE billing_subscriptions ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1');
+    if (!columns.some(column => column.name === 'version'))
+      this.db.exec('ALTER TABLE billing_subscriptions ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
     this.db.prepare('INSERT OR IGNORE INTO billing_instance VALUES (1,?)').run(Number(this.live));
     if (this.db.prepare('SELECT live FROM billing_instance WHERE id=1').get()?.live !== Number(this.live)) {
       this.db.close();
@@ -83,28 +96,44 @@ export class StripeBilling {
     return this.db.prepare('SELECT customer FROM billing_customers WHERE org=?').get(org)?.customer as string | undefined;
   }
   private subscription(org: string): Subscription {
-    return this.db.prepare('SELECT status,plan,price_id,period_end,cancel_at_end FROM billing_subscriptions WHERE org=?')
+    return this.db.prepare('SELECT status,plan,price_id,period_end,cancel_at_end,quantity,version FROM billing_subscriptions WHERE org=?')
       .get(org) as unknown as Subscription | undefined ?? { status: 'none', plan: null, price_id: null, period_end: null, cancel_at_end: false };
   }
 
-  allowance(org: string) {
-    const state = this.subscription(org);
-    if (eligible(state.status) && state.period_end && state.period_end * 1000 > this.clock()) {
-      const current = this.config.plans.find(plan => plan.id === state.plan && plan.price === state.price_id);
-      if (current) return current.previewStarts;
-    }
-    return this.config.unsubscribedPreviewStarts;
+  private activePlan(state: Subscription) {
+    if (eligible(state.status) && state.period_end && state.period_end * 1000 > this.clock())
+      return this.config.plans.find(plan => plan.id === state.plan && plan.price === state.price_id);
   }
 
-  status(org: string, manage: boolean, used: number, ceiling?: number): OrganizationBilling {
+  allowance(org: string) {
+    return this.activePlan(this.subscription(org))?.previewStarts ?? this.config.unsubscribedPreviewStarts;
+  }
+
+  seats(org: string) {
     const state = this.subscription(org);
+    const plan = this.activePlan(state);
+    if (plan?.seatsPerUnit) return Math.min(10_000, plan.seatsPerUnit * (state.quantity ?? 1));
+    return this.config.unsubscribedSeats;
+  }
+
+  builderBudget(org: string) {
+    return this.activePlan(this.subscription(org))?.builderRequests ?? this.config.unsubscribedBuilderRequests;
+  }
+
+  status(org: string, manage: boolean, used: number, ceiling?: number, members = 0, builderUsed = 0): OrganizationBilling {
+    const state = this.subscription(org);
+    const seats = this.seats(org);
+    const builder = this.builderBudget(org);
     const pending = this.db.prepare('SELECT expires FROM billing_checkout WHERE org=? AND expires>?').get(org, Math.floor(this.clock() / 1000));
     return { configured: true, status: state.status, plan: state.plan,
-      plans: this.config.plans.map(({ id, label, previewStarts }) => ({ id, label, previewStarts })),
+      plans: this.config.plans.map(({ id, label, previewStarts, seatsPerUnit, builderRequests }) => ({ id, label, previewStarts, seatsPerUnit, builderRequests })),
       periodEnd: state.period_end ? new Date(state.period_end * 1000).toISOString() : null,
       cancellationScheduled: Boolean(state.cancel_at_end),
       checkoutPendingUntil: pending ? new Date(Number(pending.expires) * 1000).toISOString() : null,
       canCheckout: manage && maySubscribe(state.status), canManage: manage && Boolean(this.providerCustomer(org)),
+      entitlementVersion: state.version ?? 0,
+      ...(seats !== undefined && { seats: { used: members, limit: seats, quantity: this.activePlan(state) ? state.quantity ?? 1 : null } }),
+      ...(builder !== undefined && { builder: { used: builderUsed, dailyLimit: builder } }),
       usage: { previewStarts: used, dailyLimit: Math.min(this.allowance(org), ceiling ?? Infinity) } };
   }
 
@@ -210,14 +239,16 @@ export class StripeBilling {
     const unmapped = entitled.length > 1 || (!plan && !maySubscribe(record.status));
     return { status: unmapped ? 'unmapped' : record.status, plan: unmapped ? null : plan?.id ?? null,
       price_id: unmapped ? null : plan?.price ?? null,
-      period_end: record.current_period_end, cancel_at_end: record.cancel_at_period_end };
+      period_end: record.current_period_end, cancel_at_end: record.cancel_at_period_end, quantity: record.items.data[0]?.quantity ?? 1 };
   }
 
   private persistSubscription(org: string, value: Subscription) {
-    this.db.prepare(`INSERT INTO billing_subscriptions VALUES (?,?,?,?,?,?) ON CONFLICT(org)
+    this.db.prepare(`INSERT INTO billing_subscriptions(org,status,plan,price_id,period_end,cancel_at_end,quantity) VALUES (?,?,?,?,?,?,?) ON CONFLICT(org)
       DO UPDATE SET status=excluded.status,plan=excluded.plan,price_id=excluded.price_id,
-        period_end=excluded.period_end,cancel_at_end=excluded.cancel_at_end`)
-      .run(org, value.status, value.plan, value.price_id, value.period_end, Number(value.cancel_at_end));
+        period_end=excluded.period_end,cancel_at_end=excluded.cancel_at_end, quantity=excluded.quantity, version=version+1
+      WHERE status IS NOT excluded.status OR plan IS NOT excluded.plan OR price_id IS NOT excluded.price_id
+        OR period_end IS NOT excluded.period_end OR cancel_at_end IS NOT excluded.cancel_at_end OR quantity IS NOT excluded.quantity`)
+      .run(org, value.status, value.plan, value.price_id, value.period_end, Number(value.cancel_at_end), value.quantity ?? 1);
     if (!maySubscribe(value.status)) this.db.prepare('DELETE FROM billing_checkout WHERE org=?').run(org);
   }
 
@@ -255,7 +286,7 @@ export class StripeBilling {
 }
 
 export async function registerStripeBilling(api: FastifyInstance, billing: StripeBilling | undefined, orgs: Organizations,
-  verifySession: (req: FastifyRequest) => void, starts: (org: string) => number, changed: (org: string) => void, ceiling?: number) {
+  verifySession: (req: FastifyRequest) => void, starts: (org: string) => number, changed: (org: string) => void, ceiling?: number, builderUsed: (org: string) => number = () => 0) {
   const orgParams = z.object({ org: z.uuid() });
   const base = '/api/organizations/:org/billing';
   const scoped = { config: { organization: true } };
@@ -269,7 +300,7 @@ export async function registerStripeBilling(api: FastifyInstance, billing: Strip
     const { org } = orgParams.parse(req.params);
     const actor = req.access!.actor.id;
     orgs.requireMember(org, actor);
-    const result: OrganizationBilling = billing ? billing.status(org, orgs.isOwner(org, actor), starts(org), ceiling)
+    const result: OrganizationBilling = billing ? billing.status(org, orgs.isOwner(org, actor), starts(org), ceiling, orgs.seatsUsed(org), builderUsed(org))
       : { configured: false, status: 'none', plan: null, plans: [], periodEnd: null, cancellationScheduled: false,
         checkoutPendingUntil: null, canCheckout: false, canManage: false, usage: null };
     return result;
@@ -292,7 +323,7 @@ export async function registerStripeBilling(api: FastifyInstance, billing: Strip
     owner(req, org);
     await billing.refresh(org, () => owner(req, org));
     changed(org);
-    return billing.status(org, true, starts(org), ceiling);
+    return billing.status(org, true, starts(org), ceiling, orgs.seatsUsed(org), builderUsed(org));
   });
   await api.register(async scope => {
     scope.removeContentTypeParser('application/json');

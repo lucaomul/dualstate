@@ -2,6 +2,8 @@ export interface BillingPlan {
   id: string;
   label: string;
   previewStarts: number;
+  seatsPerUnit?: number;
+  builderRequests?: number;
 }
 
 export interface OrganizationBilling {
@@ -14,5 +16,8 @@ export interface OrganizationBilling {
   checkoutPendingUntil: string | null;
   canCheckout: boolean;
   canManage: boolean;
+  entitlementVersion?: number;
+  seats?: { used: number; limit: number; quantity: number | null };
+  builder?: { used: number; dailyLimit: number };
   usage: { previewStarts: number; dailyLimit: number } | null;
 }

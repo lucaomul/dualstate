@@ -10,12 +10,13 @@ export class BuilderUsage {
         status TEXT NOT NULL,input_bytes INTEGER NOT NULL,output_bytes INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS usage_day ON provider_usage(owner,day);
       UPDATE provider_usage SET status='interrupted' WHERE status='started';`);
+    this.db.exec('CREATE TABLE IF NOT EXISTS organization_builder_usage(organization TEXT, day TEXT, requests INTEGER NOT NULL, PRIMARY KEY(organization,day))');
     this.clean();
   }
   private clean() {
-    this.db
-      .prepare('DELETE FROM provider_usage WHERE day<?')
-      .run(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
+    const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    this.db.prepare('DELETE FROM provider_usage WHERE day<?').run(cutoff);
+    this.db.prepare('DELETE FROM organization_builder_usage WHERE day<?').run(cutoff);
   }
   set(owner: string, maximum: number) {
     this.db.prepare('INSERT OR REPLACE INTO request_limits VALUES(?,?)').run(owner, maximum);
@@ -33,13 +34,20 @@ export class BuilderUsage {
       .all(owner, day);
     return { day, maximum, used: rows.reduce((n, r) => n + Number(r.requests), 0), rows };
   }
-  reserve(owner: string, provider: string, bytes: number) {
+  organizationUsed(organization: string, day = new Date().toISOString().slice(0, 10)) {
+    return Number(this.db.prepare('SELECT requests n FROM organization_builder_usage WHERE organization=? AND day=?').get(organization, day)?.n ?? 0);
+  }
+  reserve(owner: string, provider: string, bytes: number, budget?: { organization: string; limit: number }) {
     // Caller holds the same SQLite write transaction as the conversation append.
     this.clean();
     const { used, maximum, day } = this.current(owner);
     if (used >= maximum) throw new InputError('Your daily Builder request limit has been reached', 429);
+    if (budget && this.organizationUsed(budget.organization, day) >= budget.limit)
+      throw new InputError('The organization daily Builder request limit has been reached', 429);
     const id = randomUUID();
     this.db.prepare("INSERT INTO provider_usage VALUES(?,?,?,?,'started',?,0)").run(id, owner, day, provider, bytes);
+    if (budget) this.db.prepare(`INSERT INTO organization_builder_usage VALUES(?,?,1)
+      ON CONFLICT(organization,day) DO UPDATE SET requests=requests+1`).run(budget.organization, day);
     return id;
   }
   finish(id: string, status: string, bytes: number) {

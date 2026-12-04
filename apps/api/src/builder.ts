@@ -44,6 +44,7 @@ export function builderRoutes(
   workspace: Workspace,
   authorize: (req: FastifyRequest, project: string, role: ProjectRole) => void,
   evidence: {
+    budget?(project: string): { organization: string; limit: number } | undefined;
     people(project: string): { id: string; name: string }[];
     impact(project: string, state: string, revision: string): Impact | null;
   },
@@ -437,7 +438,7 @@ export function builderRoutes(
     let usageId: string, responseId: number | bigint;
     db.exec('BEGIN IMMEDIATE');
     try {
-      usageId = usage.reserve(credentialId, input.provider, Buffer.byteLength(JSON.stringify(messages)));
+      usageId = usage.reserve(credentialId, input.provider, Buffer.byteLength(JSON.stringify(messages)), evidence.budget?.(row.project));
       const requestId = insert.run(row.id, actor.id, actor.name, 'user', input.text, input.path ?? null, revision, 'complete').lastInsertRowid;
       if (tools.length)
         insert.run(
@@ -550,6 +551,7 @@ export function builderRoutes(
     return { accepted: true };
   });
   return {
+    organizationUsed: (organization: string) => usage.organizationUsed(organization),
     personalData(identity: string) {
       return {
         connectedProviders: db.prepare('SELECT provider FROM credentials WHERE actor=? ORDER BY provider').all(identity).map(r=>String(r.provider)),
