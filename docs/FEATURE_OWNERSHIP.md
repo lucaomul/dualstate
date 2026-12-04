@@ -27,3 +27,9 @@ Feature metadata is persisted alongside Coordinator tasks in the existing Pip SQ
 Expand **State Radar** on a confirmed feature to see existing Pip comparisons whose evidence references a confirmed path. The card includes affected files, both development revisions and a link to the current comparison. Findings cover potential overlap, shared symbols and dependencies. Current report coverage shows how many changed states have completed static analysis.
 
 `GET /api/projects/:project/features/radar` requires project reader access. It returns `FeatureRadar` with bounded evidence grouped by feature ID and project-wide static report coverage. Membership is checked again after loading project evidence. Paths match by exact repository-relative name. This uses the existing Pip snapshot limits and the latest reports, so an empty result reflects the available evidence. The comparison link opens the live view and is disabled when the loaded state heads differ from the evidence.
+
+## From claimed work to code and Builder
+
+A claim on an active state links to that target in Code Studio. A contributor can also open a private Builder conversation from their own open claim. The conversation uses the current state head and pre-fills the confirmed target. It starts as a planning request. The contributor can opt into a replacement draft and explicitly send to their connected provider. Existing Builder membership, conversation privacy, revision validation, usage limits and human-reviewed draft application apply.
+
+The reference client uses the existing `POST /api/projects/:project/spaces` with `kind: "assistant"`, the development state and the expected revision. It navigates to the returned room and keeps the unsent prompt in memory. Reloading retains the room and sent messages. The unsent prefill lasts for the current client session.

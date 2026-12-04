@@ -72,7 +72,7 @@ function Changes({ changes, open }: { changes: Change[]; open?: (path: string) =
 export function App() {
   const client = useQueryClient();
   const [location, setLocation] = useState(readLocation);
-  const [fixContext,setFixContext]=useState<{room:string;project:string;request:string;path:string;revision:string}>();
+  const [builderContext,setBuilderContext]=useState<{room:string;project:string;request:string;path:string;revision:string;draft?:boolean}>();
   const [pipTarget,setPipTarget]=useState<PipAction['kind']>();
   useEffect(()=>{
     if(!pipTarget)return;
@@ -240,14 +240,21 @@ export function App() {
     navigate({ page: next, project: project?.id, state: stateId || state?.id,
       report: reviewPage && integrationId ? integrationId : undefined });
   }
-  async function fixFinding(finding:PipFinding,discussion=false) {
-    const evidence=finding.evidence.find(e=>e.state && e.revision && e.paths?.length);
-    if(!project || !evidence?.state || !evidence.revision || !evidence.paths?.[0]) throw new Error('Current file evidence is required');
-    const room=await api<{id:string}>('/projects/'+project.id+'/spaces','POST',{
-      kind:discussion?'discussion':'assistant',state:evidence.state,revision:evidence.revision,title:'Pip · '+finding.ruleId,
+  async function startBuilderSession(input: { kind: 'assistant' | 'discussion'; state: string; revision: string; path: string; title: string; request: string; draft?: boolean }) {
+    if (!project) throw new Error('Choose a project first');
+    const { kind, state, revision, path, title, request, draft } = input;
+    const room = await api<{ id: string }>('/projects/' + project.id + '/spaces', 'POST', { kind, state, revision, title });
+    setBuilderContext({ room: room.id, project: project.id, request, path, revision, draft });
+    navigate({ page: 'Builder', project: project.id, state, room: room.id });
+  }
+  async function fixFinding(finding: PipFinding, discussion = false) {
+    const evidence = finding.evidence.find(item => item.state && item.revision && item.paths?.length);
+    if (!evidence?.state || !evidence.revision || !evidence.paths?.[0]) throw new Error('Current file evidence is required');
+    await startBuilderSession({
+      kind: discussion ? 'discussion' : 'assistant', state: evidence.state, revision: evidence.revision,
+      title: 'Pip · ' + finding.ruleId, path: evidence.paths[0],
+      request: (discussion ? 'Can we review this together? ' : '') + finding.conclusion + ' ' + finding.recommendation,
     });
-    setFixContext({room:room.id,project:project.id,request:(discussion?'Can we review this together? ':'')+finding.conclusion+' '+finding.recommendation,path:evidence.paths[0],revision:evidence.revision});
-    go('Builder');
   }
   function openPipAction(action: PipAction) {
     if (!project) return;
@@ -431,10 +438,14 @@ export function App() {
         <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
       {page === 'Join project' ? <Panel title="Use a project invitation"><JoinProject signIn={applyToken}
         open={id => navigate({ page: 'Live Workspace', project: id })} /><p className="muted">Already have an access token? <button className="link" onClick={() => go('Settings')}>Open access settings</button></p></Panel>
-      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
+      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={builderContext?.project===project.id?builderContext:undefined}/></Suspense>
       : page === 'Team' && access.data ? <div className="stack">
         {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
-        {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')} compare={openPipAction}/></Suspense>}
+        {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')} compare={openPipAction} openSource={openFile}
+          startBuilder={({ name, state, revision, path }) => startBuilderSession({
+            kind: 'assistant', state, revision, path, title: 'Feature · ' + name, draft: false,
+            request: 'Help me plan the next change for the ' + name + ' feature using the selected source file.',
+          })}/></Suspense>}
         <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
       </div>
       : page === 'Settings' ? <div className="stack">

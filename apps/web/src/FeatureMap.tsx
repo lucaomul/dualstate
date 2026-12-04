@@ -10,11 +10,15 @@ export default function FeatureMap({
   access,
   coordinator,
   compare,
+  openSource,
+  startBuilder,
 }: {
   project: Project;
   access: WorkspaceAccess;
   coordinator: () => void;
   compare: (action: Extract<PipAction, {kind: 'comparison'}>) => void;
+  openSource: (state: string, path: string) => void;
+  startBuilder: (context: {name: string; state: string; revision: string; path: string}) => Promise<void>;
 }) {
   const root = '/projects/' + project.id,
     client = useQueryClient();
@@ -122,14 +126,22 @@ export default function FeatureMap({
                 {f.work.length ? (
                   <>
                     <ul>
-                      {f.work.map((w) => (
-                        <li key={w.id}>
+                      {f.work.map((w) => {
+                        const target = states.find(state => state.id === w.state);
+                        return <li key={w.id}>
                           {people.data?.find((p) => p.id === w.assignee)?.name ??
                             (w.assignee === access.actor.id ? access.actor.name : 'Project member')}{' '}
                           · {states.find((s) => s.id === w.state)?.name ?? 'Historical state'} ·{' '}
                           {w.status.replace('_', ' ')}
-                        </li>
-                      ))}
+                          {target && <div className="actions">
+                            <button onClick={() => openSource(target.id, w.target)}>Open in Code Studio</button>
+                            {edit && access.membershipEnabled && w.assignee === access.actor.id && w.status !== 'done' &&
+                              <button disabled={busy} onClick={() => void act(() => startBuilder({
+                                name: f.name, state: target.id, revision: target.head, path: w.target,
+                              }))}>Start private Builder conversation</button>}
+                          </div>}
+                        </li>;
+                      })}
                     </ul>
                     <button onClick={coordinator}>Open Coordinator</button>
                   </>

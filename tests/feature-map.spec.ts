@@ -94,6 +94,23 @@ test('contributors confirm source evidence and claim two states before inspectin
     await expect(page).toHaveURL(/coordinator/);
     await page.getByText('Show evidence', { exact: true }).first().click();
     await expect(page.getByText(/open work items reference the same implementation path/).first()).toBeVisible();
+    await page.goto(origin + '/#team?project=' + project.id);
+    await page.getByText('Feature map and work ownership', { exact: true }).click();
+    const alex = page.getByRole('listitem').filter({ hasText: 'Alex · Desktop launch · in progress' });
+    await alex.getByRole('button', { name: 'Open in Code Studio' }).click();
+    await expect(page).toHaveURL(new RegExp('state=' + desktop.id + '.*file=src'));
+    await page.goBack();
+    await page.getByText('Feature map and work ownership', { exact: true }).click();
+    await alex.getByRole('button', { name: 'Start private Builder conversation' }).click();
+    await expect(page.getByLabel('Source path (optional)')).toHaveValue('src/main.ts');
+    await expect(page.getByRole('textbox', { name: 'Request', exact: true })).toHaveValue(/Launch screen feature/);
+    await expect(page.getByLabel('Propose replacement for the selected file')).not.toBeChecked();
+    const room = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('room');
+    expect(room).toBeTruthy();
+    const hidden = await second.request.get(origin + '/api' + base + '/spaces/' + room, {
+      headers: { authorization: 'Bearer ' + b.token },
+    });
+    expect(hidden.status()).toBe(404);
   } finally {
     await first.close();
     await second.close();

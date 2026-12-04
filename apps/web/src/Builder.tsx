@@ -23,7 +23,7 @@ export function Builder({
   roomLink,
 }: {
   roomLink?: string;
-  initial?: { room: string; request: string; path: string; revision: string };
+  initial?: { room: string; request: string; path: string; revision: string; draft?: boolean };
   project: Project;
   access: WorkspaceAccess;
   open: (state: string, path: string) => void;
@@ -422,7 +422,7 @@ export function Builder({
               {room.kind === 'assistant' && (
                 <>
                   <label className="checkbox">
-                    <input type="checkbox" name="draft" defaultChecked={!!fix} />
+                    <input type="checkbox" name="draft" defaultChecked={fix?.draft ?? Boolean(fix)} />
                     Propose replacement for the selected file
                   </label>
                   <p>Sending shares the request, recent conversation and selected file contents with {provider}.</p>

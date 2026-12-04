@@ -10,6 +10,8 @@ The Team view links confirmed features to actual source revisions, independent s
 
 Feature cards can display current Pip comparison evidence keyed by confirmed feature ID. [State Radar contract](FEATURE_OWNERSHIP.md#feature-state-radar)
 
+An active feature claim can open Code Studio at its target or start a private, revision-checked Builder room through the existing conversation API. [Feature-to-Builder flow](FEATURE_OWNERSHIP.md#from-claimed-work-to-code-and-builder)
+
 Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](ACCOUNT_CONTROLS.md)
 
 The continuation from `139f504` adds team-owned projects, GitHub device authorization, private Builder conversations, scoped BYOK, reviewed proposals and constrained candidates. [Current setup, access rules and API changes](TEAM_WORKSPACES.md)
