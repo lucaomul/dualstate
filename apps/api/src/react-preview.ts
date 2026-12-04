@@ -43,6 +43,11 @@ export function reactPreviewRoutes(
     const { project, revision } = revSchema.extend({ project: z.uuid() }).parse(req.params);
     return replay(req, project, revision);
   });
+  api.delete(history + '/:revision', (req) => {
+    const { project, revision } = revSchema.extend({ project: z.uuid() }).parse(req.params);
+    authorize(req, project, 'maintainer');
+    return saved.remove(project, revision);
+  });
   for (const path of previewPaths) {
     const endpoint = '/api/projects/:project' + path + '/react-preview';
     const stored = endpoint + '/saved';

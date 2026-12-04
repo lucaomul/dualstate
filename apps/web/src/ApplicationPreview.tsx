@@ -41,6 +41,8 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
       return api<ReactOutput>(reactUrl + '?revision=' + target.revision);
     },
   });
+  const selectedHistory = mode === 'saved' && historical;
+  const displayedRevision = selectedHistory || target.revision;
   const expires = mode === 'saved' ? component.data?.expires : undefined;
   useEffect(() => {
     if (!expires) return;
@@ -55,7 +57,8 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     setSaving(true);
     setMessage('');
     try {
-      await api(reactUrl + '/saved', method, { revision: target.revision });
+      if (method === 'DELETE' && selectedHistory) await api(historyUrl + '/' + selectedHistory, method);
+      else await api(reactUrl + '/saved', method, { revision: target.revision });
       if (method === 'DELETE') setMode('static');
       await Promise.all([runtime.refetch(), history.refetch()]);
       setMessage(method === 'DELETE' ? 'Saved render removed.' : 'Render saved.');
@@ -66,7 +69,7 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     }
   }
   return <section className={'preview-frame' + (expanded ? ' expanded' : '')} aria-label={target.label + ' preview'}>
-    <header><strong>{target.label}</strong><code title={target.revision}>{target.revision.slice(0, 8)}</code>
+    <header><strong>{target.label}</strong><code title={displayedRevision}>{displayedRevision.slice(0, 8)}</code>
       <button aria-label={'Refresh ' + target.label + ' preview'} disabled={renderReact ? component.isFetching : report.isFetching} onClick={() => void (renderReact ? component.refetch() : report.refetch())}><RefreshCw size={15} /></button></header>
     {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision} dailyLimit={runtime.data.liveStartsPerDay}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
@@ -81,11 +84,12 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
         {mode === 'react' ? 'Show static HTML' : available.canRenderReact ? 'Render React component' : 'View shared React output'}
       </button>}
       {available?.savedRenderExpires && <>
-        <button aria-pressed={mode === 'saved'} onClick={() => { setHistorical(''); setMode(mode === 'saved' && !historical ? 'static' : 'saved'); }}>
+        <button aria-pressed={mode === 'saved' && !historical} onClick={() => { setHistorical(''); setMode(mode === 'saved' && !historical ? 'static' : 'saved'); }}>
           {mode === 'saved' && !historical ? 'Close saved render' : 'View saved render'} · expires {new Date(available.savedRenderExpires).toLocaleDateString()}
         </button>
-        {available.canRemoveSavedRender && <button disabled={saving} onClick={() => void retain('DELETE')}>Remove saved render</button>}
       </>}
+      {(available?.savedRenderExpires || selectedHistory) && available?.canRemoveSavedRender &&
+        <button disabled={saving} onClick={() => void retain('DELETE')}>Remove saved render</button>}
       {mode === 'react' && component.data && available?.canRenderReact && <button disabled={saving} onClick={() => void retain('POST')}>
         {available.savedRenderExpires ? 'Renew saved render' : 'Save this render for seven days'}
       </button>}

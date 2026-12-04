@@ -19,8 +19,8 @@ it('migrates legacy renders, scopes history, verifies bytes and refuses expired 
   db.prepare('INSERT INTO frames VALUES(?,?,?,?,?)').run(project, revision, Date.now(), Date.now()+60000, JSON.stringify(output));
   const saved = new SavedPreviews(path);
   const api = Fastify();
-  reactPreviewRoutes(api, {} as Workspace, undefined, saved, (_, id) => {
-    if (project !== id) throw new InputError('Access denied', 403);
+  reactPreviewRoutes(api, {} as Workspace, undefined, saved, (req, id, role) => {
+    if (project !== id || (role === 'maintainer' && req.headers.authorization !== 'owner')) throw new InputError('Access denied', 403);
   });
   const base = '/api/projects/' + project + '/react-preview/saved';
   try {
@@ -37,7 +37,8 @@ it('migrates legacy renders, scopes history, verifies bytes and refuses expired 
     db.exec('UPDATE frames SET expires=0');
     expect((await api.inject(base)).json().renders).toEqual([]);
     expect((await api.inject(base + '/' + revision)).statusCode).toBe(404);
-    saved.remove(project, revision);
+    expect((await api.inject({method:'DELETE',url:base+'/'+revision})).statusCode).toBe(403);
+    expect((await api.inject({method:'DELETE',url:base+'/'+revision,headers:{authorization:'owner'}})).statusCode).toBe(200);
     expect(db.prepare('SELECT * FROM frame_integrity').all()).toEqual([]);
   } finally { await api.close(); saved.close(); db.close(); rmSync(dir, {recursive:true,force:true}); }
 });
