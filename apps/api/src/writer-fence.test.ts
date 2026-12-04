@@ -1,8 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { activateWriterEpoch, parseWriterEpoch } from './writer-fence.ts';
+import { acquireWorkspaceWriter, activateWriterEpoch, parseWriterEpoch } from './writer-fence.ts';
 import { createBackup, restoreBackup } from './backup.ts';
 import { createApi } from './server.ts';
 
@@ -59,6 +60,23 @@ it('accepts only canonical safe integer epochs', () => {
   for (const invalid of ['-1', '01', '1e2', '1.0', '9007199254740992', '']) {
     expect(() => parseWriterEpoch(invalid)).toThrow('safe integer');
   }
+});
+
+it('requires a new credential at promotion even when the previous host knows the replacement epoch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-writer-credential-'));
+  const first = randomBytes(32).toString('hex');
+  const next = randomBytes(32).toString('hex');
+  try {
+    activateWriterEpoch(root, 0, 10, first);
+    acquireWorkspaceWriter(root, 10, first).unlock();
+    expect(() => activateWriterEpoch(root, 10, 11)).toThrow('new credential');
+    expect(() => activateWriterEpoch(root, 10, 11, first)).toThrow('previously unused');
+    expect(activateWriterEpoch(root, 10, 11, next)).toEqual({ epoch: 11 });
+    expect(() => acquireWorkspaceWriter(root, 11, first)).toThrow('credential does not match');
+    expect(() => acquireWorkspaceWriter(root, 11)).toThrow('credential does not match');
+    expect(() => activateWriterEpoch(root, 11, 12, first)).toThrow('previously unused');
+    acquireWorkspaceWriter(root, 11, next).unlock();
+  } finally { await rm(root, { force: true, recursive: true }); }
 });
 
 it('releases the writer lock when a later database fails startup', async () => {

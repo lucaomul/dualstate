@@ -13,14 +13,17 @@ const exec = promisify(execFile);
 const cwd = new URL('../', import.meta.url);
 const root = await mkdtemp(join(tmpdir(), 'ds-epoch-drill-'));
 const token = randomBytes(32).toString('hex');
+const firstCredential = randomBytes(32).toString('hex');
+const nextCredential = randomBytes(32).toString('hex');
 const children = new Set();
 const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('DUALSTATE_')));
 const env = { ...fixtureEnv, DUALSTATE_DATA: root, DUALSTATE_TOKEN: token, DUALSTATE_HOST: '127.0.0.1',
   DUALSTATE_WORKSPACE_WRITER: '', DUALSTATE_AUTH_MODE: 'local' };
 
-async function writer(epoch, port = '0') {
+async function writer(epoch, credential, port = '0') {
   const child = spawn(process.execPath, ['apps/api/dist/server.js'], {
-    cwd, env: { ...env, DUALSTATE_PORT: port, DUALSTATE_WRITER_EPOCH: String(epoch) }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, env: { ...env, DUALSTATE_PORT: port, DUALSTATE_WRITER_EPOCH: String(epoch),
+      DUALSTATE_WRITER_CREDENTIAL: credential }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.add(child);
   child.once('exit', () => children.delete(child));
@@ -47,14 +50,15 @@ async function stop(child, signal) {
   await exited;
 }
 
-async function activate(previous, next) {
-  await exec(process.execPath, ['apps/api/dist/writer-cli.js', 'activate', root, String(previous), String(next)], { cwd });
+async function activate(previous, next, credential) {
+  await exec(process.execPath, ['apps/api/dist/writer-cli.js', 'activate', root, String(previous), String(next)],
+    { cwd, env: { ...env, DUALSTATE_WRITER_CREDENTIAL: credential } });
 }
 
 let edge;
 try {
-  await activate(0, 1);
-  const first = await writer(1);
+  await activate(0, 1, firstCredential);
+  const first = await writer(1, firstCredential);
   edge = workspaceGateway(first.origin);
   edge.listen(0, '127.0.0.1');
   await once(edge, 'listening');
@@ -73,12 +77,13 @@ try {
   const state = await send('POST', base + '/states', { name: 'Durable state', owner: 'Fixture' });
   const path = base + '/states/' + state.id + '/file';
   const committed = await send('PUT', path, { path: 'demo.ts', revision: state.head, content: 'export const value = 2;' });
-  await assert.rejects(activate(1, 2), /workspace is in use/);
+  await assert.rejects(activate(1, 2, nextCredential), /workspace is in use/);
   await stop(first, 'SIGKILL');
   await send('GET', '/health', undefined, 502);
-  await activate(1, 2);
-  await assert.rejects(writer(1), /writer epoch is stale/);
-  await writer(2, new URL(first.origin).port);
+  await activate(1, 2, nextCredential);
+  await assert.rejects(writer(1, firstCredential), /writer epoch is stale/);
+  await assert.rejects(writer(2, firstCredential), /credential does not match/);
+  await writer(2, nextCredential, new URL(first.origin).port);
   const recovered = await send('GET', path + '?path=demo.ts');
   assert.equal(recovered.revision, committed.revision);
   await send('PUT', path, { path: 'demo.ts', revision: state.head, content: 'export const value = 3;' }, 409);

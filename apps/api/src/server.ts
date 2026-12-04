@@ -138,6 +138,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   vercelTransport?: typeof fetch;
   githubWebhookSecret?: string;
   writerEpoch?: number;
+  writerCredential?: string;
   runner?: { token: string; profile: string; required?: boolean; artifactRetentionDays?: number };
 }) {
   if (options.runner && (options.runner.token.length < 24 || options.runner.token === options.token)) {
@@ -179,7 +180,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const readyConfig = readinessOptions.parse(options.readiness);
   if (readyConfig.runnerMaxAgeMs !== undefined && !profile) throw new Error('Runner readiness requires a configured check runner');
   await mkdir(options.root, { recursive: true, mode: 0o700 });
-  const { unlock, epoch: writerEpoch } = acquireWorkspaceWriter(options.root, options.writerEpoch);
+  const { unlock, epoch: writerEpoch } = acquireWorkspaceWriter(options.root, options.writerEpoch, options.writerCredential);
   await using services = new AsyncDisposableStack();
   services.defer(unlock);
   const own = <T extends { close(): void | Promise<void> }>(service: T) => {
@@ -1318,6 +1319,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks, artifactRetentionDays: process.env.DUALSTATE_ARTIFACT_RETENTION_DAYS ? Number(process.env.DUALSTATE_ARTIFACT_RETENTION_DAYS) : undefined } : undefined,
       root: resolve(process.env.DUALSTATE_DATA ?? '../../.dualstate'),
       writerEpoch: process.env.DUALSTATE_WRITER_EPOCH ? parseWriterEpoch(process.env.DUALSTATE_WRITER_EPOCH) : undefined,
+      writerCredential: process.env.DUALSTATE_WRITER_CREDENTIAL || undefined,
       token, webRoot: process.env.DUALSTATE_WEB_ROOT ? resolve(process.env.DUALSTATE_WEB_ROOT) : undefined,
     });
     const address = await api.listen({ host, port: Number(process.env.DUALSTATE_PORT ?? 3001) });

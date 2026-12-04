@@ -7,7 +7,8 @@ try {
   if (operation !== 'activate' || !directory || previous === undefined || next === undefined || extra !== undefined) {
     throw new Error('Usage: writer activate <offline-data> <previous-epoch> <new-epoch>');
   }
-  const result = activateWriterEpoch(realpathSync(directory), parseWriterEpoch(previous), parseWriterEpoch(next));
+  const result = activateWriterEpoch(realpathSync(directory), parseWriterEpoch(previous), parseWriterEpoch(next),
+    process.env.DUALSTATE_WRITER_CREDENTIAL || undefined);
   console.log(JSON.stringify(result));
 } catch (issue) {
   console.error(issue instanceof Error ? issue.message : 'Writer activation failed');
