@@ -36,7 +36,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Local identity closure and export exist. Complete provider erasure and expand record/artifact coverage. Sol A implements signed Pip metadata/history pagination, per-project private preferences and full retained usage pagination. Remaining export manifest/index and collection coverage plus lifecycle criteria prevent closure."
+      "note": "Implemented consented upstream-erasure coordination, manifest/discovery, retained private Builder transcripts/attempts/tool/usage receipts, Pip task metadata/history/preferences, personal memory/audit and finding responses. Remains PARTIAL: account export still lacks durable workspace proposal-application evidence, authorized shared authored/review records and complete source-bearing task-result coverage. Live erasure verification is separately pending."
     },
     {
       "package": "GitHub import, publication transport and readback",
@@ -229,5 +229,5 @@
       "note": "Requires the separate frontend, scoped credentials, workers and a protected disposable repository."
     }
   ],
-  "lastVerifiedImplementation": "2fde89ab4d5ed9c204b3ff388cc7fd8680ff50f6"
+  "lastVerifiedImplementation": "0377977bc1d383a7212f81122f0cd388cb1d5d91"
 }
