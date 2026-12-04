@@ -235,3 +235,7 @@ Lint, TypeScript, the production build, 10 focused API cases and 7 Chromium jour
 ## Scheduled candidate checks from Pip
 
 The focused run passed 16 Vitest cases across the companion and isolated check files, and three Chromium companion journeys. The tests cover real Git candidate dispatch, membership revocation, stale inputs, cross-user cancellation denial and recovery after a durable queue write. The browser scheduled and reopened the same queued check. It did not simulate a passing worker result.
+
+## Stripe billing and organization allowance
+
+The focused billing and preview tests passed, including signed bad/expired event rejection, mode separation, durable event deduplication, live-owner checks, authoritative cancellation, unknown plan handling and allowance consumption across the preview dispatch boundary. Chromium verified that an organization member can see usage and only the owner can explicitly continue to checkout. The transport and browser checkout destination were controlled fixtures. No Stripe charge, hosted event or real payment method was used.

@@ -25,4 +25,5 @@
 | Code Time Machine and render retention | Implemented and tested | Reachable historical checkpoints, static comparisons, retained sanitized React output, expiry and maintainer deletion. Full historical runtime replay is unsupported. |
 | Compatibility Forecast | Implemented and tested | Revision-keyed, ordered combinations of two to four states, cached reports, conflict detection and quota. [Workflows and API](REVIEW_WORKBENCH.md) |
 | Builder usage limits | Implemented and tested | Per-user UTC budgets, actual byte counts, cancellation/failure accounting and restart persistence. |
-| Vercel integration, billing and production multi-tenancy | Designed but not implemented | No payment or production deployment was performed. |
+| Organization billing and preview entitlements | Implemented but requiring live validation | Operator-configured Stripe Checkout and Customer Portal, signed and idempotent reconciliation, organization-scoped allowance. Seat billing and other meters remain open. [Billing](BILLING_OPERATIONS.md) |
+| Vercel integration and production multi-instance operations | Designed but not implemented | No production deployment was performed. |

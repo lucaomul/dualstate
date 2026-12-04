@@ -25,14 +25,18 @@ export class PreviewStartBudget {
     return new InputError('Daily interactive preview start limit reached. Try again after 00:00 UTC.', 429);
   }
 
-  check(project: string, organization: string | undefined, limit: number) {
+  used(project: string, organization?: string) {
     const day = new Date(this.clock()).toISOString().slice(0, 10);
-    const row = this.db.prepare('SELECT starts FROM live_preview_starts WHERE day=? AND scope=?')
-      .get(day, this.scope(project, organization));
-    if (Number(row?.starts ?? 0) >= limit) throw this.exhausted();
+    return Number(this.db.prepare('SELECT starts FROM live_preview_starts WHERE day=? AND scope=?')
+      .get(day, this.scope(project, organization))?.starts ?? 0);
+  }
+
+  check(project: string, organization: string | undefined, limit: number) {
+    if (this.used(project, organization) >= limit) throw this.exhausted();
   }
 
   admit(project: string, organization: string | undefined, limit: number) {
+    if (limit === 0) throw this.exhausted();
     const day = new Date(this.clock()).toISOString().slice(0, 10);
     const scope = this.scope(project, organization);
     if (day !== this.lastPrune) {

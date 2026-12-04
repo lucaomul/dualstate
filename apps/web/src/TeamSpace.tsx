@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MemoryNotebook } from './CompanionMemory';
 import { TeamChannels } from './TeamChannels';
 import { GitHubDevice } from './GitHubDevice';
+import { OrganizationBilling } from './OrganizationBilling';
 import { api } from './api';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index';
 import type { OrganizationReviewPolicy } from '../../../packages/shared/src/review-policy';
@@ -138,6 +139,7 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
             </form>}
           </details></section>}
           {owner && <OrganizationGitHub key={org.id} base={base} imported={() => client.invalidateQueries()} />}
+          <OrganizationBilling key={org.id} endpoint={base + '/billing'} actor={access.actor.id} />
           <section className="panel"><details onToggle={event => setShowPolicy(event.currentTarget.open)}>
             <summary>Organization review policy</summary>
             {showPolicy && policy.isPending && <p role="status">Loading review policy…</p>}

@@ -130,9 +130,10 @@ export function LiveBrowser({ url, revision, dailyLimit }: { url: string; revisi
   return (
     <section className="live-browser">
       {dailyLimit && !session && <small>Up to {dailyLimit} interactive starts per UTC day, shared across this organization or standalone project. Reloading an open preview uses the same start.</small>}
+      {dailyLimit === 0 && !session && <p>Interactive preview starts are unavailable under this organization's current allowance.</p>}
       {error && <p role="alert">{error}</p>}
       {!session ? (
-        <button disabled={busy} onClick={() => void start()}>
+        <button disabled={busy || dailyLimit === 0} onClick={() => void start()}>
           {busy ? 'Starting offline browser…' : 'Start interactive preview'}
         </button>
       ) : (

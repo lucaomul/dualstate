@@ -18,6 +18,7 @@ import { KeyVault } from './builder-provider.ts';
 import { accountRoutes } from './account-routes.ts';
 import { personalScope } from './account-store.ts';
 import { builderRoutes } from './builder.ts';
+import { billingConfig, registerStripeBilling, StripeBilling, stripeWebhookRoute, type StripeBillingConfig } from './billing.ts';
 import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
 import { organizationRoutes } from './org-routes.ts';
 import { Workspace } from './workspace.ts';
@@ -124,6 +125,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   pushSource?: ConstructorParameters<typeof Workspace>[3];
   githubPublish?: boolean;
   requirePeerReview?: boolean;
+  billing?: StripeBillingConfig;
+  billingTransport?: typeof fetch;
   githubWebhookSecret?: string;
   runner?: { token: string; profile: string; required?: boolean };
 }) {
@@ -135,6 +138,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const hostedAccount=options.supabase && options.publicAuthKey?{issuer:options.supabase.issuer,key:options.publicAuthKey,providers:options.authProviders??[]}:null;
   const csp=hostedAccount?productionCsp.replace("connect-src 'self'","connect-src 'self' "+new URL(hostedAccount.issuer).origin):productionCsp;
   const membershipEnabled = Boolean(options.token || options.supabase);
+  if (options.billing && !membershipEnabled) throw new Error('Stripe billing requires workspace authentication');
   if (options.requirePeerReview && !membershipEnabled) throw new Error('Named project members are required when peer review is enforced');
   if(options.previewBroker && (!membershipEnabled || options.previewBroker.token.length<32 || !Number.isInteger(options.previewBroker.port) ||
     options.previewBroker.port<1 || options.previewBroker.port>65535 || [options.token,options.runner?.token].includes(options.previewBroker.token))) throw new Error('Configure authentication and a separate loopback preview credential');
@@ -162,15 +166,18 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const profile = options.runner && checkProfile.parse(options.runner.profile);
   await mkdir(options.root, { recursive: true, mode: 0o700 });
   const unlock = lockWorkspace(options.root);
+  let billing: StripeBilling | undefined;
+  try { if (options.billing) billing = new StripeBilling(join(options.root, 'billing.sqlite'), options.billing, options.billingTransport); }
+  catch (issue) { unlock(); throw issue; }
   const members = new WorkspaceMembers(join(options.root, 'access.sqlite'));
   if (!membershipEnabled && members.hasMembers()) {
-    members.close(); unlock();
+    members.close(); billing?.close(); unlock();
     throw new Error('This workspace has named members. Set DUALSTATE_TOKEN to protect access.');
   }
   const auth = workspaceAuthentication(members, options.token, options.supabase);
   let connections:GitHubConnections;
   try { connections=new GitHubConnections(join(options.root,'installations.sqlite'),options.installations??new Map(),options.github?.installationId,options.githubConnect); }
-  catch(issue){members.close();unlock();throw issue;}
+  catch(issue){members.close();billing?.close();unlock();throw issue;}
   const workspace = new Workspace(options.root, undefined, options.fetchSource, options.pushSource);
   members.organizations.reconcileProjects(workspace.projectIds());
   const savedPreviews=new SavedPreviews(join(options.root,'saved-previews.sqlite'));
@@ -204,7 +211,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); savedPreviews.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { try { await jobs.close(); savedPreviews.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); billing?.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -217,6 +224,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     }
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new InputError('Cross-site API requests are disabled', 403);
     if (request.routeOptions.url === githubWebhookRoute && webhookKeys.size) return;
+    if (request.routeOptions.url === stripeWebhookRoute && billing) return;
     if ((request.routeOptions.config as { runner?: boolean }).runner) {
       const expected = options.runner?.token;
       if (!expected || !matchesCredential(request.headers.authorization, expected)) {
@@ -286,7 +294,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     else responses.success++;
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
         !(request.routeOptions.config as {personalAccount?:boolean}).personalAccount && !(request.routeOptions.config as {companionAccount?:boolean;readerPreference?:boolean}).companionAccount && !(request.routeOptions.config as {readerPreference?:boolean}).readerPreference &&
-        request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
+        request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== stripeWebhookRoute &&
+        request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
       if(params?.project && /\/(?:pip\/(?:tasks|milestones)|integrations|states)(?:\/[^/]+\/(?:review|intents))?$/.test(request.routeOptions.url??'')) companion.dirty(params.project);
@@ -331,8 +340,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
       freeBytes: disk.bavail * disk.bsize, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen() };
   });
-  livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveStartsPerDay === undefined
-    ? undefined : {limit: liveStartsPerDay, organization: project => members.organizations.projectOrganization(project)});
+  function liveBudget(project: string) {
+    const organization = members.organizations.projectOrganization(project);
+    if (organization && billing) return { organization, limit: Math.min(liveStartsPerDay ?? Infinity, billing.allowance(organization)) };
+    if (liveStartsPerDay !== undefined) return { organization, limit: liveStartsPerDay };
+  }
+  livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveBudget);
   reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
   const builder = builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
     people: project => members.projectPeople(project),
@@ -348,6 +361,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
       events.publish({ project });
     }
   });
+  await registerStripeBilling(api, billing, members.organizations, requireActiveSession,
+    org => workspace.previewStartBudget.used('', org),
+    org => { for (const project of members.organizations.projectIds(org)) events.publish({ project }); }, liveStartsPerDay);
   api.get('/api/access/session', request => request.access);
   api.get('/api/projects', request => workspace.list(request.access?.admin ? undefined : new Set(Object.keys(request.access?.roles ?? {}))));
   api.get('/api/projects/:project/members', request => {
@@ -710,7 +726,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     requireCurrentRole(req,project,'reader');
     const contributor=req.access!.admin || ['contributor','maintainer'].includes(req.access!.roles[project]);
     return {canRemoveSavedRender:req.access!.admin || req.access!.roles[project]==='maintainer',
-      ...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true,liveStartsPerDay}:{})};
+      ...(options.previewBroker?{reactRendererConfigured:true,canRenderReact:contributor}:{}),...(options.liveBroker&&contributor?{liveBrowser:true,liveStartsPerDay:liveBudget(project)?.limit}:{})};
   }
   for(const pathPrefix of previewPaths){
     const route='/api/projects/:project'+pathPrefix+'/application-preview';
@@ -1122,6 +1138,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const api = await createApi({
     liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
+    billing: billingConfig(process.env),
     liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
     previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
     builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,

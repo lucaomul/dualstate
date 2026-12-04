@@ -73,7 +73,7 @@ export function livePreviewRoutes(
   workspace: Workspace,
   broker: PreviewBroker | undefined,
   authorize: (req: FastifyRequest, p: string, r: ProjectRole) => void,
-  budget?: {limit: number; organization: (project: string) => string | undefined},
+  budget: (project: string) => { limit: number; organization?: string } | undefined,
 ) {
   const sessions = new Map<string, Session>();
   async function remote(path: string, method: string, body?: Uint8Array<ArrayBuffer> | object) {
@@ -139,10 +139,12 @@ export function livePreviewRoutes(
       sessions.set(id, s);
       try {
         s.verify();
-        if (budget) workspace.previewStartBudget.check(p.project, budget.organization(p.project), budget.limit);
+        const beforeExport = budget(p.project);
+        if (beforeExport) workspace.previewStartBudget.check(p.project, beforeExport.organization, beforeExport.limit);
         const archive = await workspace.previewArchive(p.project, ref, revision);
         s.verify();
-        if (budget) workspace.previewStartBudget.admit(p.project, budget.organization(p.project), budget.limit);
+        const beforeDispatch = budget(p.project);
+        if (beforeDispatch) workspace.previewStartBudget.admit(p.project, beforeDispatch.organization, beforeDispatch.limit);
         const data = z
           .object({ id: z.uuid(), expires: z.number(), frame })
           .parse(await remote('?revision=' + revision, 'POST', new Uint8Array(archive)));
