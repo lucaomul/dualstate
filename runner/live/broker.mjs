@@ -76,7 +76,12 @@ function allocate() {
       buffer = buffer.slice(end + 1);
       if (!s.resolve) throw new Error('Unexpected worker response');
       if (!msg.ok) {
-        const reason = msg.error === 'No supported HTML entry or default React App' ? 'missing_entry' : 'worker_failure';
+        const codes = new Map([
+          ['No supported HTML entry or default React App', 'missing_entry'],
+          ['Vue profile requires a root index.html', 'missing_entry'],
+          ['Vue profile is not installed', 'missing_profile'],
+        ]);
+        const reason = codes.get(msg.error) ?? 'worker_failure';
         void close(s, reason);
         return;
       }
@@ -164,6 +169,7 @@ const server = createServer(async (req, res) => {
     if (error.message === 'busy') return send(409, { code: 'busy' });
     if (error.message === 'operation_timeout') return send(504, { code: 'operation_timeout' });
     if (error.message === 'missing_entry') return send(422, { code: 'missing_entry' });
+    if (error.message === 'missing_profile') return send(422, { code: 'missing_profile' });
     const code = creating ? 'startup_failed' : input?.action === 'sync' ? 'update_failed' : 'action_failed';
     return send(422, { code });
   } finally {

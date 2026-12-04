@@ -47,9 +47,10 @@ const frame = z.object({
 });
 
 const brokerFailure = z.object({
-  code: z.enum(['missing_entry', 'startup_failed', 'update_failed', 'action_failed', 'operation_timeout', 'busy']),
+  code: z.enum(['missing_entry', 'missing_profile', 'startup_failed', 'update_failed', 'action_failed', 'operation_timeout', 'busy']),
 });
 const messages: Record<z.infer<typeof brokerFailure>['code'], string> = {
+  missing_profile: 'This deployment is missing the operator-approved Vue preview image.',
   missing_entry: 'This revision has no supported HTML entry or default React App.',
   startup_failed: 'The isolated browser could not start this revision. Check the preview requirements and try again.',
   update_failed: 'The isolated browser could not update to this revision. Start a fresh preview to retry.',

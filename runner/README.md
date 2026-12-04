@@ -54,3 +54,9 @@ Build a separate operator-approved image with `--build-arg STRUCTURED_TESTS=1` a
 Candidate checks and the Integration Passport link the artifact by check ID and SHA-256. Authorized project readers can retrieve it at `GET /api/projects/{project}/integrations/{report}/check-artifacts/{id}`. Artifacts remain readable for up to 30 days, subject to the 200-artifact project cap. Treat the bounded output as project data. Basic string redaction cannot guarantee removal of every project secret, so do not put credentials in the checked source or test output. The artifact records what the isolated run reported. Repository-controlled test code can influence its own output.
 
 Exercise the profile locally with `node scripts/smoke-runner.mjs <immutable-image-id> --structured --retry-result`.
+
+### Vue 3 single-file component browser profile
+
+Operators can build a Vue-capable browser image with `docker build -f runner/live/vue/Dockerfile --build-arg BASE=<trusted-live-image> -t dualstate-live:vue runner/live`. Pass `--secret id=npm_ca,src=<trusted-ca-file>` when the package registry requires a private CA. Only the image build downloads the lockfile-pinned Vue and compiler toolchain. Configure the broker with the resulting immutable image ID. Do not mount registry credentials into preview containers.
+
+A root manifest declaring both Vue and Vite and a root `index.html` select the profile. It supports browser imports, Vue 3 single-file components and scoped CSS using the approved bundled Vue version. Repository Vite configuration, arbitrary plugins, Nuxt, SSR and package installation are outside this profile. Saves reload the browser at the new committed revision. JSX-based source inspection and managed-entry HMR remain specific to the React profile. The broker retains its network, CPU, memory, process and lifecycle limits. Smoke test with `node scripts/smoke-vue-preview.mjs <image-id>`.

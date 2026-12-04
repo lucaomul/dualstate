@@ -17,6 +17,7 @@ let browser,
   page,
   revision = '',
   managedEntry,
+  profile,
   update = 'initial';
 const hotEvents = new EventEmitter();
 const issues = [],
@@ -106,7 +107,21 @@ async function mount(encoded) {
   await rm(stage, { recursive: true });
   return changed;
 }
+async function discoverProfile() {
+  const manifestPath = join(root, 'package.json');
+  if (!(await exists(manifestPath)) || (await stat(manifestPath)).size > 65536) return 'default';
+  const manifest = await readFile(manifestPath, 'utf8').then(text => JSON.parse(text), () => null).catch(() => null);
+  const dependencies = { ...manifest?.dependencies, ...manifest?.devDependencies };
+  return typeof dependencies.vue === 'string' && typeof dependencies.vite === 'string' ? 'vue' : 'default';
+}
 async function open() {
+  profile = await discoverProfile();
+  const vueRoot = '/opt/dualstate-vue/node_modules';
+  const vue = profile === 'vue';
+  if (vue && !(await exists(vueRoot + '/vue/dist/vue.runtime.esm-browser.js'))) {
+    throw new Error('Vue profile is not installed');
+  }
+  if (vue && !(await exists(root + '/index.html'))) throw new Error('Vue profile requires a root index.html');
   await symlink('/opt/react/node_modules', root + '/node_modules');
   const native = await exists(root + '/index.html');
   const names = ['src/App.tsx', 'src/App.jsx', 'App.tsx', 'App.jsx'];
@@ -145,16 +160,18 @@ async function open() {
   `;
     },
   };
+  const vuePlugin = vue ? (await import(vueRoot + '/@vitejs/plugin-vue/dist/index.mjs')).default() : undefined;
   server = await createServer({
     root,
     configFile: false,
     envFile: false,
     logLevel: 'silent',
     cacheDir: '/work/cache',
-    plugins: [adapter, instrument],
+    plugins: vuePlugin ? [vuePlugin] : [adapter, instrument],
+    resolve: vue ? { alias: { vue: vueRoot + '/vue/dist/vue.runtime.esm-browser.js' } } : undefined,
     css: { postcss: { plugins: [] } },
-    server: { host: '127.0.0.1', port: 4173, strictPort: true },
-    optimizeDeps: { include: ['react', 'react-dom/client'] },
+    server: { host: '127.0.0.1', port: 4173, strictPort: true, fs: vue ? { allow: [root, vueRoot] } : undefined },
+    optimizeDeps: vue ? { noDiscovery: true, include: [] } : { include: ['react', 'react-dom/client'] },
   });
   await server.listen();
   browser = await chromium.launch({
@@ -183,7 +200,8 @@ async function open() {
   });
   page.on('dialog', (dialog) => dialog.dismiss());
   page.on('popup', (popup) => popup.close());
-  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  const response = await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  if (!response?.ok()) throw new Error('Preview entry could not load');
 }
 async function frame() {
   const viewport = page.viewportSize();
@@ -213,6 +231,8 @@ async function execute(m) {
       if (!page) {
         await open();
         update = 'initial';
+      } else if ((await discoverProfile()) !== profile) {
+        throw new Error('Preview profile changed');
       } else if (changed.length === 1 && changed[0] === managedEntry && (await hot)) {
         update = 'vite-hmr';
       } else {

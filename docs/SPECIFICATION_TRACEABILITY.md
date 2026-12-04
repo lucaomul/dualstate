@@ -44,7 +44,7 @@ Additional acceptance checks separate independently verifiable features from the
 | Automated feature discovery, evidence, confirmed ownership and assignment | PARTIAL | Git and manifest evidence and binding exist. Expand framework conventions and cross-project workflows. |
 | Git-backed state creation, version-checked edits, history, archive and comparison | COMPLETE | Workspace Git integration and browser state tests. |
 | Interactive React/Vite preview and managed-entry HMR | COMPLETE | Real Chromium in offline gVisor with exact-revision HMR. Additional profiles are tracked separately. |
-| Additional isolated framework and language profiles | PARTIAL | Offline managed React and constrained Node checks exist. Add bounded, operator-managed profiles. |
+| Additional isolated framework and language profiles | PARTIAL | Offline React and Vue 3 single-file component previews and constrained Node checks are verified. Profiles beyond these frameworks remain open. |
 | Team preview gallery, context-linked messages and review threads | COMPLETE | Named collaborator fixtures and browser journeys. |
 | Multi-instance sync, lifecycle-safe membership updates and notification delivery | PARTIAL | Shared editing and permission checks work locally. Implement shared transport and durable delivery where required. |
 | State Radar, Future State candidate and deterministic Git conflicts | COMPLETE | Compiler findings and isolated merge, browser compares both apps and frozen stable. |

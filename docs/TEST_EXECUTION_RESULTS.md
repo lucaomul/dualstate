@@ -273,3 +273,5 @@ The isolated team run on the runner checkpoint passed with two signed clients, a
 ## Batch 01 structured check evidence
 
 The pre-change Vitest baseline passed 124 tests across 34 files. Five focused check and Pip tests passed after the change, including reader scoping, digest verification, stale revision rejection and partial evidence retention. The structured runner smoke executed real Node tests in offline gVisor and verified pass, fail and skip results, a revision-bound artifact and replay-safe result delivery.
+
+Batch 01 Vue smoke ran a real Vue single-file component in offline gVisor Chromium, clicked its reactive counter, loaded a newly committed revision, stopped the session and rejected a missing entry point. The Vue image used a locked operator-installed toolchain and the existing broker limits.
