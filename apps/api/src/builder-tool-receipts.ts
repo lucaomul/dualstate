@@ -16,7 +16,8 @@ export class ToolReceipts {
   }
   start(response:number|bigint, revision:string, call:NativeCall) {
     this.db.prepare('DELETE FROM builder_tool_receipts WHERE started<? AND status<>?').run(Date.now()-30*86400000,'running');
-    this.db.exec(`DELETE FROM builder_tool_receipts WHERE id IN (SELECT id FROM builder_tool_receipts WHERE status<>'running' ORDER BY started DESC,rowid DESC LIMIT -1 OFFSET 999)`);
+    this.db.exec(`DELETE FROM builder_tool_receipts WHERE id IN (SELECT id FROM builder_tool_receipts WHERE status<>'running' ORDER BY started DESC,rowid DESC LIMIT -1 OFFSET max(0,999-(SELECT count(*) FROM builder_tool_receipts WHERE status='running')))`);
+    if(Number(this.db.prepare('SELECT count(*) n FROM builder_tool_receipts').get()?.n)>=1000)throw new InputError('Tool receipt capacity reached',429);
     const id=randomUUID();
     this.db.prepare('INSERT INTO builder_tool_receipts VALUES(?,?,?,?,?,?,NULL,NULL,?,?,NULL,NULL)')
       .run(id,response,call.id,call.name,revision,JSON.stringify(call.arguments??null),'running',Date.now());
