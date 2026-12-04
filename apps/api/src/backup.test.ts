@@ -62,3 +62,48 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     await rm(parent, { recursive: true, force: true });
   }
 }, 30_000);
+
+it('restores exact candidate and membership state while retiring an isolated runner lease', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'ds-restore-drill-'));
+  const root = join(parent, 'data'), backup = join(parent, 'backup'), restored = join(parent, 'restored');
+  const token = 'operator-backup-drill-token', runnerToken = 'runner-backup-drill-token';
+  const profile = 'sha256:' + 'b'.repeat(64);
+  const options = { token, runner: { token: runnerToken, profile } };
+  let api = await createApi({ root, ...options });
+  try {
+    async function call(method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: object, expected = 200, key = token,
+      headers: Record<string, string> = {}) {
+      const result = await api.inject({ method, url: '/api' + url, payload, headers: { authorization: 'Bearer ' + key, ...headers } });
+      expect(result.statusCode, result.body).toBe(expected);
+      return result;
+    }
+    const project = (await call('POST', '/projects', { name: 'Restore drill', files: [{ path: 'index.ts', content: 'export const active = true;' }] })).json();
+    const base = '/projects/' + project.id;
+    const reader = (await call('POST', base + '/members', { name: 'Reader', role: 'reader' })).json();
+    const revoked = (await call('POST', base + '/members', { name: 'Revoked reader', role: 'reader' })).json();
+    await call('PATCH', base + '/members/' + revoked.member.id, { role: null });
+    const state = (await call('POST', base + '/states', { name: 'Proposed change', owner: 'Maintainer' })).json();
+    const file = base + '/states/' + state.id + '/file';
+    const edit = (await call('PUT', file, { path: 'index.ts', content: 'export const active = false;', revision: state.head })).json();
+    const candidate = (await call('POST', base + '/integrations', { states: [state.id] })).json();
+    const target = base + '/integrations/' + candidate.id;
+    const pending = (await call('POST', target + '/checks')).json();
+    const leased = (await call('POST', '/runner/claim', { profile }, 200, runnerToken)).json().job;
+    expect(leased.id).toBe(pending.id);
+    const workerHeaders = { 'x-dualstate-lease': leased.lease };
+    await call('GET', '/runner/jobs/' + pending.id + '/lease', undefined, 204, runnerToken, workerHeaders);
+    await api.close();
+    await createBackup(root, backup);
+    await restoreBackup(backup, restored);
+    api = await createApi({ root: restored, ...options });
+    const snapshot = (await call('GET', target + '/passport', undefined, 200, reader.token)).json();
+    expect(snapshot).toMatchObject({ merge: { revision: candidate.candidate },
+      checks: { check: { id: pending.id, status: 'error', outcome: 'runner_error', revision: candidate.candidate } },
+      approval: { approved: false } });
+    expect((await call('GET', file + '?path=index.ts', undefined, 200, reader.token)).json().revision).toBe(edit.revision);
+    await call('GET', target + '/passport', undefined, 404, revoked.token);
+    await call('PUT', file, { path: 'index.ts', content: 'export const active = true;', revision: edit.revision }, 403, reader.token);
+    await call('GET', '/runner/jobs/' + pending.id + '/lease', undefined, 409, runnerToken, workerHeaders);
+    expect((await call('GET', base)).json().stable).toBe(project.stable);
+  } finally { await api.close(); await rm(parent, { recursive: true, force: true }); }
+}, 30_000);
