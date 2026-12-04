@@ -625,7 +625,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (!options.githubPublish) throw new InputError('This workspace has GitHub publishing disabled', 403);
     const { report } = reportParams.parse(request.params);
     const { candidate } = z.object({ candidate: revision }).parse(request.body);
-    return workspace.publishGitHub(project, report, candidate, app, () => { githubProject(request); });
+    return workspace.publishGitHub(project, report, candidate, app, () => verifyGitHubAccess(request, project, app));
   });
   api.delete(githubRoute, request => {
     const { project } = projectParams.parse(request.params);

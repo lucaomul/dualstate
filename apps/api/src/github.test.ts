@@ -134,6 +134,7 @@ it('publishes an approved immutable candidate by creating a new review ref and P
   let trackedHead: string | undefined;
   let trackedRepo = 700;
   let revoked = false;
+  let revokeBeforePush: (() => void) | undefined;
   const { reviewPushArguments } = await import('./git.ts');
   const workspace = new Workspace(root, undefined, async (cwd, _url, branch) => {
     await git(cwd, '-c', 'protocol.file.allow=always', 'fetch', '--depth=1', upstream, 'refs/heads/' + branch + ':refs/heads/main');
@@ -153,6 +154,7 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     if (url.pathname === '/repositories/700') return Response.json(repo);
     if (url.pathname.endsWith('/git/ref/heads/trunk')) return Response.json({ object: { sha: target } });
     if (url.pathname.endsWith('/git/ref/heads/' + reportBranch)) {
+      revokeBeforePush?.();
       return pushed ? Response.json({ object: { sha: pushed } }) : new Response(null, { status: 404 });
     }
     if (url.pathname === '/repos/example/private-tool/pulls/17') {
@@ -188,6 +190,13 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     await expect(workspace.publishGitHub(project.id, report.id, candidate, app)).rejects.toThrow('approve');
     expect(request).not.toHaveBeenCalled();
     await workspace.approve(project.id, report.id, candidate, { id: 'editor', name: 'Editor' });
+    let active = true;
+    revokeBeforePush = () => { active = false; };
+    await expect(workspace.publishGitHub(project.id, report.id, candidate, app, () => {
+      if (!active) throw new Error('Membership revoked during remote lookup');
+    })).rejects.toThrow('Membership revoked during remote lookup');
+    expect(pushed).toBeUndefined();
+    revokeBeforePush = undefined;
     target = 'f'.repeat(40);
     await expect(workspace.publishGitHub(project.id, report.id, candidate, app)).rejects.toThrow('remote branch has advanced or diverged');
     target = original;

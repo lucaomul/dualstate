@@ -1508,6 +1508,7 @@ export class Workspace {
 
   async publishGitHub(project: string, id: string, revision: string, app: GitHubApp, authorize?: () => void) {
     return this.mutation(project, async () => {
+      authorize?.();
       const report = this.integration(project, id);
       if (!report.approved || report.approval?.revision !== revision || report.candidate !== revision) {
         throw new InputError('Explicitly approve this integration revision before publishing it', 409);
