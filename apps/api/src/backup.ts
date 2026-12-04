@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { DatabaseSync } from 'node:sqlite';
 import { git } from './git.ts';
 import { lockWorkspace, workspaceLockFile } from './maintenance.ts';
+import { suspendRestoredWriter, writerFenceFile } from './writer-fence.ts';
 
 interface BackupEntry {
   path: string;
@@ -71,7 +72,7 @@ async function newOutside(source: string, path: string) {
 function inspectDatabases(root: string) {
   const ids = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const catalog = new Map<string, string[]>();
-  for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite', 'events.sqlite']) {
+  for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite', 'events.sqlite', writerFenceFile]) {
     const file = join(root, name);
     try {
       if (!lstatSync(file).isFile()) throw new Error('Expected a regular database file ' + name);
@@ -199,6 +200,7 @@ export async function restoreBackup(path: string, destination: string) {
     sameInventory(await inventory(target), source.entries);
     const stats = await inspectGit(target, true);
     await retireRestoredLeases(target);
+    suspendRestoredWriter(target);
     return { destination: target, files: source.files, ...stats };
   } catch (error) {
     await rm(target, { recursive: true, force: true });

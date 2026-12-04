@@ -49,3 +49,17 @@ On a writer outage edges return 502. Reconnect after the writer restarts on the 
 The single writer stores scoped invalidations in `events.sqlite`. Both serving edges forward `Last-Event-ID` to the writer. Replay rechecks current authorization and returns only invalidations that the subscriber can still read. These events refresh snapshots and never replay Git mutations. The queue retains up to 10,000 events for seven days and admits at most 24 subscribers per process. A cursor outside the replay window of 512 events triggers a snapshot reset. The operations endpoint reports retained events and subscribers.
 
 Compose restarts the writer on process failure. The SQLite write lock stays held for the life of a writer and the OS releases it on exit. This requires a volume with reliable SQLite locking. Moving the writer to another host still requires storage fencing, routing coordination, and a deployment recovery drill.
+
+## Writer epoch activation on a fenced volume
+
+For writer relocation, first have the infrastructure operator hard-fence the old host from the data volume. Confirm the storage control plane has revoked access. Attach the volume exclusively to the replacement host. DualState's local SQLite lock cannot prove this across a partition. An epoch activation does not replace that storage fence.
+
+With DualState stopped on the attached volume, activate the next epoch:
+
+```sh
+npm run writer -- activate /srv/dualstate/data 0 1
+```
+
+Use zero only on a volume that has never been activated. Subsequent activations require the recorded epoch and a higher epoch. Start the writer with `DUALSTATE_WRITER_EPOCH` set to the activated value. Reusing an old deployment configuration or omitting the epoch cannot start a writer on an activated volume. The local exclusive lock remains held throughout the writer's lifetime and also blocks backup and activation while the API owns the volume. Active epoch is visible in the administrator operations endpoint. A packaged image can use `node /app/api/writer-cli.js` with the same arguments.
+
+Restore of a fenced backup preserves the recorded epoch but disarms the restored writer. Activate the restore at an epoch higher than both the backup's recorded epoch and the last deployment's epoch before routing traffic. The operator must obtain the last deployment epoch from outside the backup. A legacy unfenced backup can still start in legacy mode and should be activated before joining a fenced deployment.

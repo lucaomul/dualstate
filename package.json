@@ -16,7 +16,8 @@
     "lint": "eslint apps packages",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "backup": "node apps/api/src/backup-cli.ts"
+    "backup": "node apps/api/src/backup-cli.ts",
+    "writer": "node apps/api/src/writer-cli.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

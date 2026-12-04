@@ -201,6 +201,7 @@ export interface OperationsStatus {
   projects: number;
   states: number;
   freeBytes: number | null;
+  writerEpoch?: number;
   workspaceEvents?: { retained: number; subscribers: number };
   analysisJobs: Record<string, number>;
   candidateChecks: Record<string, number>;

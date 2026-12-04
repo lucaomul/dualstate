@@ -35,7 +35,7 @@ import { matchesCredential, workspaceAuthentication, type Principal } from './au
 import { readSupabaseConfig, SupabaseAuth } from './supabase-auth.ts';
 import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
 import { AnalysisQueue } from './jobs.ts';
-import { lockWorkspace } from './maintenance.ts';
+import { acquireWorkspaceWriter, parseWriterEpoch } from './writer-fence.ts';
 import { workspaceGateway } from './workspace-gateway.ts';
 import { WorkspaceEvents } from './events.ts';
 import { InputError, sourcePath } from './git.ts';
@@ -137,6 +137,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   vercel?: readonly VercelBinding[];
   vercelTransport?: typeof fetch;
   githubWebhookSecret?: string;
+  writerEpoch?: number;
   runner?: { token: string; profile: string; required?: boolean; artifactRetentionDays?: number };
 }) {
   if (options.runner && (options.runner.token.length < 24 || options.runner.token === options.token)) {
@@ -178,7 +179,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const readyConfig = readinessOptions.parse(options.readiness);
   if (readyConfig.runnerMaxAgeMs !== undefined && !profile) throw new Error('Runner readiness requires a configured check runner');
   await mkdir(options.root, { recursive: true, mode: 0o700 });
-  const unlock = lockWorkspace(options.root);
+  const { unlock, epoch: writerEpoch } = acquireWorkspaceWriter(options.root, options.writerEpoch);
   let billing: StripeBilling | undefined;
   try { if (options.billing) billing = new StripeBilling(join(options.root, 'billing.sqlite'), options.billing, options.billingTransport); }
   catch (issue) { unlock(); throw issue; }
@@ -361,7 +362,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
     const { status, reasons, freeBytes } = await readiness.status();
     return { since, responses: { ...responses }, ...workspace.counts(),
-      freeBytes, workspaceEvents: events.stats(), analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
+      freeBytes, ...(writerEpoch !== undefined && { writerEpoch }), workspaceEvents: events.stats(), analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen(), readiness: { status, reasons } };
   });
   api.get('/api/operations/readiness', request => {
@@ -1297,6 +1298,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),
       runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks, artifactRetentionDays: process.env.DUALSTATE_ARTIFACT_RETENTION_DAYS ? Number(process.env.DUALSTATE_ARTIFACT_RETENTION_DAYS) : undefined } : undefined,
       root: resolve(process.env.DUALSTATE_DATA ?? '../../.dualstate'),
+      writerEpoch: process.env.DUALSTATE_WRITER_EPOCH ? parseWriterEpoch(process.env.DUALSTATE_WRITER_EPOCH) : undefined,
       token, webRoot: process.env.DUALSTATE_WEB_ROOT ? resolve(process.env.DUALSTATE_WEB_ROOT) : undefined,
     });
     const address = await api.listen({ host, port: Number(process.env.DUALSTATE_PORT ?? 3001) });
