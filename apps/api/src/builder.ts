@@ -69,6 +69,7 @@ export function builderRoutes(
       SELECT r.*, r.rowid created, d.actor recipient FROM rooms r LEFT JOIN direct_recipients d ON d.room=r.id;
     CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,room TEXT,actor TEXT,name TEXT,role TEXT,text TEXT,path TEXT,revision TEXT,status TEXT);
     CREATE INDEX IF NOT EXISTS messages_room ON messages(room,id);
+    CREATE INDEX IF NOT EXISTS messages_author_export ON messages(actor,id);
     CREATE TABLE IF NOT EXISTS builder_attempts (
       response INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
       request INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -619,6 +620,13 @@ export function builderRoutes(
   });
   return {
     organizationUsed: (organization: string) => usage.organizationUsed(organization),
+    authoredMessageExport(actor:string,scope:string,projects:string[],query:unknown){
+      const page=exportPagination.context(scope,'shared-authored-messages',query);
+      const rows=db.prepare(`SELECT m.id,m.room,r.project,r.kind,m.text,m.path,m.revision,m.status FROM messages m JOIN conversation_audience r ON r.id=m.room
+        WHERE m.actor=? AND m.role='user' AND r.kind IN ('discussion','direct') AND (r.kind='discussion' OR r.owner=? OR r.recipient=?)
+        AND r.project IN (SELECT value FROM json_each(?)) AND m.id>? ORDER BY m.id LIMIT ?`).all(actor,actor,actor,JSON.stringify(projects),Number(page.after||0),page.limit+1);
+      return {version:1,items:rows.slice(0,page.limit),next:rows.length>page.limit?page.next(String(rows[page.limit-1].id)):null,consistency:'live-keyset',coverage:'Own user-authored project discussions/direct messages with current audience and project access; organization channels and review records are separate'};
+    },
     applicationExportIndex(actor:string,scope:string,projects:string[],query:unknown){
       const page=exportPagination.context(scope,'builder-applications',query);
       const rows=db.prepare(`SELECT m.id,m.status,m.revision,r.id AS room,r.project,r.state FROM messages m JOIN rooms r ON r.id=m.room

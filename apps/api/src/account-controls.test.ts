@@ -314,3 +314,18 @@ it('exports durable application evidence read-only with explicit incomplete, rej
  workspace.prepare('UPDATE builder_applications SET receipt=? WHERE proposal=?').run(JSON.stringify(receipt),room+'-'+ids[0]);
  await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});await call(a.token,'GET','/projects/'+project+'/spaces/'+room+'/export',undefined,404);expect((await call(a.token,'GET',url+'?cursor='+first.next)).items).toEqual([]);workspace.close();
 });
+
+it('exports only own authored shared messages with current audience and project access',async()=>{
+ const {call,people,sql,restart,admin}=await fixture();const {a,b,c,project}=await people();const db=sql('builder');
+ const rooms:string[]=[];for(const kind of ['discussion','direct','assistant','direct']){const id=randomUUID();rooms.push(id);db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(id,project,'state','revision',kind==='direct'?b.member.id:a.member.id,kind,kind);}
+ db.prepare('INSERT INTO direct_recipients VALUES(?,?)').run(rooms[1],a.member.id);db.prepare('INSERT INTO direct_recipients VALUES(?,?)').run(rooms[3],c.member.id);
+ const insert=db.prepare('INSERT INTO messages(room,actor,name,role,text,revision,status) VALUES(?,?,?,?,?,?,?)');
+ for(let i=0;i<25;i++)insert.run(rooms[i%2],a.member.id,'Author','user','Own message '+i,'revision','complete');
+ insert.run(rooms[0],b.member.id,'Other','user','Other author','revision','complete');insert.run(rooms[0],a.member.id,'AI','assistant','Not human authored','revision','complete');insert.run(rooms[2],a.member.id,'Author','user','Private assistant','revision','complete');insert.run(rooms[3],a.member.id,'Author','user','Former direct audience','revision','complete');db.close();
+ const url='/account/export/authored-messages',first=await call(a.token,'GET',url+'?limit=20');expect(first.items).toHaveLength(20);await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);await call(a.token,'GET',url+'?cursor='+first.next+'bad',undefined,400);
+ await restart();const next=await call(a.token,'GET',url+'?cursor='+first.next);expect(next.items).toHaveLength(5);expect(next.next).toBeNull();expect([...first.items,...next.items].every((row:{text:string})=>row.text.startsWith('Own message'))).toBe(true);
+ // Retaining authorship does not grant access after removal from a direct conversation's audience.
+ const changed=sql('builder');changed.prepare('UPDATE direct_recipients SET actor=? WHERE room=?').run(c.member.id,rooms[1]);changed.close();
+ expect((await call(a.token,'GET',url)).items.every((row:{room:string})=>row.room===rooms[0])).toBe(true);
+ await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});expect((await call(a.token,'GET',url+'?cursor='+first.next)).items).toEqual([]);
+});
