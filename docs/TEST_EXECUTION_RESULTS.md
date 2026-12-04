@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Builder rejection and full regression
+
+The Builder proposal owner can reject or restore a draft without writing Git. The browser rejected a draft, reloaded, restored it, and still required analysis and explicit acceptance to commit. A different project contributor could not change the private proposal. The full local run passed 110 Vitest tests and 39 Chromium journeys. Lint, type checks, production build and the production dependency audit passed.
+
 ## Interactive preview recovery
 
 Three preview-related API tests passed along with lint, type checks and build. The isolated browser smoke hot-updated a reviewed Builder change, restarted the browser at the accepted revision, and exercised both a missing entry and a real React runtime exception. A controlled broker response verified timeout classification and that the API excludes arbitrary error text.

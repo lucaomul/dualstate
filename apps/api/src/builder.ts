@@ -260,6 +260,17 @@ export function builderRoutes(
     run.controller.abort();
     return { cancelled: true };
   });
+  api.post(root + '/:room/proposals/:message/disposition', req => {
+    const row = room(req);
+    const { message } = roomParams.extend({ message: z.coerce.number().int().positive().safe() }).parse(req.params);
+    const { status } = z.object({ status: z.enum(['draft', 'rejected']) }).strict().parse(req.body);
+    authorize(req, row.project, 'contributor');
+    if (row.kind !== 'assistant' || row.owner !== signed(req).id) throw new InputError('Proposal not found', 404);
+    const result = db.prepare(`UPDATE messages SET status=? WHERE room=? AND id=? AND role='assistant'
+      AND status IN ('draft','rejected')`).run(status, row.id, message);
+    if (!result.changes) throw new InputError('Proposal not found', 404);
+    return { status };
+  });
   api.post(root + '/:room/messages', async (req) => {
     const row = room(req),
       actor = signed(req);

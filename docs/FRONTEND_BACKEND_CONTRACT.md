@@ -1,5 +1,7 @@
 # Frontend and backend contract
 
+A private Builder draft can be rejected or restored with `POST /api/projects/:project/spaces/:room/proposals/:message/disposition`. Send `{status:"rejected"}` or `{status:"draft"}`. The current contributor must own the conversation. Disposition persists in conversation history and leaves Git and existing local editor drafts alone.
+
 The Integration and Alignment views share the same review discussion. `POST /api/projects/:project/integrations/:report/notes` accepts `{text, revision?}` and requires contributor access. Submit the displayed candidate SHA, or the stable base for a conflicted report. The response is the updated integration. Notes record their original report and revision, including when inherited after conflict resolution. A mismatched supplied revision returns 409. The original request shape remains valid.
 
 Home can load a lightweight, cursor-paged project review inbox. Follow its report IDs to the existing integration or alignment page. [Inbox fields and filters](REVIEW_WORKBENCH.md#project-review-inbox)

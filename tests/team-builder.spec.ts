@@ -122,6 +122,10 @@ test('a failed provider request can be retried after reload and its proposal exp
     await expect(page.getByLabel('Propose replacement for the selected file')).toBeChecked();
     await expect(page.getByText('Retry using source revision', { exact: false })).toBeVisible();
     await page.getByRole('button', { name: 'Send to provider' }).click();
+    await page.getByRole('button', { name: 'Reject proposal' }).click();
+    await expect(page.getByRole('button', { name: 'Review draft in Code Studio' })).toHaveCount(0);
+    await page.reload();
+    await page.getByRole('button', { name: 'Restore proposal' }).click();
     await page.getByRole('button', { name: 'Review draft in Code Studio' }).click();
     await expect(page).toHaveURL(/[?&]view=split/);
     await expect(page.getByRole('button', { name: 'Draft diff' })).toHaveAttribute('aria-pressed', 'true');

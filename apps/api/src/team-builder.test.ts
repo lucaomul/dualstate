@@ -167,6 +167,14 @@ it('streams a credential-scoped draft from a controlled provider, retains its SH
       await pause(20);
     }
     expect(status).toBe('draft');
+    const proposal = (await call(admin, 'GET', route)).messages.at(-1);
+    const disposition = route + '/proposals/' + proposal.id + '/disposition';
+    const teammate = await call(admin, 'POST', base + '/members', { name: 'Teammate', role: 'contributor' });
+    await call(teammate.token, 'POST', disposition, {status:'rejected'}, 404);
+    await call(admin, 'POST', disposition, {status:'rejected'});
+    expect((await call(admin, 'GET', route)).messages.at(-1)).toMatchObject({status:'rejected', revision:state.head});
+    await call(admin, 'POST', disposition, {status:'draft'});
+    expect((await call(admin, 'GET', route)).messages.at(-1).status).toBe('draft');
     expect((await call(admin, 'GET', base + '/states/' + state.id + '/file?path=demo.ts')).content).toBe(
       '// original source',
     );

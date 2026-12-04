@@ -362,6 +362,13 @@ export function Builder({
                       revision: m.revision, draft: attempt.draft, includeImpact: attempt.includeImpact });
                   }}>Prepare retry</button>
                 )}
+                {room.kind === 'assistant' && writable && (m.status === 'draft' || m.status === 'rejected') && (
+                  <button disabled={busy} onClick={() => void act(() =>
+                    api(endpoint + '/proposals/' + m.id + '/disposition', 'POST',
+                      { status: m.status === 'draft' ? 'rejected' : 'draft' }))}>
+                    {m.status === 'draft' ? 'Reject proposal' : 'Restore proposal'}
+                  </button>
+                )}
                 {m.status === 'draft' && m.path && writable && (
                   <button
                     disabled={busy}
