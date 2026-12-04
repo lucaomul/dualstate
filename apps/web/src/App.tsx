@@ -781,6 +781,8 @@ export function App() {
     {pipProject && identity && page !== 'Coordinator' && <Suspense fallback={null}><Pip key={pipProject.id + ':' + identity}
       project={pipProject} actor={identity} state={state?.id}
       report={page === 'Integration Sandbox' || page === 'Alignment Room' ? integration?.id : undefined}
+      candidate={page === 'Integration Sandbox' && canEdit && !checkStatus.error && checkStatus.data?.configured &&
+        !stale && integration?.candidate && !integration.approved ? { report: integration.id, revision: integration.candidate } : undefined}
       coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
     {quickOpen && <CommandMenu commands={commands} close={() => setQuickOpen(false)} />}
     {approvalId && integration?.id === approvalId && <ConfirmDialog title="Advance stable to this candidate?"

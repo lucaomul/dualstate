@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
 import { createApi } from './server.ts';
@@ -9,10 +10,10 @@ import { CompanionJobs } from './companion-jobs.ts';
 import { ProjectTimeline } from './project-activity.ts';
 import type { Briefing } from '../../../packages/shared/src/companion.ts';
 import type { PipFinding } from '../../../packages/shared/src/pip.ts';
-async function session() {
+async function session(runner?: { token: string; profile: string }) {
   const root = await mkdtemp(join(tmpdir(), 'ds-companion-')),
     admin = randomBytes(32).toString('hex');
-  let api = await createApi({ root, token: admin });
+  let api = await createApi({ root, token: admin, runner });
   async function call(
     token: string,
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -38,6 +39,7 @@ async function session() {
   const enroll = (name: string, role: string) => call(admin, 'POST', base + '/members', { name, role });
   const [a, b] = await Promise.all([enroll('Luca', 'contributor'), enroll('Shay', 'contributor')]);
   return {
+    root,
     admin,
     call,
     base,
@@ -45,7 +47,7 @@ async function session() {
     b,
     restart: async () => {
       await api.close();
-      api = await createApi({ root, token: admin });
+      api = await createApi({ root, token: admin, runner });
     },
     close: async () => {
       await api.close();
@@ -329,3 +331,47 @@ it('keeps content out of the memory audit and honors source retention when a not
     store.db.close();
   }
 });
+
+it('dispatches scheduled candidate checks at the pinned revision and protects stale, revoked, and restarted jobs', async () => {
+  const f = await session({ token: randomBytes(32).toString('hex'), profile: 'sha256:' + 'b'.repeat(64) });
+  const { call, base, a, b, admin } = f;
+  const jobs = base + '/pip/jobs';
+  try {
+    async function prepare(name: string) {
+      const state = await call(a.token, 'POST', base + '/states', { name, owner: 'Maintainer' });
+      const saved = await call(a.token, 'PUT', base + '/states/' + state.id + '/file',
+        { path: 'note.txt', content: name, revision: state.head });
+      const report = await call(a.token, 'POST', base + '/integrations', { states: [state.id] });
+      return { state: state.id, head: saved.revision, request: { report: report.id, revision: report.candidate, delaySeconds: 2 },
+        checks: base + '/integrations/' + report.id + '/checks' };
+    }
+    const current = await prepare('Current'), stale = await prepare('Stale'), revoked = await prepare('Revoked');
+    const due = await call(a.token, 'POST', jobs + '/candidate-check', current.request);
+    expect(await call(a.token, 'POST', jobs + '/candidate-check', current.request)).toEqual(due);
+    const staleJob = await call(a.token, 'POST', jobs + '/candidate-check', stale.request);
+    const revokedJob = await call(b.token, 'POST', jobs + '/candidate-check', revoked.request);
+    await call(b.token, 'DELETE', jobs + '/' + due.id, undefined, 404);
+    await call(admin, 'PATCH', base + '/members/' + b.member.id, { role: 'reader' });
+    await call(a.token, 'PUT', base + '/states/' + stale.state + '/file',
+      { path: 'note.txt', content: 'Newer source', revision: stale.head });
+    await f.restart();
+    const getJob = async (token: string, id: string) => (await call(token, 'GET', jobs)).find((job: { id: string }) => job.id === id);
+    await expect.poll(async () => (await getJob(a.token, due.id)).status, { timeout: 8000 }).toBe('complete');
+    const check = (await call(a.token, 'GET', current.checks)).check;
+    expect(check).toMatchObject({ status: 'queued', revision: current.request.revision });
+    expect(await getJob(a.token, due.id)).toMatchObject({ kind: 'candidate_check', report: current.request.report, checkId: check.id, analysis: null });
+    await expect.poll(async () => (await getJob(a.token, staleJob.id)).status, { timeout: 8000 }).toBe('failed');
+    await expect.poll(async () => (await getJob(b.token, revokedJob.id)).detail, { timeout: 8000 }).toContain('revoked');
+    expect((await call(a.token, 'GET', stale.checks)).check).toBeNull();
+    expect((await call(a.token, 'GET', revoked.checks)).check).toBeNull();
+
+    // Simulate process interruption after durable dispatch and before the Pip receipt was acknowledged.
+    const storage = new DatabaseSync(join(f.root, 'companion.sqlite'));
+    storage.prepare("UPDATE companion_jobs SET status='running',check_id=NULL WHERE id=?").run(due.id);
+    storage.close();
+    await f.restart();
+    await expect.poll(async () => (await getJob(a.token, due.id)).status, { timeout: 8000 }).toBe('complete');
+    expect((await getJob(a.token, due.id)).checkId).toBe(check.id);
+    expect((await call(a.token, 'GET', current.checks)).check.id).toBe(check.id);
+  } finally { await f.close(); }
+}, 30_000);

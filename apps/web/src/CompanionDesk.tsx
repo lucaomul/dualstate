@@ -16,6 +16,7 @@ export function CompanionDesk({
   go,
   activity,
   state,
+  candidate,
   quiet,
   tasks,
 }: {
@@ -26,6 +27,7 @@ export function CompanionDesk({
   go: (action: PipAction) => void;
   activity: () => void;
   state?: string;
+  candidate?: { report: string; revision: string };
   quiet: boolean;
   tasks: PipTask[];
 }) {
@@ -315,14 +317,30 @@ export function CompanionDesk({
                     <button disabled={busy}>Schedule analysis</button>
                   </form>
                 )}
+                {candidate && <form className="form" key={candidate.revision} onSubmit={event => {
+                  event.preventDefault();
+                  const delaySeconds = Number(new FormData(event.currentTarget).get('delay'));
+                  void act(() => api(url + '/jobs/candidate-check', 'POST', { ...candidate, delaySeconds }));
+                }}>
+                  <label>Queue isolated candidate checks
+                    <select name="delay">
+                      <option value={0}>As soon as available</option>
+                      <option value={300}>In five minutes</option>
+                      <option value={3600}>In one hour</option>
+                    </select>
+                  </label>
+                  <small>Candidate revision {candidate.revision.slice(0, 12)}</small>
+                  <button disabled={busy}>Schedule candidate checks</button>
+                </form>}
                 {!jobs.error &&
                   jobs.data?.map((job) => (
                     <article key={job.id} className="pip-finding">
                       <strong>
-                        {job.status} · {project.states.find((x) => x.id === job.state)?.name ?? 'Development state'}
+                        {job.status} · {job.report ? 'Candidate check request' : project.states.find((x) => x.id === job.state)?.name ?? 'Development state'}
                       </strong>
                       <code>{job.revision.slice(0, 12)}</code>
                       <small>{job.detail}</small>
+                      {job.report && <button onClick={() => go({ kind: 'report', report: job.report! })}>Open candidate and checks</button>}
                       {job.analysis?.map((d, i) => (
                         <div key={i}>
                           <code>
@@ -340,7 +358,7 @@ export function CompanionDesk({
                       ))}
                       {['queued', 'running'].includes(job.status) && (
                         <button disabled={busy} onClick={() => void act(() => api(url + '/jobs/' + job.id, 'DELETE'))}>
-                          Cancel scheduled analysis
+                          {job.report ? 'Cancel scheduled candidate checks' : 'Cancel scheduled analysis'}
                         </button>
                       )}
                     </article>

@@ -42,4 +42,7 @@ export interface CompanionJob {
   status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
   detail: string;
   analysis: { path: string; line: number; code: number; message: string }[] | null;
+  kind?: 'analysis' | 'candidate_check';
+  report?: string;
+  checkId?: string;
 }

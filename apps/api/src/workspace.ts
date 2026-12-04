@@ -137,8 +137,8 @@ export class Workspace {
     if (this.archived(id)) throw new InputError('Restore the archived state before making changes', 409);
   }
 
-  private async mutation<T>(project: string, action: () => Promise<T>) {
-    if (this.active.has(project)) throw new InputError('Another change is in progress. Try again shortly.', 409);
+  private async mutation<T>(project: string, action: () => Promise<T>, busyStatus = 409) {
+    if (this.active.has(project)) throw new InputError('Another change is in progress. Try again shortly.', busyStatus);
     this.active.add(project);
     try { return await action(); } finally { this.active.delete(project); }
   }
@@ -1132,6 +1132,14 @@ export class Workspace {
     if (await this.head(repo, 'main') !== report.stable) throw new InputError('Stable advanced. Create a fresh preview.', 409);
     await this.requireCurrentInputs(project, report);
     return report.candidate;
+  }
+
+  async dispatchCandidateCheck<T>(project: string, report: string, revision: string, dispatch: () => T) {
+    return this.mutation(project, async () => {
+      if (await this.checkCandidate(project, report) !== revision)
+        throw new InputError('The selected candidate revision changed', 409);
+      return dispatch();
+    }, 429);
   }
 
   requireProjectAccess(project: string) { this.requireProject(project); }

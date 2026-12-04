@@ -12,6 +12,7 @@ import type { SupabaseAuth } from './supabase-auth.ts';
 import type { AnalysisQueue } from './jobs.ts';
 import { CompanionStore } from './companion-store.ts';
 import { CompanionJobs, type WatchGrant } from './companion-jobs.ts';
+import type { CandidateChecks } from './checks.ts';
 
 const id = z.uuid(),
   revision = z.string().regex(/^[0-9a-f]{40}$/);
@@ -33,6 +34,8 @@ interface Options {
   members: WorkspaceMembers;
   workspace: Workspace;
   analysis: AnalysisQueue;
+  checks: CandidateChecks;
+  checkDispatched: (project: string, report: string, revision: string) => void;
   snapshot: (project: string, actor: string) => Promise<PipSnapshot>;
   requireRole: (req: FastifyRequest, project: string, role: 'reader' | 'contributor') => void;
   localToken?: string;
@@ -86,6 +89,22 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
     }
     await store.collect(async (project) => (await o.snapshot(project, '')).findings);
     await jobs.tick(allowed, async (job, signal, check) => {
+      if (job.report) {
+        const report = job.report;
+        const note = (checkId: string) => ({
+          summary: 'Check request recorded for this revision. Open the integration to see its result.',
+          diagnostics: null, checkId,
+        });
+        const previous = o.checks.scheduledDispatch(job.id);
+        if (previous) return note(previous);
+        if (o.checks.profile !== job.profile) throw new InputError('The check runner profile changed', 409);
+        return workspace.dispatchCandidateCheck(job.project, report, job.revision, () => {
+          check();
+          const checkId = o.checks.enqueueScheduled(job.project, report, job.revision, job.id);
+          o.checkDispatched(job.project, report, job.revision);
+          return note(checkId);
+        });
+      }
       const target = await workspace.analysisTarget(job.project, job.state);
       if (target.revision !== job.revision) throw new InputError('The selected state changed before analysis', 409);
       check();
@@ -252,6 +271,18 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
       throw new InputError('The selected revision changed', 409);
     o.requireRole(req, p, 'contributor');
     return jobs.schedule(p, owner(req), data.state, data.revision, Date.now() + data.delaySeconds * 1000, grant(req));
+  });
+  api.post(base + '/jobs/candidate-check', async req => {
+    const project = projectId(req);
+    const { report, revision: candidate, delaySeconds } = z.object({
+      report: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0),
+    }).strict().parse(req.body);
+    const profile = o.checks.profile;
+    if (!profile) throw new InputError('An isolated check runner is not configured', 503);
+    return workspace.dispatchCandidateCheck(project, report, candidate, () => {
+      o.requireRole(req, project, 'contributor');
+      return jobs.schedule(project, owner(req), '', candidate, Date.now() + delaySeconds * 1000, grant(req), { report, profile });
+    });
   });
   api.delete(base + '/jobs/:job', preference, (req) => {
     jobs.cancel(projectId(req), owner(req), z.object({ job: id }).parse(req.params).job);

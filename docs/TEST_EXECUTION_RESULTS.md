@@ -231,3 +231,7 @@ The full atomic Builder checkpoint passed 113 Vitest cases across 31 files and 4
 ## Independent review at the organization boundary
 
 Lint, TypeScript, the production build, 10 focused API cases and 7 Chromium journeys passed. Organization tests check opaque denial for outsiders, owner-only policy changes, stale policy version rejection, current maintainer access at approval, a restart and historical Passport evidence. The browser verifies that an owner can enable the requirement and a joined member can read it.
+
+## Scheduled candidate checks from Pip
+
+The focused run passed 16 Vitest cases across the companion and isolated check files, and three Chromium companion journeys. The tests cover real Git candidate dispatch, membership revocation, stale inputs, cross-user cancellation denial and recovery after a durable queue write. The browser scheduled and reopened the same queued check. It did not simulate a passing worker result.

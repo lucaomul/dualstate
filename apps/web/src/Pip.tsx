@@ -26,9 +26,9 @@ function preferences(): Preferences {
   } catch { return { quiet: false, personality: true, reduced: false }; }
 }
 
-type Props = { project: Project; actor: string; report?: string; state?: string; coordinator: boolean; proactive?: boolean; canManage?: boolean;
+type Props = { project: Project; actor: string; report?: string; candidate?: { report: string; revision: string }; state?: string; coordinator: boolean; proactive?: boolean; canManage?: boolean;
   signed:boolean; canEdit: boolean; fix?: (finding:PipFinding,discussion?:boolean)=>Promise<void>; openAction: (action: PipAction) => void; openActivity: () => void };
-export default function Pip({ project, actor, report, coordinator, proactive = false, signed, canEdit, canManage, fix, openAction, openActivity, state }: Props) {
+export default function Pip({ project, actor, report, candidate, coordinator, proactive = false, signed, canEdit, canManage, fix, openAction, openActivity, state }: Props) {
   const client = useQueryClient();
   const url = '/projects/' + project.id + '/pip';
   const queryKey = ['pip', project.id, actor];
@@ -241,7 +241,7 @@ export default function Pip({ project, actor, report, coordinator, proactive = f
       <ul className="pip-findings">{visible.slice(0, coordinator ? 150 : 8).map(findingCard)}</ul>
     </>}
     {report && <PipFutureState key={report} project={project.id} report={report}/>}
-    <CompanionDesk tasks={snapshot.error?[]:snapshot.data?.tasks.filter(t=>t.assignee===actor && t.status!=='done')??[]} project={project} actor={actor} signed={signed} canEdit={canEdit} go={go} state={state} quiet={prefs.quiet} activity={()=>{if(!coordinator)close();openActivity();}}/>
+    <CompanionDesk tasks={snapshot.error?[]:snapshot.data?.tasks.filter(t=>t.assignee===actor && t.status!=='done')??[]} project={project} actor={actor} signed={signed} canEdit={canEdit} go={go} state={state} candidate={candidate} quiet={prefs.quiet} activity={()=>{if(!coordinator)close();openActivity();}}/>
     <details><summary>Pip history</summary><ul className="pip-evidence">
       {snapshot.data?.history.map(item => <li key={item.id}>
         <strong>{snapshot.data.people.find(person => person.id === item.actor)?.name ?? 'Former project member'}</strong>

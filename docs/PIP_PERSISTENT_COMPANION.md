@@ -54,3 +54,9 @@ Use the usual bearer header and same-origin project requests. Shared types are i
 Voice is off by default. Only a browser voice reporting local synthesis is eligible. Availability depends on installed system voices. The approved starter head poses remain in use. Full-body movement, recurring schedules, external push/email delivery, automatic preference inference and unattended paid AI repairs remain open. No private notebook is automatically sent to a provider. The reference client is independent of Shay's frontend.
 
 Run `npm test` and `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npm run test:e2e` with the production bundle built first. The two-user browser acceptance uses real authenticated HTTP sessions, Git and compiler analysis. Its generated replacement comes from a controlled provider stream. Live provider sign-off requires a staging account.
+
+## Schedule an isolated candidate check
+
+With a configured runner, open an unapproved, current integration candidate, then **Pip → Briefing & memory → Scheduled analysis**. Choose when to enqueue its checks. The schedule records the exact report, revision, runner image and authorizing session. At dispatch, Pip rechecks membership and candidate freshness. The check queue records a durable dispatch receipt so a restarted Pip job cannot enqueue a second run. The job reports the request and links to the candidate. Only the runner can record a check outcome.
+
+`POST /api/projects/:project/pip/jobs/candidate-check` accepts `{report, revision, delaySeconds}` from a current project contributor. `GET …/pip/jobs` includes the optional `kind: "candidate_check"`, `report`, and `checkId`. The existing list and cancellation operations remain scoped to the scheduling user. After dispatch, cancel pending isolated execution from Integration Sandbox.

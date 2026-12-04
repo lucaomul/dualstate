@@ -53,7 +53,7 @@ Additional acceptance checks separate independently verifiable features from the
 | History checkpoints, forecast and Integration Passport | COMPLETE | Retained bounded evidence, exact-revision comparisons, bounded ordered combinations and JSON export. |
 | Long-term artifact retention, replay and candidate cleanup | PARTIAL | Expiry exists for saved previews. Expand retention, cleanup and supported reproducibility. |
 | Pip private and project memory, briefings, source-linked evidence and preferences | COMPLETE | Persistent companion tests and supervised Pip browser workflow. |
-| Pip team memory, proactive task catalog, scheduled execution, and optional narration | PARTIAL | Membership-filtered team memory and optional local browser voice are implemented. Durable analysis jobs exist. Expand the authorized background task catalog. |
+| Pip team memory, proactive task catalog, scheduled execution, and optional narration | PARTIAL | Membership-filtered team memory and optional local browser voice are implemented. Durable analysis and revision-pinned candidate dispatch exist. Expand the authorized background task catalog. |
 | Vercel authorization and deployment-status integration | NOT IMPLEMENTED | Add provider connection and scoped status ingestion. |
 | Plan, billing adapter, lifecycle and organization entitlements | NOT IMPLEMENTED | Keep pricing explicit, implement testable provider and entitlement boundaries. |
 | Runtime and Builder resource quotas, monitoring and restore | PARTIAL | Existing per-user budgets, runner leases, backups and health routes. Add broader metering, monitoring and restore validation. |

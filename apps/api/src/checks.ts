@@ -71,6 +71,10 @@ export class CandidateChecks {
         UNIQUE (project, report, profile)
       );
       CREATE INDEX IF NOT EXISTS checks_dispatch ON candidate_checks(profile, status, created);
+      CREATE TABLE IF NOT EXISTS scheduled_check_dispatches(
+        job TEXT PRIMARY KEY, check_id TEXT NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS scheduled_dispatch_expiry ON scheduled_check_dispatches(created);
     `);
     const columns = this.db.prepare("PRAGMA table_info(candidate_checks)").all();
     if (!columns.some(column => column.name === 'started')) {
@@ -121,7 +125,16 @@ export class CandidateChecks {
     return results;
   }
 
-  enqueue(project: string, report: string, revision: string, rerun = false) {
+  scheduledDispatch(job: string) {
+    const previous = this.db.prepare('SELECT check_id FROM scheduled_check_dispatches WHERE job=?').get(job);
+    return previous ? String(previous.check_id) : undefined;
+  }
+
+  enqueueScheduled(project: string, report: string, revision: string, job: string) {
+    return this.scheduledDispatch(job) ?? this.enqueue(project, report, revision, false, job).id;
+  }
+
+  enqueue(project: string, report: string, revision: string, rerun = false, scheduledJob?: string) {
     const profile = this.requireProfile();
     this.reclaim();
     this.db.exec('BEGIN IMMEDIATE');
@@ -129,6 +142,7 @@ export class CandidateChecks {
       const existing = this.find(project, report, profile);
       if (existing && existing.revision !== revision) throw new InputError('Candidate revision changed', 409);
       if (existing && (existing.status === 'queued' || existing.status === 'running' || (!rerun && existing.status === 'passed'))) {
+        this.recordDispatch(scheduledJob, existing.id);
         this.db.exec('COMMIT');
         return publicCheck(existing);
       }
@@ -145,12 +159,19 @@ export class CandidateChecks {
           WHERE project=? AND report LIKE ? ORDER BY created DESC LIMIT 25)`)
         .run(project, 'state:' + state.state + ':%', project, 'state:' + state.state + ':%');
       const row = this.find(project, report, profile)!;
+      this.recordDispatch(scheduledJob, row.id);
       this.db.exec('COMMIT');
       return publicCheck(row);
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  private recordDispatch(job: string | undefined, check: string) {
+    if (!job) return;
+    this.db.prepare('INSERT INTO scheduled_check_dispatches VALUES (?,?,?)').run(job, check, this.now());
+    this.db.prepare('DELETE FROM scheduled_check_dispatches WHERE created<?').run(this.now() - 31 * 86_400_000);
   }
 
   lastSeen() { return this.lastActivity === undefined ? null : new Date(this.lastActivity).toISOString(); }

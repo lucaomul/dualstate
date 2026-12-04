@@ -824,7 +824,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
       tasks, milestones, history: pip.history(projectId, actor), people: [adminActor, ...members.projectPeople(projectId)], activity: timeline.list(projectId),
       coverage: { currentReports: reports.size, changedStates: changed.length, checksConfigured: Boolean(profile), required: options.runner?.required === true } };
   }
-  companionRoutes(api,{store:companion,timeline,members,workspace,analysis:jobs,snapshot:pipSnapshot,requireRole:requireCurrentRole,localToken:options.token,supabase:options.supabase});
+  companionRoutes(api,{store:companion,timeline,members,workspace,analysis:jobs,checks,snapshot:pipSnapshot,
+    requireRole:requireCurrentRole,localToken:options.token,supabase:options.supabase,
+    checkDispatched: (project, report, revision) => {
+      events.publish({ project });
+      companion.dirty(project);
+      timeline.add({ project, actor: 'Pip scheduled check', action: 'checks_queued', report, revision });
+    },
+  });
   accountRoutes(api,{
     members,companion,personalData:builder.personalData,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},

@@ -15,23 +15,29 @@ interface JobRow extends CompanionJob {
   project: string;
   owner: string;
   grant_json: string;
+  profile: string | null;
 }
 type Execute = (
   job: JobRow,
   signal: AbortSignal,
   check: () => void,
-) => Promise<{ summary: string; diagnostics: CompanionJob['analysis'] }>;
+) => Promise<{ summary: string; diagnostics: CompanionJob['analysis']; checkId?: string }>;
 export class CompanionJobs {
   private db: DatabaseSync;
   private running?: { id: string; abort: AbortController };
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec(`CREATE TABLE IF NOT EXISTS companion_jobs(id TEXT PRIMARY KEY,project TEXT,owner TEXT,state TEXT,revision TEXT,
-      due INTEGER,updated INTEGER,attempts INTEGER,status TEXT,detail TEXT,analysis TEXT,grant_json TEXT);
+      due INTEGER,updated INTEGER,attempts INTEGER,status TEXT,detail TEXT,analysis TEXT,grant_json TEXT,
+      report TEXT,profile TEXT,check_id TEXT);
       CREATE INDEX IF NOT EXISTS job_due ON companion_jobs(status,due);
       CREATE INDEX IF NOT EXISTS job_owner ON companion_jobs(project,owner,updated);
       CREATE TABLE IF NOT EXISTS job_history(seq INTEGER PRIMARY KEY, job TEXT,at INTEGER, status TEXT);
       CREATE INDEX IF NOT EXISTS job_history_id ON job_history(job,seq);`);
+    const columns = db.prepare('PRAGMA table_info(companion_jobs)').all();
+    for (const column of ['report', 'profile', 'check_id']) {
+      if (!columns.some(field => field.name === column)) db.exec('ALTER TABLE companion_jobs ADD COLUMN ' + column + ' TEXT');
+    }
     for (const row of this.db.prepare("SELECT id,attempts FROM companion_jobs WHERE status='running'").all())
       this.change(String(row.id), Number(row.attempts) < 3 ? 'queued' : 'failed', 'Interrupted during service restart');
   }
@@ -41,13 +47,14 @@ export class CompanionJobs {
     if (!updated.changes) return;
     this.db.prepare('INSERT INTO job_history(job,at,status) VALUES(?,?,?)').run(id, now, status);
   }
-  schedule(project: string, owner: string, state: string, revision: string, due: number, grant: WatchGrant) {
+  schedule(project: string, owner: string, state: string, revision: string, due: number, grant: WatchGrant,
+    candidate?: { report: string; profile: string }) {
     if (due >= grant.expires) throw new InputError('The session grant expires before the requested check', 409);
     const existing = this.db
       .prepare(
-        "SELECT id FROM companion_jobs WHERE project=? AND owner=? AND state=? AND revision=? AND status IN ('queued','running')",
+        "SELECT id FROM companion_jobs WHERE project=? AND owner=? AND state=? AND revision=? AND report IS ? AND profile IS ? AND status IN ('queued','running')",
       )
-      .get(project, owner, state, revision);
+      .get(project, owner, state, revision, candidate?.report ?? null, candidate?.profile ?? null);
     if (existing) return { id: String(existing.id) };
     if (
       Number(
@@ -60,23 +67,25 @@ export class CompanionJobs {
       Number(this.db.prepare("SELECT count(*) n FROM companion_jobs WHERE status IN ('queued','running')").get()?.n) >=
         100
     )
-      throw new InputError('Scheduled analysis queue is full', 429);
+      throw new InputError('Pip’s scheduled job queue is full', 429);
     const id = randomUUID();
     this.db
-      .prepare("INSERT INTO companion_jobs VALUES(?,?,?,?,?,?,?,0,'queued','Waiting for scheduled time',NULL,?)")
-      .run(id, project, owner, state, revision, due, Date.now(), JSON.stringify(grant));
+      .prepare(`INSERT INTO companion_jobs(id,project,owner,state,revision,due,updated,attempts,status,detail,analysis,grant_json,report,profile)
+        VALUES(?,?,?,?,?,?,?,0,'queued','Waiting for scheduled time',NULL,?,?,?)`)
+      .run(id, project, owner, state, revision, due, Date.now(), JSON.stringify(grant), candidate?.report ?? null, candidate?.profile ?? null);
     this.change(id, 'queued', 'Waiting for scheduled time');
     return { id };
   }
   list(project: string, owner: string): CompanionJob[] {
     return this.db
       .prepare(
-        'SELECT id,state,revision,due,updated,attempts,status,detail,analysis FROM companion_jobs WHERE project=? AND owner=? ORDER BY updated DESC,rowid DESC LIMIT 50',
+        'SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id FROM companion_jobs WHERE project=? AND owner=? ORDER BY updated DESC,rowid DESC LIMIT 50',
       )
       .all(project, owner)
       .map(
-        (row) =>
-          ({ ...row, analysis: row.analysis ? JSON.parse(String(row.analysis)) : null }) as unknown as CompanionJob,
+        ({ report, check_id, ...row }) =>
+          ({ ...row, analysis: row.analysis ? JSON.parse(String(row.analysis)) : null,
+            ...(report && { kind: 'candidate_check', report, checkId: check_id || undefined }) }) as unknown as CompanionJob,
       );
   }
   history(project: string, owner: string, id: string) {
@@ -132,8 +141,8 @@ export class CompanionJobs {
       const result = await execute(row, abort.signal, check);
       check();
       this.db
-        .prepare('UPDATE companion_jobs SET analysis=? WHERE id=?')
-        .run(JSON.stringify(result.diagnostics), row.id);
+        .prepare('UPDATE companion_jobs SET analysis=?,check_id=? WHERE id=?')
+        .run(JSON.stringify(result.diagnostics), result.checkId ?? null, row.id);
       this.change(row.id, 'complete', result.summary);
     } catch (issue) {
       if (this.db.prepare('SELECT status FROM companion_jobs WHERE id=?').get(row.id)?.status !== 'running') return;
@@ -145,7 +154,7 @@ export class CompanionJobs {
         this.change(
           row.id,
           'failed',
-          failure instanceof InputError ? failure.message : 'The analysis could not finish',
+          failure instanceof InputError ? failure.message : 'The scheduled task could not finish',
         );
     } finally {
       clearInterval(guard);

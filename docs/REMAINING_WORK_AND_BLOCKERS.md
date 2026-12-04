@@ -7,7 +7,7 @@ The requirement inventory tracks implementation, test evidence and remaining wor
 1. Expand trusted Builder skills and model-specific controls. Atomic multi-file proposals now have an explicit acceptance gate and recoverable Git receipts. Extend proposal analysis, including additional rename patterns and multi-file checks before acceptance.
 2. Expand the isolated runner profiles and improve structured check artifacts, including per-test outcomes and durations. Extend source inspection to supported project layouts beyond the managed React entry. Add retention controls for preview artifacts and exact-revision history.
 3. Extend Intent Contract policies to the organization level. The organization owner can now require independent candidate review and the approval retains the policy version. Broaden authenticated GitHub synchronization and repository connection lifecycle coverage. Add larger-repository and additional-language analysis evidence.
-4. Extend Pip's authorized job catalog, notification settings and long-running task recovery. Validate memory, project revocation and cleanup on a multi-instance deployment.
+4. Extend Pip's authorized job catalog beyond static analysis and isolated candidate-check dispatch. Expand notification settings and long-running task recovery. Validate memory, project revocation and cleanup on a multi-instance deployment.
 5. Finish organization quota accounting, subscription lifecycle and entitlements. Extend identity erasure and portability to upstream records, artifacts and backups. Test restores, sustained collaboration load and runtime capacity.
 
 ## External validation

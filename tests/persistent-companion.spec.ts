@@ -197,3 +197,39 @@ test('quiet hours, scoped memories and a scheduled check can be managed from a n
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('Pip schedules a revision-bound candidate check and opens the actual queue', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-pip-dispatch-')), token = randomBytes(32).toString('hex');
+  const app = await createApi({ root, token, webRoot: resolve('apps/web/dist'),
+    runner: { token: randomBytes(32).toString('hex'), profile: 'sha256:' + 'b'.repeat(64) } });
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const headers = { authorization: 'Bearer ' + token };
+    async function request(method: string, url: string, data?: object) {
+      const result = await page.request.fetch(origin + '/api' + url, { method, headers, data });
+      expect(result.ok(), await result.text()).toBe(true);
+      return result.json();
+    }
+    const p = await request('POST', '/projects', { name: 'Scheduled integration', files: [{ path: 'note.txt', content: 'Original' }] });
+    const base = '/projects/' + p.id;
+    const state = await request('POST', base + '/states', { name: 'Candidate source', owner: 'Maintainer' });
+    await request('PUT', base + '/states/' + state.id + '/file', { path: 'note.txt', content: 'Candidate', revision: state.head });
+    const report = await request('POST', base + '/integrations', { states: [state.id] });
+    await page.addInitScript(key => sessionStorage.setItem('dualstate-token', key), token);
+    await page.goto(origin + '/#integration?project=' + p.id + '&report=' + report.id);
+    await page.getByRole('button', { name: 'Open Pip' }).click();
+    await page.getByText('Briefing & memory', { exact: true }).click();
+    await page.getByText('Scheduled analysis', { exact: true }).click();
+    await expect(page.getByText('Candidate revision ' + report.candidate.slice(0, 12))).toBeVisible();
+    await page.getByRole('button', { name: 'Schedule candidate checks' }).click();
+    await expect(page.getByText('complete · Candidate check request')).toBeVisible({ timeout: 10000 });
+    const status = await request('GET', base + '/integrations/' + report.id + '/checks');
+    expect(status.check).toMatchObject({ status: 'queued', revision: report.candidate });
+    await page.getByRole('button', { name: 'Open candidate and checks' }).click();
+    await expect(page.getByRole('region', { name: 'Isolated candidate checks' }).getByText('Queued', { exact: true })).toBeVisible();
+  } finally {
+    await page.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
