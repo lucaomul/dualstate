@@ -72,18 +72,20 @@ test('organization owners share one project through a team and two browser sessi
   }
 });
 
-test('a provider replacement goes through Monaco analysis and an explicit state commit', async ({ page }) => {
+test('a failed provider request can be retried after reload and its proposal explicitly committed', async ({ page }) => {
   const root = await mkdtemp(join(tmpdir(), 'builder-ui-')),
     token = randomBytes(24).toString('hex');
+  let providerCalls = 0;
   const app = await createApi({
     root,
     token,
     webRoot: resolve('apps/web/dist'),
     builderKey: randomBytes(32).toString('base64'),
-    providerTransport: async (url) =>
-      String(url).endsWith('/models')
-        ? Response.json({ data: [{ id: 'controlled-model' }] })
-        : new Response('data: {"choices":[{"delta":{"content":"export const reviewed = 2;"}}]}\n\ndata: [DONE]\n\n'),
+    providerTransport: async (url) => {
+      if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled-model' }] });
+      if (++providerCalls === 1) return new Response(null, { status: 502 });
+      return new Response('data: {"choices":[{"delta":{"content":"export const reviewed = 2;"}}]}\n\ndata: [DONE]\n\n');
+    },
   });
   try {
     const origin = await app.listen({ host: '127.0.0.1', port: 0 }),
@@ -109,6 +111,16 @@ test('a provider replacement goes through Monaco analysis and an explicit state 
     await page.getByLabel('Request', { exact: true }).fill('Update the contract.');
     await page.getByLabel('Source path (optional)').fill('contract.ts');
     await page.getByLabel('Propose replacement for the selected file').check();
+    await page.getByRole('button', { name: 'Send to provider' }).click();
+    await expect(page.getByRole('button', { name: 'Prepare retry' })).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: 'Prepare retry' }).click();
+    expect(providerCalls).toBe(1);
+    await expect(page.getByRole('textbox', { name: 'Request', exact: true })).toHaveValue('Update the contract.');
+    await expect(page.getByLabel('Source path (optional)')).toHaveValue('contract.ts');
+    await expect(page.getByLabel('Provider model')).toHaveValue('controlled-model');
+    await expect(page.getByLabel('Propose replacement for the selected file')).toBeChecked();
+    await expect(page.getByText('Retry using source revision', { exact: false })).toBeVisible();
     await page.getByRole('button', { name: 'Send to provider' }).click();
     await page.getByRole('button', { name: 'Review draft in Code Studio' }).click();
     await expect(page).toHaveURL(/[?&]view=split/);

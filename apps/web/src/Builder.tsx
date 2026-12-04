@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Project, SourceFile, WorkspaceAccess } from '../../../packages/shared/src/index';
+import type { BuilderAttempt } from '../../../packages/shared/src/builder';
 import { api } from './api';
 import { BuilderStream } from './BuilderStream';
 import { insertProposalDraft } from './drafts';
@@ -14,6 +15,7 @@ type Message = {
   status: string;
   path: string | null;
   revision: string;
+  attempt?: BuilderAttempt;
 };
 export function Builder({
   project,
@@ -35,6 +37,7 @@ export function Builder({
     [model, setModel] = useState('');
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState<{ room: string; response: number; request: string; path?: string; revision: string; draft: boolean; includeImpact: boolean }>();
   const writable = access.admin || ['contributor', 'maintainer'].includes(access.roles[project.id]);
   const rooms = useQuery({
     queryKey: ['spaces', project.id, access.actor.id],
@@ -58,6 +61,8 @@ export function Builder({
   });
   const room = thread.data?.room ?? rooms.data?.find((r) => r.id === roomId);
   const fix = room && initial?.room === room.id ? initial : undefined;
+  const activeRetry = room && retry?.room === room.id ? retry : undefined;
+  const prepared = activeRetry ?? fix;
   const mentions = useQuery({
     queryKey: ['mentions', project.id, access.actor.id],
     enabled: access.membershipEnabled,
@@ -99,6 +104,9 @@ export function Builder({
     retry: false,
   });
   const running = thread.data?.active;
+  const selectedModel = model || models.data?.[0];
+  const canSend = connected && !!selectedModel && models.data?.includes(selectedModel);
+
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
     setError('');
@@ -276,7 +284,8 @@ export function Builder({
                 <>
                   <label>
                     Provider model
-                    <select value={model || models.data?.[0] || ''} onChange={(e) => setModel(e.target.value)}>
+                    <select value={selectedModel || ''} onChange={(e) => setModel(e.target.value)}>
+                      {model && models.data && !models.data.includes(model) && <option value={model} disabled>{model} · unavailable</option>}
                       {models.data?.map((m) => (
                         <option key={m}>{m}</option>
                       ))}
@@ -332,6 +341,7 @@ export function Builder({
             {thread.data?.messages.map((m) => (
               <article key={m.id} data-role={m.role}>
                 <strong>{m.name}</strong> · {m.status} · <code>{m.revision.slice(0, 8)}</code>
+                {m.attempt && <p>{m.attempt.model} · {m.attempt.draft ? 'Replacement proposal' : 'Review request'}</p>}
                 {m.path && (
                   <p>
                     <code>{m.path}</code>
@@ -341,6 +351,16 @@ export function Builder({
                   <BuilderStream key={m.id} endpoint={endpoint} fallback={m.text} />
                 ) : (
                   <pre className="patch">{m.text}</pre>
+                )}
+                {room.kind === 'assistant' && writable && m.attempt?.retryText && (
+                  <button disabled={busy || running} onClick={() => {
+                    const attempt = m.attempt;
+                    if (!attempt?.retryText) return;
+                    setProvider(m.name);
+                    setModel(attempt.model);
+                    setRetry({ room: room.id, response: m.id, request: attempt.retryText, path: m.path ?? undefined,
+                      revision: m.revision, draft: attempt.draft, includeImpact: attempt.includeImpact });
+                  }}>Prepare retry</button>
                 )}
                 {m.status === 'draft' && m.path && writable && (
                   <button
@@ -372,6 +392,7 @@ export function Builder({
           </div>
           {writable && (
             <form
+              key={activeRetry?.response ?? room.id}
               className="form"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -382,24 +403,29 @@ export function Builder({
                     text: fields.get('text'),
                     path: fields.get('path') || undefined,
                     provider: room.kind === 'assistant' ? provider : undefined,
-                    model: room.kind === 'assistant' ? model || models.data?.[0] : undefined,
+                    model: room.kind === 'assistant' ? selectedModel : undefined,
                     draft: fields.has('draft'),
                     includeImpact: fields.has('impact'),
                     mention: fields.get('mention') || undefined,
-                    expectedRevision: fix?.revision,
+                    expectedRevision: prepared?.revision,
                   });
                   form.reset();
+                  setRetry(undefined);
                   pageHistory(undefined);
                 });
               }}
             >
+              {activeRetry && <div className="actions">
+                <p>Retry using source revision <code>{activeRetry.revision.slice(0, 8)}</code>.</p>
+                <button type="button" onClick={() => setRetry(undefined)}>Clear retry</button>
+              </div>}
               <label>
                 {room.kind === 'assistant' ? 'Request' : 'Message'}
-                <textarea name="text" defaultValue={fix?.request} required maxLength={4000} />
+                <textarea name="text" defaultValue={prepared?.request} required maxLength={4000} />
               </label>
               <label>
                 Source path (optional)
-                <input name="path" defaultValue={fix?.path} maxLength={240} />
+                <input name="path" defaultValue={prepared?.path} maxLength={240} />
               </label>
               {room.kind === 'discussion' && !!people.data?.length && (
                 <label>
@@ -416,20 +442,20 @@ export function Builder({
               )}
               {room.kind === 'assistant' && (
                 <label className="checkbox">
-                  <input type="checkbox" name="impact" />
+                  <input type="checkbox" name="impact" defaultChecked={activeRetry?.includeImpact} />
                   Share a bounded sample of this revision’s static analysis
                 </label>
               )}
               {room.kind === 'assistant' && (
                 <>
                   <label className="checkbox">
-                    <input type="checkbox" name="draft" defaultChecked={fix?.draft ?? Boolean(fix)} />
+                    <input type="checkbox" name="draft" defaultChecked={prepared?.draft ?? Boolean(fix)} />
                     Propose replacement for the selected file
                   </label>
                   <p>Sending shares the request, recent conversation and selected file contents with {provider}.</p>
                 </>
               )}
-              <button disabled={busy || running || (room.kind === 'assistant' && (!connected || !models.data?.length))}>
+              <button disabled={busy || running || (room.kind === 'assistant' && !canSend)}>
                 {room.kind === 'assistant' ? 'Send to provider' : 'Post message'}
               </button>
             </form>

@@ -56,3 +56,7 @@ The runtime uses local SQLite and one exclusive data root. Private conversations
 ## Channels and direct messages
 
 Open Team for the whole-organization channel or assigned team channels, and Builder for two-person conversations about a specific project revision. A project grant and an organization or team assignment are independent. Server-side audience checks apply to threads, replies and mentions. [Channel contracts, limits and tested workflows](REVIEW_WORKBENCH.md)
+
+### Recovering a provider attempt
+
+Assistant messages can carry an optional `attempt` field with the model, draft mode and static-impact option. A failed, cancelled or interrupted attempt also supplies its original request inside the same private conversation. Older messages lack this metadata. **Prepare retry** restores the original request, source path and options for review. The previous revision remains the expected revision on resend and a changed state returns 409. A user can clear the retry and prepare a fresh request against the current state. Preparing a retry consumes no provider request. Explicit sends still use the current authorization, provider connection and request budget.

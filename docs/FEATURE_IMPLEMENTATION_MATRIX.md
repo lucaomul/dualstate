@@ -19,7 +19,7 @@
 | Integration Passport API and export | Implemented and tested | JSON evidence, approval-time check snapshot, private download and reference client |
 | Pip Core and Coordinator | Implemented and tested | Existing deterministic rules, project assignments, navigation, quiet and motion settings |
 | Persistent Pip | Implemented and tested | Scoped notebooks, audited edits, revision-linked event journal, per-user briefing and quiet hours, scheduled static analysis, and a supervised Pip-to-diff browser workflow. See [Persistent Pip](PIP_PERSISTENT_COMPANION.md). |
-| Pip Agent, AI chat, providers and skills | Partially implemented | Personal encrypted credentials, four provider dialects, SSE, scoped file and impact reads, cancellation and user-reviewed proposals. Live provider sign-off and richer skills remain open. |
+| Pip Agent, AI chat, providers and skills | Partially implemented | Personal encrypted credentials, four provider dialects, SSE, scoped file and impact reads, cancellation, persisted model/mode history, explicit revision-bound retry and user-reviewed proposals. Live provider sign-off and richer skills remain open. |
 | Code Time Machine and render retention | Implemented and tested | Reachable historical checkpoints, static comparisons, retained sanitized React output, expiry and maintainer deletion. Full historical runtime replay is unsupported. |
 | Compatibility Forecast | Implemented and tested | Revision-keyed, ordered combinations of two to four states, cached reports, conflict detection and quota. [Workflows and API](REVIEW_WORKBENCH.md) |
 | Builder usage limits | Implemented and tested | Per-user UTC budgets, actual byte counts, cancellation/failure accounting and restart persistence. |

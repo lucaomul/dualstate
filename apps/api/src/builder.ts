@@ -1,3 +1,4 @@
+import type { BuilderAttempt } from '../../../packages/shared/src/builder.ts';
 import { accountIdentity } from './account-store.ts';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +53,7 @@ export function builderRoutes(
   const db = new DatabaseSync(database);
   const usage = new BuilderUsage(db);
   db.exec(`PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,project TEXT,state TEXT,revision TEXT,owner TEXT,kind TEXT,title TEXT);
     CREATE INDEX IF NOT EXISTS rooms_project ON rooms(project,owner);
     CREATE TABLE IF NOT EXISTS direct_recipients(room TEXT PRIMARY KEY, actor TEXT NOT NULL);
@@ -59,6 +61,11 @@ export function builderRoutes(
       SELECT r.*, r.rowid created, d.actor recipient FROM rooms r LEFT JOIN direct_recipients d ON d.room=r.id;
     CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,room TEXT,actor TEXT,name TEXT,role TEXT,text TEXT,path TEXT,revision TEXT,status TEXT);
     CREATE INDEX IF NOT EXISTS messages_room ON messages(room,id);
+    CREATE TABLE IF NOT EXISTS builder_attempts (
+      response INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      request INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      model TEXT NOT NULL, draft INTEGER NOT NULL, impact INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS mentions(message INTEGER PRIMARY KEY, actor TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS mentions_actor ON mentions(actor,message);
     CREATE TABLE IF NOT EXISTS credentials(actor TEXT,provider TEXT,cipher TEXT,PRIMARY KEY(actor,provider));
@@ -209,10 +216,21 @@ export function builderRoutes(
       .parse(req.query);
     const history = db
       .prepare(
-        'SELECT id,actor,name,role,text,path,revision,status FROM messages WHERE room=? AND id<? ORDER BY id DESC LIMIT 26',
+        `SELECT m.id,m.actor,m.name,m.role,m.text,m.path,m.revision,m.status,
+          a.model,a.draft,a.impact,
+          CASE WHEN m.status IN ('failed','cancelled','interrupted') THEN original.text ELSE NULL END retryText
+          FROM messages m
+          LEFT JOIN builder_attempts a ON a.response=m.id
+          LEFT JOIN messages original ON original.id=a.request AND original.room=m.room
+          WHERE m.room=? AND m.id<? ORDER BY m.id DESC LIMIT 26`,
       )
-      .all(row.id, before) as unknown as Message[];
-    const messages = history.slice(0, 25).reverse();
+      .all(row.id, before) as unknown as (Message & { model: string | null; draft: number | null; impact: number | null; retryText: string | null })[];
+    const messages = history.slice(0, 25).reverse().map(({ model, draft, impact, retryText, ...message }) => {
+      const attempt: BuilderAttempt | undefined = model ? {
+        model, draft: Boolean(draft), includeImpact: Boolean(impact), retryText: retryText ?? undefined,
+      } : undefined;
+      return { ...message, attempt };
+    });
     const run = runs.get(row.id);
     return {
       room: row,
@@ -347,7 +365,7 @@ export function builderRoutes(
     db.exec('BEGIN IMMEDIATE');
     try {
       usageId = usage.reserve(credentialId, input.provider, Buffer.byteLength(JSON.stringify(messages)));
-      insert.run(row.id, actor.id, actor.name, 'user', input.text, input.path ?? null, revision, 'complete');
+      const requestId = insert.run(row.id, actor.id, actor.name, 'user', input.text, input.path ?? null, revision, 'complete').lastInsertRowid;
       if (tools.length)
         insert.run(
           row.id,
@@ -370,6 +388,8 @@ export function builderRoutes(
         'streaming',
       );
       responseId = result.lastInsertRowid;
+      db.prepare('INSERT INTO builder_attempts VALUES(?,?,?,?,?)')
+        .run(responseId, requestId, input.model, Number(input.draft), Number(input.includeImpact));
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');

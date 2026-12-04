@@ -276,6 +276,14 @@ it('cancels a streaming response on command and again when a contributor loses p
     await call(person.token, 'POST', route + '/cancel');
     expect((await reader.read()).done).toBe(true);
     await expect.poll(async () => (await call(person.token, 'GET', route)).messages.at(-1)?.status).toBe('cancelled');
+    const cancelled = (await call(person.token, 'GET', route)).messages.at(-1);
+    expect(cancelled.attempt).toEqual({model:'controlled', draft:false, includeImpact:false, retryText:'Review'});
+    expect(cancelled.revision).toBe(state.head);
+    await call(person.token, 'PUT', base + '/states/' + state.id + '/file',
+      {path:'entry.ts', revision:state.head, content:'export const version = 2;'});
+    await call(person.token, 'POST', route + '/messages', {
+      text:cancelled.attempt.retryText, provider:'openrouter', model:cancelled.attempt.model, expectedRevision:cancelled.revision,
+    }, 409);
     await start();
     await call(admin, 'PATCH', base + '/members/' + person.member.id, { role: null });
     await expect.poll(() => stops).toBe(2);

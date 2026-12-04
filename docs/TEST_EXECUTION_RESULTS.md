@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Builder attempt history and recovery
+
+All 109 Vitest tests passed, including cancellation metadata and stale retry rejection. Four focused Builder and Pip Chromium journeys passed. The browser observed a real error from the controlled provider transport, reloaded, restored the request details from conversation history, and verified that preparation itself made no provider request. Explicit resend returned a proposal that still required diff review, analysis and manual acceptance. Lint, type checks and production build passed.
+
 ## Revision-bound review discussion
 
 Fifteen Git workspace tests and all three focused Chromium preview journeys passed. A reader cannot post, a mismatched revision returns 409, and a conflict-resolution report carries the original note and revision. The reference browser posts and reads a note alongside the combined preview. A browser assertion was adjusted to account for the rendered author prefix.
