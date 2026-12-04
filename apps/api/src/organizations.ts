@@ -94,7 +94,7 @@ export class Organizations {
     if (!this.isOwner(org, actor)) throw new InputError('Organization owner access required', 403);
   }
   isAdmin(org: string, actor: string) {
-    return Boolean(this.one('SELECT 1 FROM org_admins WHERE org=? AND actor=?', org, actor));
+    return this.hasSeat(org, actor) && Boolean(this.one('SELECT 1 FROM org_admins WHERE org=? AND actor=?', org, actor));
   }
   manage(org: string, actor: string) {
     if (!this.isOwner(org, actor) && !this.isAdmin(org, actor))
@@ -103,6 +103,7 @@ export class Organizations {
   requireMember(org: string, actor: string) {
     if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
       throw new InputError('Organization not found', 404);
+    if (!this.hasSeat(org, actor)) throw new InputError('An active organization seat is required', 403);
   }
   reviewPolicy(org: string) {
     const row = this.one('SELECT version,peer FROM org_review_policy WHERE org=?', org);
@@ -242,6 +243,24 @@ export class Organizations {
   configureSeatLimit(limit: (org: string) => number | undefined) { this.seatLimit = limit; }
   seatsUsed(org: string) { return Number(this.one('SELECT count(*) n FROM org_people WHERE org=?', org)?.n ?? 0); }
 
+  hasSeat(org: string, actor: string) {
+    const limit = this.seatLimit?.(org);
+    if (limit === undefined) return true;
+    const membership = this.one(`SELECT p.rowid position,o.owner FROM org_people p JOIN organizations o ON o.id=p.org
+      WHERE p.org=? AND p.actor=?`, org, actor);
+    if (!membership) return false;
+    if (membership.owner === actor) return true;
+    const rank = this.db.prepare('SELECT count(*) n FROM org_people WHERE org=? AND rowid<=? AND actor<>?')
+      .get(org, membership.position, membership.owner)?.n;
+    return Number(rank) < limit;
+  }
+
+  hasProjectSeat(project: string, actor: string) {
+    if (!this.seatLimit) return true;
+    const org = this.projectOrganization(project);
+    return !org || this.hasSeat(org, actor);
+  }
+
   join(code: string, resolveActor: () => Actor) {
     return this.transaction(() => {
       const row = this.db
@@ -273,7 +292,7 @@ export class Organizations {
     return { id, name };
   }
   isTeamMember(org: string, team: string, actor: string) {
-    return !!this.one('SELECT 1 FROM team_people WHERE org=? AND team=? AND actor=?',org,team,actor);
+    return this.hasSeat(org, actor) && !!this.one('SELECT 1 FROM team_people WHERE org=? AND team=? AND actor=?',org,team,actor);
   }
   teamProjects(org: string, team: string) {
     return this.db

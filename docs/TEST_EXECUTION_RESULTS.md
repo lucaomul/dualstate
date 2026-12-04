@@ -285,3 +285,5 @@ Billing tests use a controlled Stripe protocol endpoint with signed delivery. Th
 Intent Contract tests cover unauthorized and stale policy edits, duplicate rules and test matches, changed-path applicability, skipped and incomplete evidence, stale approval fingerprints and exact approval receipts. The structured runner smoke verifies both failure and successful approval with actual Node results in gVisor.
 
 Final Batch 01 regression passed 129 Vitest tests across 37 files and 45 Chromium journeys. Two focused browser journeys also passed on the final reference build. Lint, TypeScript and the production build passed. A separate three-process smoke preserved the single winning Git revision after the writer was forcibly terminated and restarted on its existing volume.
+
+The isolated structured smoke also exercised an actual watchdog timeout and retained the completed cases as incomplete evidence. The Vue-enabled image passed the React interaction, HMR and candidate regression smoke. A separate billing fixture verified that downgrades suspend existing excess seats across project and channel access and that a confirmed capacity increase restores access.

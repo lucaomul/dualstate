@@ -122,11 +122,13 @@ export class WorkspaceMembers {
   session(member: MemberRow): WorkspaceAccess {
     const rows = this.db.prepare('SELECT project,role FROM effective_project_roles WHERE member=?').all(member.id);
     return { actor: member, admin: false, membershipEnabled: true,
-      roles: Object.fromEntries(rows.map(row => [String(row.project), row.role as ProjectRole])) };
+      roles: Object.fromEntries(rows
+        .filter(row => this.organizations.hasProjectSeat(String(row.project), member.id))
+        .map(row => [String(row.project), row.role as ProjectRole])) };
   }
 
   canReadProject(member: string, project: string) {
-    return Boolean(this.db.prepare('SELECT 1 FROM effective_project_roles WHERE member=? AND project=?').get(member, project));
+    return this.organizations.hasProjectSeat(project, member) && Boolean(this.db.prepare('SELECT 1 FROM effective_project_roles WHERE member=? AND project=?').get(member, project));
   }
 
   list(project: string): WorkspaceMember[] {
@@ -136,22 +138,23 @@ export class WorkspaceMembers {
   }
 
   canContributeProject(member: string, project: string) {
-    return Boolean(this.db.prepare(`SELECT 1 FROM effective_project_roles r JOIN members m ON m.id=r.member
+    return this.organizations.hasProjectSeat(project, member) && Boolean(this.db.prepare(`SELECT 1 FROM effective_project_roles r JOIN members m ON m.id=r.member
       WHERE r.member=? AND r.project=? AND r.role IN ('contributor','maintainer')`).get(member, project));
   }
 
   projectMaintainers(project: string): Set<string> {
     const rows = this.db.prepare(`SELECT r.member FROM effective_project_roles r
       JOIN members m ON m.id=r.member WHERE r.project=? AND r.role='maintainer'`).all(project);
-    return new Set(rows.map(row => String(row.member)));
+    return new Set(rows.map(row => String(row.member)).filter(member => this.organizations.hasProjectSeat(project, member)));
   }
 
   projectPeople(project: string, contributorsOnly = false): { id: string; name: string; handle:string|null }[] {
     const scope = contributorsOnly ? " AND r.role IN ('contributor','maintainer')" : '';
-    return this.db.prepare(`SELECT members.id,members.name,p.handle FROM members JOIN effective_project_roles r
+    const rows = this.db.prepare(`SELECT members.id,members.name,p.handle FROM members JOIN effective_project_roles r
       ON r.member=members.id LEFT JOIN member_profiles p ON p.member=members.id
       WHERE r.project=?${scope} ORDER BY members.name,members.id LIMIT 100`)
       .all(project) as unknown as { id: string; name: string; handle:string|null }[];
+    return rows.filter(member => this.organizations.hasProjectSeat(project, member.id));
   }
 
   private transaction<T>(change: () => T) {

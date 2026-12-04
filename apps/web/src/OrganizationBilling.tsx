@@ -36,7 +36,7 @@ export function OrganizationBilling({ endpoint, actor }: { endpoint: string; act
         {billing.periodEnd && <p>{billing.cancellationScheduled ? 'Scheduled to end on ' : 'Current period ends on '}
           <time dateTime={billing.periodEnd}>{new Date(billing.periodEnd).toLocaleDateString()}</time></p>}
                 {billing.seats && <p>Organization seats · {billing.seats.used} of {billing.seats.limit}
-          {billing.seats.used > billing.seats.limit && ' · Remove members or increase capacity before accepting invitations'}</p>}
+          {billing.seats.used > billing.seats.limit && ' · Excess seats are inactive. Increase capacity or remove members to admit others'}</p>}
         {billing.builder && <p>Builder requests today · {billing.builder.used} of {billing.builder.dailyLimit} · Resets at 00:00 UTC</p>}
         {billing.usage && <p>Interactive preview starts today · {billing.usage.previewStarts} of {billing.usage.dailyLimit} · Resets at 00:00 UTC</p>}
         {billing.checkoutPendingUntil && <p>A checkout is open until {new Date(billing.checkoutPendingUntil).toLocaleString()}.</p>}

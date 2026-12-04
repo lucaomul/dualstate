@@ -695,7 +695,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.get('/api/projects/:project/collaboration/people', request => {
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
-    return collaboration.people(project).map(({ client, actor, state, path }) => ({ client, actor, state, path }));
+    return collaboration.people(project)
+      .filter(entry => entry.actor.id === adminActor.id || members.organizations.hasProjectSeat(project, entry.actor.id))
+      .map(({ client, actor, state, path }) => ({ client, actor, state, path }));
   });
   api.put(presenceRoute, (request, reply) => {
     const { project } = projectParams.parse(request.params);

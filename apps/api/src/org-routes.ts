@@ -43,15 +43,26 @@ export function organizationRoutes(
   const threadParams = channelParams.extend({ thread: sequence });
   const page = z.object({ before: sequence.default(Number.MAX_SAFE_INTEGER) });
   const message = z.object({ nonce: id, text: z.string().trim().min(1).max(4000), mention: z.string().min(1).max(100).optional() }).strict();
-  api.get(channel, routeOptions, req => orgs.channels.list(channelParams.parse(req.params), identity(req), page.parse(req.query).before));
-  api.post(channel, routeOptions, req => orgs.channels.post(channelParams.parse(req.params), identity(req), null, message.extend({title:name}).parse(req.body)));
+  function channelActor(req: FastifyRequest, org: string) {
+    const actor = identity(req);
+    orgs.requireMember(org, actor.id);
+    return actor;
+  }
+  api.get(channel, routeOptions, req => {
+    const scope = channelParams.parse(req.params);
+    return orgs.channels.list(scope, channelActor(req, scope.org), page.parse(req.query).before);
+  });
+  api.post(channel, routeOptions, req => {
+    const scope = channelParams.parse(req.params);
+    return orgs.channels.post(scope, channelActor(req, scope.org), null, message.extend({title:name}).parse(req.body));
+  });
   api.get(channel + '/:thread', routeOptions, req => {
     const {thread,...scope} = threadParams.parse(req.params);
-    return orgs.channels.read(scope, identity(req), thread, page.parse(req.query).before);
+    return orgs.channels.read(scope, channelActor(req, scope.org), thread, page.parse(req.query).before);
   });
   api.post(channel + '/:thread', routeOptions, req => {
     const {thread,...scope} = threadParams.parse(req.params);
-    return orgs.channels.post(scope, identity(req), thread, message.parse(req.body));
+    return orgs.channels.post(scope, channelActor(req, scope.org), thread, message.parse(req.body));
   });
   api.get(root, routeOptions, (req) => orgs.list(identity(req).id));
   api.post(root, routeOptions, (req) => {

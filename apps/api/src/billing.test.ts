@@ -110,6 +110,12 @@ it('reconciles an organization subscription from signed events and applies its l
     expect(entitled).toMatchObject({ seats: { used: 2, limit: 3, quantity: 3 }, builder: { used: 0, dailyLimit: 3 } });
     const extra = await call(owner, 'POST', org + '/invitations');
     await call(other, 'POST', '/organizations/join', { code: extra.code });
+    const otherId = (await call(other, 'GET', '/access/session')).actor.id;
+    await call(owner, 'PUT', team + '/members', { actor: otherId, enabled: true });
+    const projectPath = '/projects/' + project.id;
+    await call(other, 'GET', projectPath);
+    await call(other, 'GET', org + '/channels/general/threads');
+
     expect((await call(owner, 'GET', base)).entitlementVersion).toBe(entitled.entitlementVersion);
     expect(entitled).toMatchObject({ plan: 'preview', status: 'trialing', usage: { dailyLimit: 2, previewStarts: 0 } });
     expect(JSON.stringify(entitled)).not.toContain(customer);
@@ -126,8 +132,13 @@ it('reconciles an organization subscription from signed events and applies its l
     subscriptions = [{ ...subscription, status: 'canceled' }];
     // The event only triggers reconciliation. Its stale subscription fields cannot reinstate access.
     expect((await deliver('fixture03')).statusCode).toBe(204);
-    expect(await call(owner, 'GET', base)).toMatchObject({ status: 'canceled', seats: { used: 3, limit: 2 }, builder: { dailyLimit: 0 } });
+    expect(await call(owner, 'GET', base)).toMatchObject({ status: 'canceled', seats: { used: 3, active: 2, limit: 2 }, builder: { dailyLimit: 0 } });
     expect((await call(owner, 'GET', base)).entitlementVersion).toBeGreaterThan(entitled.entitlementVersion);
+    await call(other, 'GET', projectPath, undefined, 404);
+    await call(other, 'POST', projectPath + '/states', { name: 'Blocked', owner: 'Suspended member' }, 404);
+    await call(other, 'GET', org + '/channels/general/threads', undefined, 403);
+    await call(member, 'GET', base);
+
     await call(owner, 'POST', live, { revision: state.head }, 429);
     await api.close();
     await expect(createApi({ root, token, billing: { ...config, key: config.key.replace('_test_', '_live_'),
@@ -139,5 +150,10 @@ it('reconciles an organization subscription from signed events and applies its l
     expect(reads).toBe(afterRestart);
     subscriptions = [{ ...subscription, status: 'active', items: { has_more: false, data: [{ price: { id: 'price_Unknown01' } }] } }];
     expect(await call(owner, 'POST', base + '/refresh')).toMatchObject({ status: 'unmapped', plan: null, usage: { dailyLimit: 0 } });
+    await call(other, 'GET', projectPath, undefined, 404);
+    subscriptions = [{ ...subscription, status: 'active' }];
+    expect((await deliver('fixture04')).statusCode).toBe(204);
+    await call(other, 'GET', projectPath);
+
   } finally { await api.close(); await rm(root, { recursive: true, force: true }); }
 }, 30_000);

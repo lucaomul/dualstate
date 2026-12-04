@@ -17,7 +17,7 @@ export interface OrganizationBilling {
   canCheckout: boolean;
   canManage: boolean;
   entitlementVersion?: number;
-  seats?: { used: number; limit: number; quantity: number | null };
+  seats?: { used: number; active: number; limit: number; quantity: number | null };
   builder?: { used: number; dailyLimit: number };
   usage: { previewStarts: number; dailyLimit: number } | null;
 }

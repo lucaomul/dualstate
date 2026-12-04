@@ -132,7 +132,7 @@ export class StripeBilling {
       checkoutPendingUntil: pending ? new Date(Number(pending.expires) * 1000).toISOString() : null,
       canCheckout: manage && maySubscribe(state.status), canManage: manage && Boolean(this.providerCustomer(org)),
       entitlementVersion: state.version ?? 0,
-      ...(seats !== undefined && { seats: { used: members, limit: seats, quantity: this.activePlan(state) ? state.quantity ?? 1 : null } }),
+      ...(seats !== undefined && { seats: { used: members, active: Math.min(members, seats), limit: seats, quantity: this.activePlan(state) ? state.quantity ?? 1 : null } }),
       ...(builder !== undefined && { builder: { used: builderUsed, dailyLimit: builder } }),
       usage: { previewStarts: used, dailyLimit: Math.min(this.allowance(org), ceiling ?? Infinity) } };
   }
