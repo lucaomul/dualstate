@@ -656,6 +656,11 @@ export class Workspace {
     return text;
   }
 
+  async sourceRevision(project: string, id: string) {
+    this.requireStateAccess(project, id);
+    return this.revision(project, id);
+  }
+
   private async revision(project: string, id: string) {
     this.requireProject(project);
     if (id !== 'stable') this.stateRow(project, id);

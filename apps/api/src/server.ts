@@ -1,3 +1,4 @@
+import { agentToolRoutes } from './agent-tools.ts';
 import { evaluateTestIntents, testIntentSchema } from './test-intents.ts';
 import type { TestIntentEvidence, TestIntentResult } from '../../../packages/shared/src/intent-policy.ts';
 import { testReportSchema } from './check-artifact.ts';
@@ -410,6 +411,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     people: project => members.projectPeople(project),
     impact: (project,state,revision) => jobs.latest(project,state,revision)?.report ?? null,
   },requireActiveSession,vault,options.providerTransport);
+  agentToolRoutes(api, workspace, requireCurrentRole);
   githubDeviceRoutes(api,connections,members.organizations,requireActiveSession);
   organizationRoutes(api,members,workspace,(actor,project) => {
     if (actor) collaboration.removePresence(actor,project);
