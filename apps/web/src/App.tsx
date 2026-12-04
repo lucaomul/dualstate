@@ -745,7 +745,7 @@ export function App() {
             {new Date(integration.approval.at).toLocaleString()}</time></p>}
           {integration.previousReport && <button className="link" onClick={() => selectReport(integration.previousReport!)}>Open previous report</button>}
           {page === 'Integration Sandbox' && integration.candidate &&
-            <CandidateChecks data={checkStatus.data} loading={checkStatus.isPending} error={checkStatus.error?.message}
+            <CandidateChecks artifactBase={base + '/integrations/' + integration.id + '/check-artifacts'} data={checkStatus.data} loading={checkStatus.isPending} error={checkStatus.error?.message}
               disabled={Boolean(busy || stale || integration.approved || !canEdit)} cancelDisabled={Boolean(busy || !canEdit)} cancel={() => void action('Cancelling isolated checks…', async () => {
                 await api(checkUrl, 'DELETE');
                 await checkStatus.refetch();

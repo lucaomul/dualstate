@@ -1,3 +1,4 @@
+import { testReportSchema } from './check-artifact.ts';
 import {evidenceFingerprint} from './publication-receipts.ts';
 import {featureMapRoutes} from './feature-map-routes.ts';
 import Fastify from 'fastify';
@@ -1059,6 +1060,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const review = peerReview(candidate, request.access!.actor.id, members.projectMaintainers(project));
     return { ...status, peerReview: { status: review.status, policy } };
   });
+  api.get(integrationsRoute + '/:report/check-artifacts/:artifact', (request, reply) => {
+    const { project, report, artifact } = reportParams.extend({ artifact: id }).parse(request.params);
+    workspace.requireIntegration(project, report);
+    requireCurrentRole(request, project, 'reader');
+    const result = checks.artifact(project, report, artifact);
+    return reply.header('Cache-Control', 'no-store').header('X-Content-SHA256', result.sha).type('application/json').send(result.data);
+  });
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
     if (!profile) throw new InputError('An isolated check runner is not configured', 503);
@@ -1111,9 +1119,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { job } = z.object({ job: id }).parse(request.params);
     const lease = id.parse(request.headers['x-dualstate-lease']);
     const payload = z.object({ revision, checksum: z.string().regex(/^[0-9a-f]{64}$/).nullable(), outcome: checkOutcome,
-      sandboxMs: z.number().int().min(0).max(300_000).nullable().optional() }).strict()
+      sandboxMs: z.number().int().min(0).max(300_000).nullable().optional(), testReport: testReportSchema.optional() }).strict()
       .parse(request.body);
-    const result = checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome, payload.sandboxMs);
+    const result = checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome, payload.sandboxMs, payload.testReport);
     if (result.replayed) return { accepted: true };
     const { row } = result;
     const target = checkTarget(row.report);

@@ -32,3 +32,5 @@ The local reference client exercises the development workflow with signed identi
 ## Shay’s frontend integration
 
 Integrate the production frontend after the backend requirements are complete. Verify ownership and evidence routes, private Builder conversations, source and preview selection, review and Pip actions, and GitHub publication against the same revisions in both clients. The remote inspected for this milestone did not contain Shay’s separate frontend. [Typed contract](FRONTEND_BACKEND_CONTRACT.md) [Integration handoff](SHAY_INTEGRATION_HANDOFF.md)
+
+Batch 01 added structured pass, fail and skip evidence for the approved isolated Node test profile. Other test frameworks, downloadable build outputs and independent attestations require separate runner profiles and policy.

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { ApprovalCheckEvidence, CandidateCheck, CandidateCheckOutcome, CandidateCheckStatus, CheckExecutionEvidence } from '../../../packages/shared/src/index.ts';
+import type { CheckArtifact, CheckArtifactReference } from '../../../packages/shared/src/check-artifact.ts';
+import type { TestReport } from './check-artifact.ts';
 import { InputError } from './git.ts';
 
 interface CheckRow {
@@ -25,6 +27,7 @@ interface ResultReceipt {
   signature: string;
   checksum: string | null;
   sandboxMs: number | null;
+  artifact?: CheckArtifactReference;
 }
 const leaseMs = 5 * 60_000;
 const maxAttempts = 2;
@@ -41,7 +44,7 @@ function publicCheck(row: CheckRow): CandidateCheck {
   const receipt = row.result_receipt ? JSON.parse(row.result_receipt) as ResultReceipt : null;
   const failed = row.outcome ? stages.findIndex(stage => stage === row.outcome) : -1;
   const evidence: CheckExecutionEvidence | undefined = receipt ? {
-    archiveSha256: receipt.checksum, sandboxMs: receipt.sandboxMs,
+    archiveSha256: receipt.checksum, sandboxMs: receipt.sandboxMs, ...(receipt.artifact && { artifact: receipt.artifact }),
     stages: stages.map((id, index) => ({ id, status: row.outcome === 'passed' || (failed >= 0 && index < failed)
       ? 'passed' : index === failed ? 'failed' : failed >= 0 || row.outcome === 'unsupported_source' ? 'skipped' : 'unknown' })),
   } : undefined;
@@ -71,6 +74,11 @@ export class CandidateChecks {
         UNIQUE (project, report, profile)
       );
       CREATE INDEX IF NOT EXISTS checks_dispatch ON candidate_checks(profile, status, created);
+      CREATE TABLE IF NOT EXISTS check_artifacts(
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, report TEXT NOT NULL,
+        expires INTEGER NOT NULL, sha TEXT NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS check_artifacts_retention ON check_artifacts(project,expires);
       CREATE TABLE IF NOT EXISTS scheduled_check_dispatches(
         job TEXT PRIMARY KEY, check_id TEXT NOT NULL, created INTEGER NOT NULL
       );
@@ -212,10 +220,10 @@ export class CandidateChecks {
     this.db.prepare('UPDATE candidate_checks SET checksum=? WHERE id=?').run(checksum, id);
   }
 
-  finish(id: string, lease: string, revision: string, checksum: string | null, outcome: CandidateCheckOutcome, sandboxMs: number | null = null) {
+  finish(id: string, lease: string, revision: string, checksum: string | null, outcome: CandidateCheckOutcome, sandboxMs: number | null = null, testReport?: TestReport) {
     const row = this.db.prepare('SELECT * FROM candidate_checks WHERE id=? AND profile=?').get(id, this.requireProfile()) as
       unknown as CheckRow | undefined;
-    const signature = createHash('sha256').update(JSON.stringify([id, lease, revision, checksum, outcome, sandboxMs])).digest('hex');
+    const signature = createHash('sha256').update(JSON.stringify([id, lease, revision, checksum, outcome, sandboxMs, ...(testReport ? [testReport] : [])])).digest('hex');
     const previous = row?.result_receipt && JSON.parse(row.result_receipt) as ResultReceipt;
     if (previous && previous.signature === signature) {
       this.lastActivity = this.now();
@@ -231,11 +239,41 @@ export class CandidateChecks {
     }
     const status = outcome === 'passed' ? 'passed' : infrastructure ? 'error' : 'failed';
     const receipt: ResultReceipt = { signature, checksum, sandboxMs };
-    const update = this.db.prepare(`UPDATE candidate_checks SET status=?,outcome=?,finished=?,lease=NULL,expires=NULL,result_receipt=?
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (testReport && checksum) {
+        const { tests, output } = testReport;
+        const counts = { passed: 0, failed: 0, skipped: 0 };
+        for (const test of tests) counts[test.status]++;
+        const complete = testReport.complete && tests.length > 0 &&
+          ((outcome === 'passed' && !counts.failed) || (outcome === 'test' && counts.failed > 0));
+        const artifact: CheckArtifact = { version: 1, check: id, attempt: row.attempt, revision, profile: row.profile,
+          archiveSha256: checksum, complete, tests, output };
+        const data = JSON.stringify(artifact);
+        const sha256 = createHash('sha256').update(data).digest('hex');
+        const expires = this.now() + 30 * 86_400_000;
+        this.db.prepare('INSERT INTO check_artifacts VALUES(?,?,?,?,?,?)').run(id, row.project, row.report, expires, sha256, data);
+        this.db.prepare('DELETE FROM check_artifacts WHERE expires<=?').run(this.now());
+        this.db.prepare(`DELETE FROM check_artifacts WHERE project=? AND id NOT IN
+          (SELECT id FROM check_artifacts WHERE project=? ORDER BY expires DESC, rowid DESC LIMIT 200)`).run(row.project, row.project);
+        receipt.artifact = { id, sha256, expiresAt: new Date(expires).toISOString(), complete, counts };
+      }
+      const update = this.db.prepare(`UPDATE candidate_checks SET status=?,outcome=?,finished=?,lease=NULL,expires=NULL,result_receipt=?
       WHERE id=? AND lease=? AND status='running' AND expires>?`).run(status, outcome, this.now(), JSON.stringify(receipt), id, lease, this.now());
-    if (!update.changes) throw new InputError('Check lease is no longer active', 409);
+      if (!update.changes) throw new InputError('Check lease is no longer active', 409);
+      this.db.exec('COMMIT');
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
     this.lastActivity = this.now();
     return { replayed: false, row } as const;
+  }
+
+  artifact(project: string, report: string, id: string) {
+    const row = this.db.prepare('SELECT sha,data FROM check_artifacts WHERE project=? AND report=? AND id=? AND expires>?')
+      .get(project, report, id, this.now());
+    if (!row) throw new InputError('Check evidence is unavailable or has expired', 404);
+    const data = String(row.data);
+    if (createHash('sha256').update(data).digest('hex') !== row.sha) throw new InputError('Check evidence integrity failed', 409);
+    return { sha: String(row.sha), data };
   }
 
   approvalEvidence(project: string, report: string, revision: string): ApprovalCheckEvidence {

@@ -1,3 +1,4 @@
+import { testOutput } from './test-output.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -90,7 +91,8 @@ async function run({ profile, scope }, bytes, signal) {
   const deadline = AbortSignal.timeout(MAX_RUN_MS);
   const stop = AbortSignal.any([signal, deadline]);
   const terminate = () => controller.abort();
-  if (stop.aborted) return 'runner_error';
+  if (stop.aborted) return { outcome: 'runner_error' };
+  const output = testOutput();
   stop.addEventListener('abort', terminate, { once: true });
   try {
     const code = await new Promise(resolve => {
@@ -104,15 +106,16 @@ async function run({ profile, scope }, bytes, signal) {
         '--tmpfs', '/work:rw,nosuid,nodev,size=512m,uid=65532,gid=65532,mode=0700,exec',
         '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
         '--entrypoint', '/usr/bin/timeout', '-i', profile, '--kill-after=5s', '140s', '/bin/sh', '/opt/dualstate/check.sh',
-      ], { stdio: ['pipe', 'ignore', 'ignore'], signal: controller.signal });
+      ], { stdio: ['pipe', 'pipe', 'ignore'], signal: controller.signal });
       // Docker can close stdin on launch failure. The container/CLI exit is the result.
       child.stdin.on('error', () => {});
+      child.stdout.on('data', chunk => output.add(chunk));
       child.stdin.end(bytes);
       child.on('error', () => resolve(null));
       child.on('close', resolve);
     });
-    if (deadline.aborted) return 'timeout';
-    return outcomes[code] ?? 'runner_error';
+    const outcome = deadline.aborted ? 'timeout' : outcomes[code] ?? 'runner_error';
+    return { outcome, testReport: output.finish(outcome) };
   } finally {
     stop.removeEventListener('abort', terminate);
     if (stop.aborted) {
@@ -159,7 +162,7 @@ async function work(config, signal) {
   const base = '/api/runner/jobs/' + job.id;
   let outcome = 'runner_error';
   let checksum = null;
-  let sandboxMs = null;
+  let sandboxMs = null, testReport;
   try {
     const archive = await download(await request(config, base + '/archive', undefined, job.lease));
     if (archive.bytes) {
@@ -169,7 +172,7 @@ async function work(config, signal) {
       const watcher = watchLease(config, base, job.lease, AbortSignal.any([signal, monitored.signal]), revoked);
       const start = performance.now();
       try {
-        outcome = await run(config, archive.bytes, AbortSignal.any([signal, revoked.signal]));
+        ({ outcome, testReport } = await run(config, archive.bytes, AbortSignal.any([signal, revoked.signal])));
       } finally {
         sandboxMs = Math.round(performance.now() - start);
         monitored.abort();
@@ -179,7 +182,7 @@ async function work(config, signal) {
   } catch {
     // Infrastructure failures never become a passing check.
   }
-  const result = await submitResult(config, base + '/result', { revision: job.revision, checksum, outcome, sandboxMs }, job.lease);
+  const result = await submitResult(config, base + '/result', { revision: job.revision, checksum, outcome, sandboxMs, testReport }, job.lease);
   if (result.status === 409) {
     console.log(job.id + ' lease closed before result submission');
     return true;

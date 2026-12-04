@@ -269,3 +269,7 @@ The gVisor check fixture passed success, intentional test failure, sandbox timeo
 The final provider checkpoint passed lint, strict TypeScript, the production build, **124 Vitest cases across 34 files**, and **44 Chromium journeys**. The production dependency audit reported zero known vulnerabilities. The multi-file browser journey selected xAI, used a controlled models/chat transport, reviewed a diff, applied it once and opened the updated preview. Transport cases cover the OpenAI completion bound, xAI and OpenRouter endpoints, ignored reasoning metadata and rejection of unsupported tool-action responses. No live vendor credentials or paid requests were used.
 
 The isolated team run on the runner checkpoint passed with two signed clients, actual Git worktrees, both live states, the combined React candidate, frozen stable and the real offline check runner. Provider responses and the JWT issuer were controlled. Git publication went to a local remote.
+
+## Batch 01 structured check evidence
+
+The pre-change Vitest baseline passed 124 tests across 34 files. Five focused check and Pip tests passed after the change, including reader scoping, digest verification, stale revision rejection and partial evidence retention. The structured runner smoke executed real Node tests in offline gVisor and verified pass, fail and skip results, a revision-bound artifact and replay-safe result delivery.

@@ -82,9 +82,20 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     const sha = createHash('sha256').update(archive.rawPayload).digest('hex');
     expect(archive.headers['x-content-sha256']).toBe(sha);
     expect((await inject('POST', workerEndpoint + '/result', { outcome: 'passed', revision: state.head, checksum: sha }, leased)).statusCode).toBe(409);
-    const failedResult = { outcome: 'test', revision: report.candidate, checksum: sha, sandboxMs: 137 };
+    const failedResult = { outcome: 'test', revision: report.candidate, checksum: sha, sandboxMs: 137, testReport: { complete: true, output: 'Bearer fixture-secret', tests: [
+      { file: 'tests/math.test.mjs', name: 'adds', line: 2, status: 'failed', durationMs: 3, error: 'expected 4' },
+    ] } };
     expect((await inject('POST', workerEndpoint + '/result', { ...failedResult, sandboxMs: -1 }, leased)).statusCode).toBe(400);
     expect(await ok('POST', workerEndpoint + '/result', failedResult, leased)).toEqual({ accepted: true });
+    const artifactPath = endpoint + '/check-artifacts/' + queued.id;
+    const artifact = await inject('GET', artifactPath);
+    expect(artifact.statusCode, artifact.body).toBe(200);
+    expect(artifact.headers['cache-control']).toBe('no-store');
+    expect(artifact.headers['x-content-sha256']).toBe(createHash('sha256').update(artifact.rawPayload).digest('hex'));
+    expect(artifact.json()).toMatchObject({revision: report.candidate, attempt: 1, profile,
+      output: 'Bearer [redacted]', tests: [{name:'adds',status:'failed',error:'expected 4'}]});
+    expect((await inject('GET', artifactPath, undefined, runnerHeaders)).statusCode).toBe(403);
+
     expect(await ok('POST', workerEndpoint + '/result', failedResult, leased)).toEqual({ accepted: true });
     expect((await inject('POST', workerEndpoint + '/result', { ...failedResult, sandboxMs: 138 }, leased)).statusCode).toBe(409);
     expect((await approve()).statusCode).toBe(409);
@@ -130,6 +141,8 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     const stranger = await ok<Project>('POST', '/projects', { name: 'Other project' });
     const member = await ok<{ token: string }>('POST', '/projects/' + stranger.id + '/members', { name: 'Other reader', role: 'reader' });
     expect((await inject('GET', endpoint + '/passport', undefined, { authorization: 'Bearer ' + member.token })).statusCode).toBe(404);
+    expect((await inject('GET', artifactPath, undefined, { authorization: 'Bearer ' + member.token })).statusCode).toBe(404);
+    expect((await inject('GET', artifactPath)).statusCode).toBe(200);
     expect((await inject('GET', '/projects/' + stranger.id + '/integrations/' + report.id + '/passport')).statusCode).toBe(404);
     // A second persisted report can reference the same candidate SHA, for example when previews are built in one Git timestamp tick.
     const duplicate = { ...report, id: randomUUID() };
@@ -168,6 +181,30 @@ it('recovers abandoned leases at most once and rejects the previous holder', asy
     expect(queue.status('p', 'report').check).toMatchObject({ status: 'error', outcome: 'runner_error' });
   } finally {
     queue.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it('retains partial interrupted test evidence until the artifact expires', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-check-artifacts-'));
+  let now = 0;
+  const checks = new CandidateChecks(join(root, 'checks.sqlite'), { profile, now: () => now });
+  try {
+    checks.enqueue('project', 'report', 'revision');
+    const job = checks.claim(profile)!;
+    const checksum = '1'.repeat(64);
+    checks.recordArchive(job.id, job.lease, checksum);
+    const report = { complete: true, tests: [{ file: 'smoke.test.mjs', name: 'first', line: 1,
+      status: 'passed' as const, durationMs: 1 }], output: 'first finished' };
+    checks.finish(job.id, job.lease, job.revision, checksum, 'timeout', 100, report);
+    expect(JSON.parse(checks.artifact('project', 'report', job.id).data)).toMatchObject({
+      complete: false, revision: job.revision, tests: [{ name: 'first', status: 'passed' }],
+    });
+    expect(() => checks.artifact('project', 'other-report', job.id)).toThrow('unavailable');
+    now += 30 * 86_400_000;
+    expect(() => checks.artifact('project', 'report', job.id)).toThrow('expired');
+  } finally {
+    checks.close();
     await rm(root, { force: true, recursive: true });
   }
 });

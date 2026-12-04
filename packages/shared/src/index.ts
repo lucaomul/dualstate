@@ -1,3 +1,4 @@
+import type { CheckArtifactReference } from './check-artifact.ts';
 import type {SharedPublicationEvidence} from './publication-evidence.ts';
 import type { RequiredPeerPolicy } from './review-policy.ts';
 import type { OrganizationIntentEvidence } from './intent-policy.ts';
@@ -143,6 +144,7 @@ export interface RebasePreview {
 export type CandidateCheckOutcome =
   'passed' | 'dependency_install' | 'typecheck' | 'build' | 'test' | 'unsupported_source' | 'timeout' | 'runner_error';
 export interface CheckExecutionEvidence {
+  artifact?: CheckArtifactReference;
   archiveSha256: string | null;
   sandboxMs: number | null;
   stages: { id: 'dependency_install' | 'typecheck' | 'build' | 'test'; status: 'passed' | 'failed' | 'skipped' | 'unknown' }[];

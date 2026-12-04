@@ -20,7 +20,7 @@ export const pipRules: Record<PipRule, { id: string; version: number; input: str
 };
 const order = { blocker: 0, warning: 1, suggestion: 2, info: 3 };
 type Input = { project: Project; observedAt: string; reports: ReadonlyMap<string, Impact>; integrations: Integration[];
-  checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome'>>; checksRequired: boolean;
+  checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome' | 'evidence'>>; checksRequired: boolean;
   peerReview?: ReadonlyMap<string, 'changes_requested' | 'needs_reviewer'>; organizationIntents?: ReadonlyMap<string, string[]>;
   tasks: PipTask[]; milestone?: PipMilestone };
 
@@ -120,7 +120,9 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
     const check = checks.get(report.id);
     if (report.candidate && check?.revision === report.candidate && check.status === 'failed') {
       add('check', check.id, { severity: checksRequired ? 'blocker' : 'warning',
-        conclusion: check.outcome === 'test' ? 'The isolated test command failed. Individual test counts are unavailable.'
+        conclusion: check.outcome === 'test' ? check.evidence?.artifact ?
+          'The isolated test command failed. Retained evidence recorded ' + check.evidence.artifact.counts.failed + ' failing tests.'
+          : 'The isolated test command failed. Individual test counts are unavailable.'
           : 'An isolated check failed at the ' + (check.outcome?.replaceAll('_', ' ') ?? 'unknown') + ' stage.',
         action, evidence: [...items, evidence('checks', check.id, 'Isolated check result', check.revision)] });
     }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +73,7 @@ try {
     assert.equal(response.status, status, JSON.stringify(data));
     return data;
   }
+  const structured = process.argv.includes('--structured');
   const scenarios = [
     { outcome: 'passed', command: 'node sandbox.mjs' },
     { outcome: 'test', command: 'node -e "process.exit(1)"' },
@@ -93,6 +94,13 @@ try {
       { path: 'package.json', content: JSON.stringify({ ...meta, scripts }) },
       { path: 'package-lock.json', content: lock },
       { path: 'sandbox.mjs', content: fixture },
+      ...(structured ? [{ path: 'test/workspace.test.mjs', content: `
+import test from 'node:test';
+import assert from 'node:assert/strict';
+test('sandbox contract', async () => { await import('../sandbox.mjs'); console.log('fixture output'); });
+test('skipped fixture', { skip: true }, () => {});
+test('candidate expectation', () => assert.equal(${shouldPass}, true, 'fixture failure'));
+` }] : []),
     ] });
     const base = '/projects/' + project.id;
     const state = await call(base + '/states', 'POST', { name: 'Candidate', owner: 'Smoke fixture' });
@@ -135,6 +143,18 @@ try {
       assert.match(check.evidence.archiveSha256, /^[0-9a-f]{64}$/);
       assert.ok(check.evidence.sandboxMs > 0);
       assert.equal(check.evidence.stages.at(-1).status, shouldPass ? 'passed' : outcome === 'timeout' ? 'unknown' : 'failed');
+    }
+    if (structured) {
+      assert.equal(check.evidence.artifact.complete, true);
+      assert.deepEqual(check.evidence.artifact.counts, { passed: shouldPass ? 2 : 1, failed: shouldPass ? 0 : 1, skipped: 1 });
+      const evidence = await fetch(origin + '/api' + report + '/check-artifacts/' + check.id,
+        { headers: { Authorization: 'Bearer ' + token } });
+      assert.equal(evidence.status, 200);
+      const body = await evidence.text();
+      assert.equal(createHash('sha256').update(body).digest('hex'), check.evidence.artifact.sha256);
+      assert.equal(JSON.parse(body).revision, candidate.candidate);
+      assert.match(JSON.parse(body).output, /fixture output/);
+      if (!shouldPass) assert.match(JSON.parse(body).tests.find(test => test.status === 'failed').error, /fixture failure/);
     }
     const pipBefore = await call(base + '/pip');
     const finding = pipBefore.findings.find(item => item.rule === 'check');
