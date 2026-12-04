@@ -8,6 +8,7 @@ const path = z.string().min(1).max(240).transform(sourcePath);
 const label = z.string().trim().min(1).max(180);
 const scope = { file: path, whenChanged: path.optional(), whenAffected: path.optional() };
 export const testIntentSchema = z.union([
+  z.object({...scope,kind:z.literal('export'),name:label}).strict(),
   z.object({ ...scope, kind: z.enum(['dependency', 'no_dependency']), name: path }).strict(),
   z.object({ ...scope, kind: z.enum(['case', 'suite']).optional(), name: label,
     suites: z.array(label.max(120)).max(7).optional() }).strict(),
@@ -25,6 +26,11 @@ export function evaluateTestIntents(
 ): TestIntentResult[] {
   return requirements.map(item => {
     const { requirement } = item;
+    if(requirement.kind==='export'){
+      const module=impact?.modules.find(module=>module.path===requirement.file);
+      if(!module)return {...item,status:'unavailable'};
+      return {...item,status:module.exports.includes(requirement.name)?'passed':'missing',source:'module_graph'};
+    }
     if (requirement.kind === 'dependency' || requirement.kind === 'no_dependency') {
       if (!impact || !impact.modules.some(module => module.path === requirement.file)) return { ...item, status: 'unavailable' };
       const resolved = impact.edges.some(edge => edge.from === requirement.file && edge.to === requirement.name);

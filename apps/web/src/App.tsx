@@ -11,6 +11,7 @@ import { TeamGallery } from './TeamGallery';
 import { TeamSpace } from './TeamSpace';
 import { Brand, Startup } from './Brand';
 import { ActivityTimeline } from './ActivityTimeline';
+import {ProjectIntentPolicy} from './ProjectIntentPolicy';
 import { CandidateChecks } from './CandidateChecks';
 import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
@@ -747,10 +748,11 @@ export function App() {
             {new Date(integration.approval.at).toLocaleString()}</time></p>}
           {integration.previousReport && <button className="link" onClick={() => selectReport(integration.previousReport!)}>Open previous report</button>}
           {page === 'Integration Sandbox' && integration.candidate && <>
+            <ProjectIntentPolicy base={base} actor={identity??''} write={canIntegrate} changed={async()=>{await checkStatus.refetch();await refresh();}}/>
             {testIntents?.results.length ? <section className="stack" aria-label="Required test evidence">
               <strong>Required tests</strong>
               <ul>{testIntents.results.map(({ requirement, status, scope }, index) => <li key={index}>
-                <code>{requirement.file}</code> · {requirement.kind === 'no_dependency' ? 'must not import ' : requirement.kind === 'dependency' ? 'imports ' : requirement.kind === 'suite' ? 'suite ' : ''}{requirement.name} · {status} ({scope})
+                <code>{requirement.file}</code> · {requirement.kind === 'export' ? 'exports ' : requirement.kind === 'no_dependency' ? 'must not import ' : requirement.kind === 'dependency' ? 'imports ' : requirement.kind === 'suite' ? 'suite ' : ''}{requirement.name} · {status} ({scope})
               </li>)}</ul>
             </section> : null}
             {canIntegrate && !stale && !integration.approved && <details>

@@ -47,3 +47,12 @@ it('enforces forbidden dependency edges and keeps absent module evidence unavail
   expect(evaluateTestIntents('sha',rules,undefined,{modules:[],edges:[]})[0].status).toBe('unavailable');
   expect(evaluateTestIntents('sha',rules)[0].status).toBe('unavailable');
 });
+
+it('requires an exact declared export and never turns absent module evidence into a pass',()=>{
+ const rule={scope:'project' as const,policyVersion:2,requirement:{kind:'export' as const,file:'api.ts',name:'Session'}};
+ const modules=[{path:'api.ts',imports:[],exports:['Session','default']}];
+ expect(evaluateTestIntents('sha',[rule],undefined,{modules,edges:[]})[0]).toMatchObject({status:'passed',source:'module_graph',policyVersion:2});
+ expect(evaluateTestIntents('sha',[{...rule,requirement:{...rule.requirement,name:'session'}}],undefined,{modules,edges:[]})[0].status).toBe('missing');
+ expect(evaluateTestIntents('sha',[rule],undefined,{modules:[],edges:[]})[0].status).toBe('unavailable');
+ expect(evaluateTestIntents('sha',[rule])[0].status).toBe('unavailable');
+});

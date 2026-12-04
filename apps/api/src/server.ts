@@ -1,7 +1,7 @@
 import { builtinIntegrationCapabilities } from './integration-capabilities.ts';
 import { agentToolRoutes } from './agent-tools.ts';
-import { evaluateTestIntents, testIntentSchema } from './test-intents.ts';
-import type { TestIntentEvidence, TestIntentResult } from '../../../packages/shared/src/intent-policy.ts';
+import { evaluateTestIntents, testIntentSchema, requirementKey } from './test-intents.ts';
+import type { TestIntent, TestIntentEvidence, TestIntentResult } from '../../../packages/shared/src/intent-policy.ts';
 import { testReportSchema } from './check-artifact.ts';
 import {evidenceFingerprint} from './publication-receipts.ts';
 import {featureMapRoutes} from './feature-map-routes.ts';
@@ -133,6 +133,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   pushSource?: ConstructorParameters<typeof Workspace>[3];
   githubPublish?: boolean;
   requirePeerReview?: boolean;
+  requiredTestIntents?: readonly TestIntent[];
   billing?: StripeBillingConfig;
   billingTransport?: typeof fetch;
   readiness?: ReadinessOptions;
@@ -143,6 +144,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   writerCredential?: string;
   runner?: { token: string; profile: string; required?: boolean; artifactRetentionDays?: number };
 }) {
+  const workspaceTestIntents=testIntentSchema.array().max(16).parse(options.requiredTestIntents??[]);
+  if(new Set(workspaceTestIntents.map(requirementKey)).size!==workspaceTestIntents.length)throw new Error('Duplicate workspace Intent Contracts');
   if (options.runner && (options.runner.token.length < 24 || options.runner.token === options.token)) {
     throw new Error('Use a distinct candidate runner token of at least 24 characters');
   }
@@ -1120,20 +1123,43 @@ export async function createApi(options: { root: string; token?: string; webRoot
   }
   function candidateTestIntents(project: string, report: Integration): TestIntentEvidence | undefined {
     if (!report.candidate) return;
-    const policy = organizationIntentPolicy(project);
-    if (!report.testIntentVersion && !report.testIntents?.length && !policy?.tests?.length) return;
+    const policy = organizationIntentPolicy(project),projectPolicy=workspace.projectIntentPolicy(project);
+    if (!workspaceTestIntents.length&&!projectPolicy.version&&!report.testIntentVersion && !report.testIntents?.length && !policy?.tests?.length) return;
     const changed = new Set(report.impact?.changed ?? []);
     const affected = new Set(report.impact?.affected.map(item => item.path) ?? []);
     const requirements: Pick<TestIntentResult, 'scope' | 'policyVersion' | 'requirement'>[] = [
+      ...workspaceTestIntents.map(requirement=>({scope:'workspace' as const,requirement,policyVersion:1})),
+      ...projectPolicy.requirements.map(requirement=>({scope:'project' as const,requirement,policyVersion:projectPolicy.version})),
       ...(report.testIntents ?? []).map(requirement => ({ scope: 'candidate' as const, requirement })),
       ...(policy?.tests ?? []).map(requirement => ({ scope: 'organization' as const, requirement, policyVersion: policy?.version })),
     ];
     const results = evaluateTestIntents(report.candidate, requirements.filter(({ requirement }) =>
       (!requirement.whenChanged || changed.has(requirement.whenChanged)) &&
       (!requirement.whenAffected || affected.has(requirement.whenAffected) || changed.has(requirement.whenAffected))), checks.testEvidence(project, report.id, report.candidate), report.impact);
-    const fingerprint = createHash('sha256').update(JSON.stringify([report.id, report.candidate, policy?.version, report.testIntentVersion, requirements, results])).digest('hex');
+    const fingerprint = createHash('sha256').update(JSON.stringify([report.id, report.candidate, policy?.version, report.testIntentVersion, projectPolicy.version, workspaceTestIntents, requirements, results])).digest('hex');
     return { revision: report.candidate, fingerprint, results };
   }
+  const projectPolicyRoute='/api/projects/:project/intent-policy';
+  function projectPolicyView(project:string){
+    const policy=organizationIntentPolicy(project);
+    return {...workspace.projectIntentPolicy(project),inherited:[
+      ...(workspaceTestIntents.length?[{scope:'workspace',version:1,requirements:workspaceTestIntents}]:[]),
+      ...(policy?.tests?.length?[{scope:'organization',version:policy.version,requirements:policy.tests}]:[]),
+    ]};
+  }
+  api.get(projectPolicyRoute,request=>{
+    const {project}=projectParams.parse(request.params);requireCurrentRole(request,project,'reader');return projectPolicyView(project);
+  });
+  api.get(projectPolicyRoute+'/history',request=>{
+    const {project}=projectParams.parse(request.params);requireCurrentRole(request,project,'maintainer');return workspace.projectIntentHistory(project);
+  });
+  api.put(projectPolicyRoute,async request=>{
+    const {project}=projectParams.parse(request.params);requireCurrentRole(request,project,'maintainer');
+    const input=z.object({version:z.number().int().nonnegative().safe(),requirements:z.array(testIntentSchema).max(16),confirm:z.literal(true)}).strict().parse(request.body);
+    const result=await workspace.setProjectIntentPolicy(project,input.version,input.requirements,request.access!.actor,()=>requireCurrentRole(request,project,'maintainer'));
+    if(result.version!==input.version){events.publish({project});companion.dirty(project);}
+    return projectPolicyView(project);
+  });
   api.get('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
     const candidate = workspace.integrationReport(project, report);
@@ -1337,6 +1363,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       installations: await organizationInstallations(process.env.DUALSTATE_INSTALLATIONS_FILE),
       github: await configuredGitHub(process.env),
       requirePeerReview: process.env.DUALSTATE_REQUIRE_PEER_REVIEW === '1',
+      requiredTestIntents:process.env.DUALSTATE_REQUIRED_TEST_INTENTS?JSON.parse(process.env.DUALSTATE_REQUIRED_TEST_INTENTS):undefined,
       githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
       githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,
       requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),

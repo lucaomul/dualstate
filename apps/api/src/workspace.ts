@@ -1,4 +1,4 @@
-import { requirementKey } from './test-intents.ts';
+import { requirementKey, testIntentSchema } from './test-intents.ts';
 import { ReviewQueue } from './review-queue.ts';
 import { PreviewStartBudget } from './preview-budget.ts';
 import {PublicationReceipts} from './publication-receipts.ts';
@@ -87,6 +87,8 @@ export class Workspace {
       PRAGMA foreign_keys=ON;
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_intent_policies(project TEXT PRIMARY KEY REFERENCES projects(id), version INTEGER NOT NULL, requirements TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_intent_history(project TEXT REFERENCES projects(id), version INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, requirements TEXT NOT NULL, PRIMARY KEY(project,version));
       CREATE TABLE IF NOT EXISTS origins(project TEXT PRIMARY KEY REFERENCES projects(id), url TEXT NOT NULL, branch TEXT NOT NULL, revision TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS github_links(project TEXT PRIMARY KEY REFERENCES projects(id), installation INTEGER NOT NULL, repository INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS github_repositories ON github_links(installation, repository);
@@ -1590,6 +1592,36 @@ export class Workspace {
       const status = base.oid === future?.oid && base.mode === future.mode ? 'preserved' : 'changed';
       current.pathIntents = [...intents, { path, description, base: report.stable, revision, status, actor, at: new Date().toISOString() }];
       return this.update(project, current);
+    });
+  }
+
+  projectIntentPolicy(project: string) {
+    this.requireProject(project);
+    const row=this.db.prepare('SELECT version,requirements FROM project_intent_policies WHERE project=?').get(project);
+    return {version:Number(row?.version??0),requirements:row?testIntentSchema.array().max(16).parse(JSON.parse(String(row.requirements))):[]};
+  }
+  projectIntentHistory(project:string){
+    this.requireProject(project);
+    return this.db.prepare('SELECT version,actor,at,requirements FROM project_intent_history WHERE project=? ORDER BY version DESC LIMIT 100').all(project)
+      .map(row=>({...row,actor:JSON.parse(String(row.actor)),requirements:JSON.parse(String(row.requirements))}));
+  }
+  async setProjectIntentPolicy(project:string, version:number, input:TestIntent[], actor:IntegrationApproval['actor'],authorize:()=>void){
+    const requirements=testIntentSchema.array().max(16).parse(input);
+    if(new Set(requirements.map(requirementKey)).size!==requirements.length)throw new InputError('Duplicate project requirements',422);
+    return this.mutation(project,async()=>{
+      authorize();
+      const current=this.projectIntentPolicy(project);
+      if(version!==current.version)throw new InputError('Project Intent Contracts changed. Refresh first.',409);
+      if(JSON.stringify(requirements)===JSON.stringify(current.requirements))return current;
+      const next=version+1, serialized=JSON.stringify(requirements);
+      this.db.exec('BEGIN IMMEDIATE');
+      try{
+        this.db.prepare('INSERT INTO project_intent_policies VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET version=excluded.version,requirements=excluded.requirements').run(project,next,serialized);
+        this.db.prepare('INSERT INTO project_intent_history VALUES(?,?,?,?,?)').run(project,next,JSON.stringify(actor),Date.now(),serialized);
+        this.db.prepare('DELETE FROM project_intent_history WHERE project=? AND version<=?').run(project,next-100);
+        this.db.exec('COMMIT');
+      }catch(issue){this.db.exec('ROLLBACK');throw issue;}
+      return {version:next,requirements};
     });
   }
 

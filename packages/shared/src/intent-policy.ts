@@ -13,7 +13,7 @@ export interface OrganizationIntentEvidence {
 }
 
 export interface TestIntent {
-  kind?: 'case' | 'suite' | 'dependency' | 'no_dependency';
+  kind?: 'case' | 'suite' | 'dependency' | 'no_dependency' | 'export';
   suites?: string[];
   whenAffected?: string;
   file: string;
@@ -23,7 +23,7 @@ export interface TestIntent {
 }
 
 export interface TestIntentResult {
-  scope: 'candidate' | 'organization';
+  scope: 'candidate' | 'organization' | 'project' | 'workspace';
   policyVersion?: number;
   requirement: TestIntent;
   status: 'passed' | 'failed' | 'skipped' | 'missing' | 'ambiguous' | 'unavailable';
@@ -35,4 +35,9 @@ export interface TestIntentEvidence {
   fingerprint: string;
   revision: string;
   results: TestIntentResult[];
+}
+
+export interface ProjectIntentPolicy { version: number; requirements: TestIntent[] }
+export interface ProjectIntentPolicyView extends ProjectIntentPolicy {
+  inherited: {scope: 'workspace' | 'organization'; version: number; requirements: TestIntent[]}[];
 }
