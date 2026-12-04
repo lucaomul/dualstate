@@ -1,5 +1,17 @@
 # DualState 2 execution results
 
+## Feature ownership to review
+
+Two independently authenticated contributors claimed a confirmed feature, edited the same source file, inspected both commit IDs in State Radar and opened their comparison. The browser then built the combined report, observed a real Git conflict, and verified the source states and stable base. It opened Code Studio at the claimed path and started a private Builder room. The other contributor's direct read returned 404. The planning prompt remained unsent. Related Builder and Pip browser journeys still exercised reviewed replacement drafts using controlled providers.
+
+The API tests cover exact-revision feature matching, unrelated confirmed paths and rejection of cross-project reads. An intermediate hosted run failed because the browser test clicked the first Pip evidence disclosure, whose position can vary after analysis. The corrected test selects the work-overlap finding before opening its evidence.
+
+The baseline recheck confirmed the previous hosted Firefox accessibility fix and the Chromium checks succeeded. [Firefox](https://github.com/lucaomul/dualstate/actions/runs/47240676850) · [Chromium](https://github.com/lucaomul/dualstate/actions/runs/47240936155)
+
+## Monaco dependency audit
+
+Updated the existing Monaco transitive DOMPurify override to 3.5.0 following the new high-severity advisory. A clean `npm ci` installed 3.5.0, the production build and all 109 Vitest tests passed, and `npm audit --omit=dev` reported zero vulnerabilities. Five focused Chromium journeys passed across feature ownership, state comparison, Builder and application previews. [Dependency advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j)
+
 ## Review inbox check status
 
 Lint, TypeScript, the production build, all 109 Vitest tests and all 37 Chromium journeys passed. The pending inbox joins one page of reports with the configured check profile. API integration tests check the transition from not requested through running and failure to a passing rerun, then verify that the approved candidate leaves the pending view. The browser journey checks the unavailable state and the separate integrated history. The signed two-developer gVisor smoke again passed through React previews, a real candidate check, local Git publication and the Passport with controlled provider responses.
