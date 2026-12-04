@@ -5,7 +5,7 @@ import type { FastifyRequest } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import serveStatic from '@fastify/static';
 import { createHash } from 'node:crypto';
-import { mkdir, statfs } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ import { accountRoutes } from './account-routes.ts';
 import { personalScope } from './account-store.ts';
 import { builderRoutes } from './builder.ts';
 import { billingConfig, registerStripeBilling, StripeBilling, stripeWebhookRoute, type StripeBillingConfig } from './billing.ts';
+import { readinessOptions, WorkspaceReadiness, type ReadinessOptions } from './readiness.ts';
 import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
 import { organizationRoutes } from './org-routes.ts';
 import { Workspace } from './workspace.ts';
@@ -127,6 +128,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   requirePeerReview?: boolean;
   billing?: StripeBillingConfig;
   billingTransport?: typeof fetch;
+  readiness?: ReadinessOptions;
   githubWebhookSecret?: string;
   runner?: { token: string; profile: string; required?: boolean };
 }) {
@@ -164,6 +166,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const liveStartsPerDay = z.number().int().min(1).max(100_000).optional().parse(options.liveStartsPerDay);
   const requestBudget = z.number().int().min(1).max(10_000).parse(options.requestsPerMinute ?? 600);
   const profile = options.runner && checkProfile.parse(options.runner.profile);
+  const readyConfig = readinessOptions.parse(options.readiness);
+  if (readyConfig.runnerMaxAgeMs !== undefined && !profile) throw new Error('Runner readiness requires a configured check runner');
   await mkdir(options.root, { recursive: true, mode: 0o700 });
   const unlock = lockWorkspace(options.root);
   let billing: StripeBilling | undefined;
@@ -191,6 +195,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     companion.dirty(job.project); return result;
   });
   const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
+  const readiness = new WorkspaceReadiness(options.root, readyConfig, () => { workspace.counts(); }, () => checks.lastSeen());
   const collaboration = new Collaboration(join(options.root, 'collaboration.sqlite'));
   const pip = new PipStore(join(options.root, 'pip.sqlite'));
   const timeline = new ProjectTimeline(join(options.root, 'timeline.sqlite'));
@@ -207,6 +212,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.decorateRequest('principal', null);
   api.addContentTypeParser('application/zip', { parseAs: 'buffer', bodyLimit: MAX_ARCHIVE }, (_request, body, done) => done(null, body));
   api.addHook('preClose', async () => {
+    readiness.stop();
     events.close();
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
@@ -218,7 +224,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (options.webRoot) reply.header('Content-Security-Policy', csp);
     if (!request.routeOptions.url?.startsWith('/api/') && !request.url.startsWith('/api/')) return;
     reply.header('Cache-Control', 'no-store');
-    if (request.routeOptions.url === '/api/health' || request.routeOptions.url === '/api/auth/config') return;
+    if (request.routeOptions.url === '/api/health' || request.routeOptions.url === '/api/ready' || request.routeOptions.url === '/api/auth/config') return;
     if (!membershipEnabled && !loopbackHosts.has(request.hostname)) {
       throw new InputError('Unauthenticated workspace access is restricted to loopback hostnames', 403);
     }
@@ -312,6 +318,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.get('/api/auth/config',()=>({hosted:hostedAccount}));
   api.get('/api/health', { config: { rateLimit: false } }, async () => ({ status: 'ok' }));
+  api.get('/api/ready', { config: { rateLimit: false } }, async (_request, reply) => {
+    const { status } = await readiness.status();
+    if (status !== 'ready') reply.code(503).header('Retry-After', '5');
+    return { status };
+  });
   api.get('/api/events', (request, reply) => {
     const principal = request.principal!;
     function canSubscribe(current: WorkspaceAccess | undefined) {
@@ -335,10 +346,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.get('/api/operations', async (request): Promise<OperationsStatus> => {
     if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
-    const disk = await statfs(options.root);
+    const { status, reasons, freeBytes } = await readiness.status();
     return { since, responses: { ...responses }, ...workspace.counts(),
-      freeBytes: disk.bavail * disk.bsize, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
-      checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen() };
+      freeBytes, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
+      checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen(), readiness: { status, reasons } };
+  });
+  api.get('/api/operations/readiness', request => {
+    if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
+    return readiness.status();
   });
   function liveBudget(project: string) {
     const organization = members.organizations.projectOrganization(project);
@@ -1172,6 +1187,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const api = await createApi({
     liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
     billing: billingConfig(process.env),
+    readiness: {
+      minFreeBytes: process.env.DUALSTATE_READINESS_MIN_FREE_BYTES ? Number(process.env.DUALSTATE_READINESS_MIN_FREE_BYTES) : undefined,
+      runnerMaxAgeMs: process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS ? Number(process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS) : undefined,
+    },
     liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
     previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
     builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,

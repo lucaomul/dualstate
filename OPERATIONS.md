@@ -24,7 +24,7 @@ Readers can inspect granted projects. Contributors can propose and edit changes,
 
 ## Monitoring and request limits
 
-**Settings → Workspace operations** shows catalog counts, free disk space, pending checks, last runner activity, and server errors since startup. An administrator can also poll `GET /api/operations`. Public `GET /api/health` is a liveness probe. Put readiness and disk alerts in your deployment monitoring.
+**Settings → Workspace operations** shows catalog counts, free disk space, pending checks, last runner activity, and server errors since startup. An administrator can also poll `GET /api/operations`. Public `GET /api/health` is a liveness probe. Public `GET /api/ready` returns 200 with `ready` or 503 with `not_ready`. It checks local storage, the workspace database and the shutdown state. Set `DUALSTATE_READINESS_MIN_FREE_BYTES` to enforce the deployment's minimum free disk threshold. The optional `DUALSTATE_READINESS_RUNNER_MAX_AGE_MS` threshold requires recent check-runner contact and a configured runner. Enable it when your deployment deliberately gates API traffic on check availability. Use admin-only `GET /api/operations/readiness` for reasons and observed disk space. These probes are inputs to your monitoring, not a substitute for staging failover and restore tests.
 
 The API limits requests to 600 per source IP per minute by default and sends `Retry-After` on 429. Set `DUALSTATE_REQUESTS_PER_MINUTE` to fit the deployment. The API uses the socket peer IP by default, so traffic behind one proxy shares that budget. Use trusted ingress controls for per-client and per-tenant limits. Set a filesystem quota on the data volume if capacity must be enforced.
 

@@ -186,16 +186,18 @@ export interface IntegrationApproval {
   peerPolicy?: RequiredPeerPolicy;
 }
 
+export type ReadinessReason = 'draining' | 'storage_unavailable' | 'low_disk' | 'database_unavailable' | 'runner_stale';
 export interface OperationsStatus {
   since: string;
   responses: { success: number; clientError: number; serverError: number };
   projects: number;
   states: number;
-  freeBytes: number;
+  freeBytes: number | null;
   analysisJobs: Record<string, number>;
   candidateChecks: Record<string, number>;
   checkProfileConfigured: boolean;
   runnerLastSeen: string | null;
+  readiness?: { status: 'ready' | 'not_ready'; reasons: ReadinessReason[] };
 }
 
 export interface SharedCursor { anchor: string; head: string }

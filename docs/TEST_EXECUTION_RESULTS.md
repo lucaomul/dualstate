@@ -247,3 +247,7 @@ Lint, strict TypeScript, the production build, 11 focused API/rule tests and 7 C
 ## GitHub revocation and connection recovery
 
 Seven GitHub API and Git tests and the focused Chromium publication journey passed. The signed fixture removed access for one linked repository, blocked only that link, denied remote operations before provider calls, and required authorized provider verification to restore access. A duplicate delivery did not undo recovery, a concurrent revocation prevented stale verification, and suspension blocked the sibling repository too. Chromium saw the control disable via the live event and revalidated it. The provider was controlled and Git state and branch transfer used a real local repository.
+
+## Operational readiness
+
+Five focused access and readiness cases passed with lint and TypeScript. The API tests distinguish liveness from 503 readiness, keep diagnostics privileged, and verify recovery after an authenticated runner heartbeat. Additional checks exercise low disk, missing storage, a failed database read, worker staleness and drain behavior.
