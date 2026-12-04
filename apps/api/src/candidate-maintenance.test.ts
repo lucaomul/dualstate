@@ -30,5 +30,15 @@ it('reclaims only unowned refs after interrupted creation and preserves stable a
     expect((await inspectCandidateRefs(root,project,true)).entries.filter(row=>row.status==='removed')).toEqual([{id:ids[0],revision:orphan,status:'removed'}]);
     expect((await inspectCandidateRefs(root,project,true)).entries).toHaveLength(4);
     expect((await git(repo,'rev-parse','main')).trim()).toBe(stable);
+    const extra = Array.from({length: 100}, () => randomUUID());
+    for (const id of extra) await git(repo, 'update-ref', prefix + id, stable);
+    const first = await inspectCandidateRefs(root, project, false);
+    expect(first.entries).toHaveLength(100);
+    expect(first.next).toBe(first.entries[99].id);
+    const second = await inspectCandidateRefs(root, project, false, first.next!);
+    expect(second.next).toBeNull();
+    expect(second.entries).toHaveLength(4);
+    expect(new Set([...first.entries, ...second.entries].map(row => row.id)).size).toBe(104);
+
   } finally {await rm(root,{recursive:true,force:true});}
 });
