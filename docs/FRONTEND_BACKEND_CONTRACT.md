@@ -1,5 +1,9 @@
 # Frontend and backend contract
 
+## Workspace replay
+
+`GET /api/events` is an authenticated event stream for invalidating cached workspace views. A reconnect sends the last numeric event ID in `Last-Event-ID` and the response's opaque `X-Dualstate-Event-Lineage` value. A `checkpoint` event initializes the cursor. A `reset` event replaces the cursor and requires a fresh read of authorized workspace data. Reset can follow a writer restart, a restore or retention expiry. Treat normal events as idempotent invalidations, and discard cursor state when switching credentials. API reads continue to enforce current roles, including after an existing stream closes on revocation.
+
 A private Builder draft can be rejected or restored with `POST /api/projects/:project/spaces/:room/proposals/:message/disposition`. Send `{status:"rejected"}` or `{status:"draft"}`. The current contributor must own the conversation. Disposition persists in conversation history and leaves Git and existing local editor drafts alone.
 
 The Integration and Alignment views share the same review discussion. `POST /api/projects/:project/integrations/:report/notes` accepts `{text, revision?}` and requires contributor access. Submit the displayed candidate SHA, or the stable base for a conflicted report. The response is the updated integration. Notes record their original report and revision, including when inherited after conflict resolution. A mismatched supplied revision returns 409. The original request shape remains valid.

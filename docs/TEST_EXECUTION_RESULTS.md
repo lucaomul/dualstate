@@ -306,3 +306,11 @@ The verified starting point was `7499e32991a0cb150256d2069026313f44ed9d13`, with
 - The replay and restore tests verified separate local edges, lineage reset after restoring a backup, denial after membership revocation, retirement of pre-backup runner leases, and preservation of candidate and stable revisions. Startup failure tests proved that the workspace lock was released for repair and promotion.
 - The two-developer gVisor smoke rendered both developers' states and the combined candidate at their exact preview revisions. It used signed test identities, real Git, isolated Chromium and controlled provider responses.
 - Cross-host storage fencing and routing were outside the local recovery drill. Validate those prerequisites on two staging hosts before relying on host failover.
+
+## Batch 03 integration follow-up
+
+The detached candidate `d3afef4fcd1cf89b4e4071de02e42f562c2deb12` combined Agent A `8fa7b270921abc2cf14ffd9c7e3e14b7aa95f91d` and Agent B `e5af173b0897d1577c0298bb0843db67ca3bf4fd`. The two workstreams touched disjoint files. Lint, TypeScript, production build and 159 Vitest tests across 40 files passed on that tree.
+
+GitHub push run `47307985786` reported 44 Chromium passes and one failure. The narrow-screen Pip journey in `tests/persistent-companion.spec.ts:148` exceeded the 60-second test budget. The annotation contains no failing locator or assertion, and the runner log download returned HTTP 403. The pull request run for the same A SHA passed all 45 journeys. The hosted timeout has no confirmed root cause.
+
+The earlier two-worker local candidate run passed 38 of 45 Chromium journeys. Git reported `Cannot fork` during the Vercel fixture push, one new Chromium page crashed and five cases timed out waiting for fixture UI controls. An isolated smoke started before the web build was available. A subsequent launch failed to create Chromium threads with `pthread_create` reporting `Resource temporarily unavailable`. These local failures and the hosted Pip timeout were observed in separate runs.
