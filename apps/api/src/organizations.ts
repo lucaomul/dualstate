@@ -1,3 +1,4 @@
+import { requirementKey } from './test-intents.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { OrganizationChannels } from './org-channels.ts';
@@ -138,6 +139,13 @@ export class Organizations {
     const tests = JSON.parse(String(row.tests)) as TestIntent[];
     return { version: Number(row.version), paths: JSON.parse(String(row.paths)) as string[], ...(tests.length && { tests }) };
   }
+  intentHistory(org: string, actor: string) {
+    this.requireMember(org, actor);
+    this.manage(org, actor);
+    return this.db.prepare('SELECT version,actor,at,paths,tests FROM org_intent_versions WHERE org=? ORDER BY version DESC')
+      .all(org).map(row => ({ version: Number(row.version), actor: String(row.actor), at: Number(row.at),
+        paths: JSON.parse(String(row.paths)) as string[], tests: JSON.parse(String(row.tests)) as TestIntent[] }));
+  }
   setIntentPolicy(org: string, actor: string, expected: number, input: string[], inputTests?: TestIntent[]) {
     this.requireMember(org, actor);
     this.owner(org, actor);
@@ -149,7 +157,7 @@ export class Organizations {
       if (current.version !== expected) throw new InputError('The organization Intent Contracts changed. Refresh first.', 409);
       const serialized = JSON.stringify(paths);
       const tests = inputTests ?? current.tests ?? [];
-      if (new Set(tests.map(test => JSON.stringify([test.file, test.name, test.whenChanged]))).size !== tests.length)
+      if (new Set(tests.map(test => requirementKey(test))).size !== tests.length)
         throw new InputError('Enter each test requirement once', 422);
       const serializedTests = JSON.stringify(tests);
       if (serialized === JSON.stringify(current.paths) && serializedTests === JSON.stringify(current.tests ?? [])) return current;

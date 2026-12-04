@@ -100,10 +100,10 @@ ${vitest ? "import { test, describe } from 'vitest';" : "import test from 'node:
 import assert from 'node:assert/strict';
 ${vitest ? "describe('Contract suite', () => {" : ''}
 test('sandbox contract', async () => { await import('../sandbox.mjs'); console.log('fixture output'); });
-${vitest ? "test.skip('skipped fixture', () => {});" : "test('skipped fixture', { skip: true }, () => {});"}
+${!vitest ? "test('skipped fixture', { skip: true }, () => {});" : ''}
 test('candidate expectation', () => assert.equal(${outcome !== 'test'}, true, 'fixture failure'));
 ${outcome === 'timeout' || outcome === 'cancelled' ? "test('long fixture', () => new Promise(resolve => setTimeout(resolve, 190_000)));" : ''}
-${vitest ? '});' : ''}
+${vitest ? "}); test.skip('skipped fixture', () => {});" : ''}
 ` }] : []),
     ] });
     const base = '/projects/' + project.id;
@@ -116,6 +116,10 @@ ${vitest ? '});' : ''}
     if (structured) await call(report + '/test-intents', 'POST', {
       candidate: candidate.candidate, confirm: true,
       requirement: { file: 'test/workspace.test.mjs', name: 'candidate expectation', whenChanged: 'README.md' },
+    });
+    if (vitest) await call(report + '/test-intents', 'POST', {
+      candidate: candidate.candidate, confirm: true,
+      requirement: { kind: 'suite', file: 'test/workspace.test.mjs', name: 'Contract suite' },
     });
 
     await call(report + '/approve', 'POST', { candidate: candidate.candidate }, 409);
@@ -171,7 +175,7 @@ ${vitest ? '});' : ''}
       assert.equal(JSON.parse(body).revision, candidate.candidate);
       if (vitest) {
         assert.equal(JSON.parse(body).framework, 'vitest');
-        assert.equal(JSON.parse(body).tests.every(test => test.suites[0] === 'Contract suite' && /^[a-f0-9]{64}$/.test(test.caseId)), true);
+        assert.equal(JSON.parse(body).tests.every(test => (test.status === 'skipped' || test.suites[0] === 'Contract suite') && /^[a-f0-9]{64}$/.test(test.caseId)), true);
       }
       assert.match(JSON.parse(body).output, /fixture output/);
       if (!shouldPass) assert.match(JSON.parse(body).tests.find(test => test.status === 'failed').error, /fixture failure/);
@@ -186,6 +190,7 @@ ${vitest ? '});' : ''}
     if (structured) {
       assert.equal(testIntent.results[0].status, shouldPass ? 'passed' : outcome === 'test' ? 'failed' : 'unavailable');
       if (outcome !== 'cancelled') assert.equal(testIntent.results[0].artifact.id, check.id);
+      if (vitest) assert.equal(testIntent.results[1].status, testIntent.results[0].status);
     }
     await call(report + '/approve', 'POST', { candidate: candidate.candidate, testIntentFingerprint: testIntent?.fingerprint }, shouldPass ? 200 : 409);
     if (shouldPass) assert.equal((await call(base + '/pip')).findings.some(item => item.rule === 'integrated'), true);

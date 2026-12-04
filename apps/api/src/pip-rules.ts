@@ -122,7 +122,7 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
     const blockedTests = testContract?.results.filter(result => result.status !== 'passed') ?? [];
     if (testContract && blockedTests.length) add('intent', [report.id, testContract.fingerprint], {
       severity: 'blocker',
-      conclusion: blockedTests.length + ' required ' + (blockedTests.length === 1 ? 'test lacks' : 'tests lack') + ' passing evidence for this candidate.',
+      conclusion: blockedTests.length + ' ' + (blockedTests.length === 1 ? 'requirement lacks' : 'requirements lack') + ' passing evidence for this candidate.',
       action,
       evidence: blockedTests.slice(0, 8).map(result => evidence('integration', report.id,
         result.requirement.name + ' · ' + result.status, testContract.revision, [result.requirement.file])),

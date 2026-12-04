@@ -13,6 +13,9 @@ export interface OrganizationIntentEvidence {
 }
 
 export interface TestIntent {
+  kind?: 'case' | 'suite' | 'dependency';
+  suites?: string[];
+  whenAffected?: string;
   file: string;
   name: string;
   /** When set, the requirement applies only if this exact path changes. */
@@ -24,6 +27,7 @@ export interface TestIntentResult {
   policyVersion?: number;
   requirement: TestIntent;
   status: 'passed' | 'failed' | 'skipped' | 'missing' | 'ambiguous' | 'unavailable';
+  source?: 'module_graph';
   artifact?: { id: string; sha256: string };
 }
 

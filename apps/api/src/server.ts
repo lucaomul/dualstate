@@ -313,7 +313,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
         request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
-      if(params?.project && /\/(?:pip\/(?:tasks|milestones)|integrations|states)(?:\/[^/]+\/(?:review|intents))?$/.test(request.routeOptions.url??'')) companion.dirty(params.project);
+      if(params?.project && /\/(?:pip\/(?:tasks|milestones)|integrations|states)(?:\/[^/]+\/(?:review|intents|test-intents))?$/.test(request.routeOptions.url??'')) companion.dirty(params.project);
       events.publish({ project: params?.project, membership: params?.member });
     }
   });
@@ -1078,15 +1078,17 @@ export async function createApi(options: { root: string; token?: string; webRoot
   function candidateTestIntents(project: string, report: Integration): TestIntentEvidence | undefined {
     if (!report.candidate) return;
     const policy = organizationIntentPolicy(project);
-    if (!report.testIntents?.length && !policy?.tests?.length) return;
+    if (!report.testIntentVersion && !report.testIntents?.length && !policy?.tests?.length) return;
     const changed = new Set(report.impact?.changed ?? []);
+    const affected = new Set(report.impact?.affected.map(item => item.path) ?? []);
     const requirements: Pick<TestIntentResult, 'scope' | 'policyVersion' | 'requirement'>[] = [
       ...(report.testIntents ?? []).map(requirement => ({ scope: 'candidate' as const, requirement })),
       ...(policy?.tests ?? []).map(requirement => ({ scope: 'organization' as const, requirement, policyVersion: policy?.version })),
     ];
     const results = evaluateTestIntents(report.candidate, requirements.filter(({ requirement }) =>
-      !requirement.whenChanged || changed.has(requirement.whenChanged)), checks.testEvidence(project, report.id, report.candidate));
-    const fingerprint = createHash('sha256').update(JSON.stringify([report.id, report.candidate, policy?.version, requirements, results])).digest('hex');
+      (!requirement.whenChanged || changed.has(requirement.whenChanged)) &&
+      (!requirement.whenAffected || affected.has(requirement.whenAffected) || changed.has(requirement.whenAffected))), checks.testEvidence(project, report.id, report.candidate), report.impact);
+    const fingerprint = createHash('sha256').update(JSON.stringify([report.id, report.candidate, policy?.version, report.testIntentVersion, requirements, results])).digest('hex');
     return { revision: report.candidate, fingerprint, results };
   }
   api.get('/api/projects/:project/integrations/:report/checks', async request => {
@@ -1198,7 +1200,19 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post(integrationsRoute + '/:report/test-intents', request => {
     const { project, report } = reportParams.parse(request.params);
     const { candidate, requirement } = z.object({ candidate: revision, requirement: testIntentSchema, confirm: z.literal(true) }).strict().parse(request.body);
-    return workspace.addTestIntent(project, report, candidate, requirement, () => requireCurrentRole(request, project, 'maintainer'));
+    return workspace.editTestIntents(project, report, candidate, request.access!.actor,
+      () => requireCurrentRole(request, project, 'maintainer'), current => [...current.testIntents ?? [], requirement]);
+  });
+  api.put(integrationsRoute + '/:report/test-intents', request => {
+    const { project, report } = reportParams.parse(request.params);
+    const { candidate, requirements, fingerprint } = z.object({ candidate: revision, requirements: z.array(testIntentSchema).max(16),
+      fingerprint: z.string().regex(/^[a-f0-9]{64}$/).nullable(), confirm: z.literal(true) }).strict().parse(request.body);
+    return workspace.editTestIntents(project, report, candidate, request.access!.actor,
+      () => requireCurrentRole(request, project, 'maintainer'), current => {
+        if ((candidateTestIntents(project, current)?.fingerprint ?? null) !== fingerprint)
+          throw new InputError('Intent Contracts or their evidence changed. Refresh first.', 409);
+        return requirements;
+      });
   });
   api.post(integrationsRoute + '/:report/review', request => {
     const { project, report } = reportParams.parse(request.params);

@@ -260,3 +260,40 @@ it('coordinates two runner connections and persists heartbeat across a controlle
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it('enforces a dependency invariant against the real candidate graph and binds authorized overrides', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-dependency-policy-'));
+  const api = await createApi({ root, token: 'fixture-workspace-token-only' });
+  try {
+    async function call(method: 'GET' | 'PUT' | 'POST', url: string, payload?: object, status = 200, headers = workspaceHeaders) {
+      const response = await api.inject({ method, url: '/api' + url, payload, headers });
+      expect(response.statusCode, response.body).toBe(status);
+      return response.json();
+    }
+    const project = await call('POST', '/projects', { name: 'Dependency requirements', files: [
+      { path: 'src/consumer.ts', content: "import { session } from './session'; export const active = session;" },
+      { path: 'src/session.ts', content: 'export const session = true;' },
+    ] });
+    const base = '/projects/' + project.id;
+    const state = await call('POST', base + '/states', { name: 'Change', owner: 'Maintainer' });
+    await call('PUT', base + '/states/' + state.id + '/file', { path: 'src/consumer.ts', revision: state.head,
+      content: 'export const active = false;' });
+    const candidate = await call('POST', base + '/integrations', { states: [state.id] });
+    const url = base + '/integrations/' + candidate.id;
+    const requirement = { kind: 'dependency', file: 'src/consumer.ts', name: 'src/session.ts', whenAffected: 'src/consumer.ts' };
+    await call('POST', url + '/test-intents', { requirement, candidate: candidate.candidate, confirm: true });
+    const before = (await call('GET', url + '/passport')).testIntents;
+    expect(before.results).toMatchObject([{ status: 'missing', source: 'module_graph' }]);
+    await call('POST', url + '/approve', { candidate: candidate.candidate, testIntentFingerprint: before.fingerprint }, 409);
+    const contributor = await call('POST', base + '/members', { name: 'Contributor', role: 'contributor' });
+    const change = { requirements: [], candidate: candidate.candidate, fingerprint: before.fingerprint, confirm: true };
+    await call('PUT', url + '/test-intents', change, 403, { authorization: 'Bearer ' + contributor.token });
+    await call('PUT', url + '/test-intents', { ...change, fingerprint: '0'.repeat(64) }, 409);
+    const updated = await call('PUT', url + '/test-intents', change);
+    expect(updated.testIntentAudit).toMatchObject([{ version: 1, count: 1 }, { version: 2, count: 0 }]);
+    const after = (await call('GET', url + '/passport')).testIntents;
+    expect(after.results).toEqual([]);
+    await call('POST', url + '/approve', { candidate: candidate.candidate, testIntentFingerprint: before.fingerprint }, 409);
+    await call('POST', url + '/approve', { candidate: candidate.candidate, testIntentFingerprint: after.fingerprint });
+  } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
+});

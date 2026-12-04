@@ -524,10 +524,14 @@ it('applies versioned organization file preservation to every candidate and reta
     await call(peer, 'PUT', endpoint, testPolicy, 403);
     await call(owner, 'PUT', endpoint, { ...testPolicy, tests: [namedTest, namedTest] }, 422);
     expect(await call(owner, 'PUT', endpoint, testPolicy)).toMatchObject({ version: 2, tests: [namedTest] });
+    await call(peer, 'GET', endpoint + '/history', undefined, 403);
+    expect(await call(owner, 'GET', endpoint + '/history')).toMatchObject([{ version: 2, tests: [namedTest] }, { version: 1 }]);
     await call(owner, 'PUT', endpoint, testPolicy, 409);
     expect((await call(peer, 'GET', altered.url + '/checks')).testIntents.results).toEqual([]);
     const current = (await call(peer, 'GET', safe.url + '/passport')).testIntents;
     expect(current).toMatchObject({ revision: safe.revision, results: [{ scope: 'organization', policyVersion: 2, status: 'unavailable' }] });
+    await call(peer, 'PUT', safe.url + '/test-intents', { candidate: safe.revision, requirements: [], fingerprint: current.fingerprint, confirm: true });
+    expect((await call(peer, 'GET', safe.url + '/passport')).testIntents).toEqual(current);
     await call(peer, 'POST', safe.url + '/approve', { candidate: safe.revision, testIntentFingerprint: current.fingerprint }, 409);
     expect(await call(owner, 'PUT', endpoint, { ...testPolicy, version: 2, tests: [] })).toMatchObject({ version: 3 });
     await call(peer, 'POST', safe.url + '/approve', { candidate: safe.revision, testIntentFingerprint: current.fingerprint }, 409);

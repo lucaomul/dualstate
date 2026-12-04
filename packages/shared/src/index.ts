@@ -71,6 +71,8 @@ export interface PathIntent {
 
 export interface Integration {
   testIntents?: TestIntent[];
+  testIntentVersion?: number;
+  testIntentAudit?: { version: number; actor: IntegrationApproval['actor']; at: string; count: number }[];
   pathIntents?: PathIntent[];
   id: string;
   stable: string;

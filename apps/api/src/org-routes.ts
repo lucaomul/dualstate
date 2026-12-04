@@ -98,6 +98,8 @@ export function organizationRoutes(
     orgs.requireMember(org, identity(req).id);
     return orgs.intentPolicy(org);
   });
+  api.get(intentPolicy + '/history', routeOptions, req =>
+    orgs.intentHistory(orgParams.parse(req.params).org, identity(req).id));
   api.put(intentPolicy, routeOptions, req => {
     const { org } = orgParams.parse(req.params);
     const input = z.object({ version: z.number().int().nonnegative().safe(),

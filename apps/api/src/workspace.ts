@@ -1,3 +1,4 @@
+import { requirementKey } from './test-intents.ts';
 import { ReviewQueue } from './review-queue.ts';
 import { PreviewStartBudget } from './preview-budget.ts';
 import {PublicationReceipts} from './publication-receipts.ts';
@@ -1583,7 +1584,8 @@ export class Workspace {
     });
   }
 
-  async addTestIntent(project: string, id: string, revision: string, requirement: TestIntent, authorize: () => void) {
+  async editTestIntents(project: string, id: string, revision: string, actor: IntegrationApproval['actor'],
+    authorize: () => void, edit: (report: Integration) => TestIntent[]) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.approved || report.approvalIntent || report.candidate !== revision)
@@ -1593,11 +1595,16 @@ export class Workspace {
         throw new InputError('Stable has advanced. Create a fresh preview.', 409);
       authorize();
       const current = this.integration(project, id);
-      const tests = current.testIntents ?? [];
-      if (tests.length >= 16) throw new InputError('Candidate test requirement limit reached', 429);
-      if (tests.some(test => test.file === requirement.file && test.name === requirement.name && test.whenChanged === requirement.whenChanged))
-        throw new InputError('This test requirement already exists', 409);
-      current.testIntents = [...tests, requirement];
+      const tests = edit(current);
+      const keys = tests.map(requirementKey);
+      if (tests.length > 16) throw new InputError('Candidate test requirement limit reached', 429);
+      if (new Set(keys).size !== keys.length) throw new InputError('This test requirement already exists', 409);
+      if (JSON.stringify(keys) === JSON.stringify((current.testIntents ?? []).map(requirementKey))) return publicIntegration(current);
+      const version = (current.testIntentVersion ?? 0) + 1;
+      current.testIntents = tests;
+      current.testIntentVersion = version;
+      current.testIntentAudit = [...(current.testIntentAudit ?? []).slice(-19),
+        { version, actor, at: new Date().toISOString(), count: tests.length }];
       return this.update(project, current);
     });
   }
