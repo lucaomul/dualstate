@@ -583,7 +583,7 @@ it('exports opt-in source results with secret omissions, scoped cursors and no e
  db.prepare("UPDATE companion_jobs SET analysis='{'").run();
  await call(a.token,'GET',url,undefined,409);
  expect((await call(a.token,'GET',metadata)).items).toHaveLength(5);
- for(const malformed of ['{',JSON.stringify([{path:'file.ts',line:-1,code:1,message:'bad'}]),JSON.stringify([{path:'file.ts',line:1,code:1,message:'x'.repeat(8193)}])]){
+ for(const malformed of ['{',JSON.stringify([{path:'file.ts',line:-1,code:1,message:'bad'}]),JSON.stringify([{path:'file.ts',line:1,code:1,message:'x'.repeat(8193)}]),JSON.stringify([{path:'file.ts',line:1,code:1,message:'€'.repeat(3000)}])]){
   db.prepare('UPDATE companion_jobs SET analysis=?').run(malformed);
   await call(a.token,'GET',url,undefined,409);
  }

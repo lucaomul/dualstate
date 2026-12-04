@@ -37,7 +37,7 @@ export class CompanionExport {
  }
 }
 
-const diagnostic=z.object({path:z.string().max(512),line:z.number().int().nonnegative(),code:z.number().int(),message:z.string().max(8192)}).strip();
+const diagnostic=z.object({path:z.string().max(512).refine(value=>Buffer.byteLength(value)<=512),line:z.number().int().nonnegative(),code:z.number().int(),message:z.string().max(8192).refine(value=>Buffer.byteLength(value)<=8192)}).strip();
 const secret=/-----BEGIN [\w ]*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|ds_|sk-(?:proj-)?|AIza)[\w-]{15,}|\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+|\b(?:bearer\s+|(?:api[_ -]?key|password|secret|access[_ -]?token)\s*[:=]\s*)\S+/i;
 function sourceResult(detail:unknown,analysis:unknown){
  const omitted:string[]=[];
