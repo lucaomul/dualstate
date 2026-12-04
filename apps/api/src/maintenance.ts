@@ -4,7 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 export const workspaceLockFile = '.maintenance.sqlite';
 
 export function lockWorkspace(root: string) {
-  const db = new DatabaseSync(join(root, workspaceLockFile));
+  return lockMaintenanceFile(join(root, workspaceLockFile));
+}
+
+export function lockMaintenanceFile(file: string) {
+  const db = new DatabaseSync(file);
   try {
     db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');
   } catch (issue) {

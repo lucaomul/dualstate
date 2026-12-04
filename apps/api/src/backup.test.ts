@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -34,7 +35,10 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     expect((await createBackup(root, backup))).toMatchObject({ projects: 1, states: 1 });
     expect((await verifyBackup(backup)).files).toBeGreaterThan(10);
     await expect(restoreBackup(backup, root)).rejects.toThrow();
-    expect((await restoreBackup(backup, restored))).toMatchObject({ projects: 1, states: 1 });
+    const attempts = await Promise.allSettled([restoreBackup(backup, restored), restoreBackup(backup, restored)]);
+    expect(attempts.filter(result => result.status === 'fulfilled')).toEqual([
+      expect.objectContaining({ value: expect.objectContaining({ projects: 1, states: 1 }) }),
+    ]);
     expect(await readFile(originalMetadata, 'utf8')).toBe(before);
     expect(await readFile(join(restored, project.id, 'work', state.id, '.git'), 'utf8')).toContain(restored);
 
@@ -57,6 +61,19 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     await rm(join(backup, 'data', 'alias'));
     await mkdir(join(parent, 'no-overwrite'));
     await expect(restoreBackup(backup, join(parent, 'no-overwrite'))).rejects.toThrow();
+    const ref = project.id + '/git/refs/heads/main';
+    const badRef = '0'.repeat(40) + '\n';
+    const manifestPath = join(backup, 'manifest.json');
+    const manifest: { entries: Array<{ path: string; size: number; digest: string }> } = JSON.parse(await readFile(manifestPath, 'utf8'));
+    Object.assign(manifest.entries.find(entry => entry.path === ref)!, {
+      size: badRef.length, digest: createHash('sha256').update(badRef).digest('hex'),
+    });
+    await writeFile(join(backup, 'data', ref), badRef);
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const broken = join(parent, 'incomplete');
+    await expect(restoreBackup(backup, broken)).rejects.toThrow();
+    await expect(stat(broken)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readdir(parent)).filter(name => name.startsWith('.dualstate-restore-'))).toEqual([]);
   } finally {
     if (!closed) await api.close();
     await rm(parent, { recursive: true, force: true });
@@ -96,6 +113,7 @@ it('restores exact candidate and membership state while retiring an isolated run
     await createBackup(root, backup);
     await restoreBackup(backup, restored);
     api = await createApi({ root: restored, ...options });
+    expect((await call('GET', '/operations')).json().runnerLastSeen).toBeNull();
     const snapshot = (await call('GET', target + '/passport', undefined, 200, reader.token)).json();
     expect(snapshot).toMatchObject({ merge: { revision: candidate.candidate },
       checks: { check: { id: pending.id, status: 'error', outcome: 'runner_error', revision: candidate.candidate } },
