@@ -17,7 +17,9 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "backup": "node apps/api/src/backup-cli.ts",
-    "writer": "node apps/api/src/writer-cli.ts"
+    "writer": "node apps/api/src/writer-cli.ts",
+    "validate:light": "node scripts/validate.mjs light",
+    "validate:full": "node scripts/validate.mjs full"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

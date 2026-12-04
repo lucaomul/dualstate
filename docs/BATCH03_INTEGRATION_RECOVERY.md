@@ -87,3 +87,7 @@ node scripts/smoke-runner.mjs "$check" --structured --retry-result --recover-orp
 ```
 
 Capture the Playwright JSON results, relevant failed traces and all smoke exit codes. The team smoke covers the two signed clients, Git worktrees, revision-bound previews, Builder proposal, candidate checks, Pip, peer approval and publication to a controlled Git fixture. The runner smoke exercises scoped orphan cleanup and evidence retry. On a dedicated fixture host, compare the DualState fixture container inventory before and after the smokes. Review any retained container against the run's identifiers before cleaning it up.
+
+## Continued development on constrained Work
+
+Full live-browser, Vue, Svelte and simultaneous-preview workflows are **ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER**. The preserved candidate passed 159 Vitest tests, six recovery browser cases, all 45 Chromium journeys, SSR, structured/default runners and the static-preview team smoke. The later live-image build exhausted the 7.84 GiB filesystem; it was not retried. See [preserved results](verification/BATCH03_RESULTS.md) and the [executable Luca/Shay runbook](LOCAL_VERIFICATION_LUCA_SHAY.md). `validate:light` is opt-in and reports heavy checks PENDING; it does not change CI or approval requirements.
