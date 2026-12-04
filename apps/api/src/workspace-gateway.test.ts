@@ -10,7 +10,7 @@ import { workspaceGateway } from './workspace-gateway.ts';
 it('coordinates writes and membership revocation across two serving instances', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ds-edges-'));
   const token = 'gateway-workspace-integration-fixture';
-  const api = await createApi({ root, token });
+  let api = await createApi({ root, token });
   const writer = await api.listen({ host: '127.0.0.1', port: 0 });
   const edges = [workspaceGateway(writer), workspaceGateway(writer)];
   try {
@@ -50,6 +50,14 @@ it('coordinates writes and membership revocation across two serving instances', 
     expect((await call(1, base + '/members/' + grant.member.id, 'PATCH', { role: null })).status).toBe(200);
     expect((await call(0, path + '?path=index.ts', 'GET', undefined, grant.token)).status).toBe(404);
     expect((await call(1, path, 'PUT', { path: 'index.ts', revision: good.revision, content: 'denied' }, grant.token)).status).toBe(404);
+    await api.close();
+    expect((await call(0, '/health')).status).toBe(502);
+    api = await createApi({ root, token });
+    await api.listen({ host: '127.0.0.1', port: Number(new URL(writer).port) });
+    expect((await call(1, path + '?path=index.ts', 'GET', undefined, grant.token)).status).toBe(404);
+    const recovered = await call(0, path + '?path=index.ts');
+    expect(await recovered.json()).toMatchObject({ revision: good.revision });
+
   } finally {
     for (const edge of edges) { edge.close(); edge.closeAllConnections(); }
     await api.close();

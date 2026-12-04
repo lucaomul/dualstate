@@ -283,3 +283,5 @@ The gateway tests use two listening HTTP instances and a real Git-backed writer.
 Billing tests use a controlled Stripe protocol endpoint with signed delivery. They cover simultaneous seat admissions, transactional invitation consumption, quantity reconciliation, duplicate delivery, cancellation and Builder reservation rollback. The fixture does not establish a live Stripe integration.
 
 Intent Contract tests cover unauthorized and stale policy edits, duplicate rules and test matches, changed-path applicability, skipped and incomplete evidence, stale approval fingerprints and exact approval receipts. The structured runner smoke verifies both failure and successful approval with actual Node results in gVisor.
+
+Final Batch 01 regression passed 129 Vitest tests across 37 files and 45 Chromium journeys. Two focused browser journeys also passed on the final reference build. Lint, TypeScript and the production build passed. A separate three-process smoke preserved the single winning Git revision after the writer was forcibly terminated and restarted on its existing volume.
