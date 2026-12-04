@@ -329,3 +329,20 @@ it('exports only own authored shared messages with current audience and project 
  expect((await call(a.token,'GET',url)).items.every((row:{room:string})=>row.room===rooms[0])).toBe(true);
  await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});expect((await call(a.token,'GET',url+'?cursor='+first.next)).items).toEqual([]);
 });
+
+it('journals actual application completion, idempotent replay, rejection and interrupted preparation',async()=>{
+ const {call,people,sql,restart}=await fixture();const {a,b,project}=await people();const state=await call(a.token,'POST','/projects/'+project+'/states',{name:'Journal',owner:'Ari'});
+ const room=randomUUID(),db=sql('builder');db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(room,project,state.id,state.head,a.member.id,'assistant','Journal');
+ const text=JSON.stringify({changes:[{kind:'add',path:'new.ts',content:'export const value=1;'}]});
+ const insert=db.prepare('INSERT INTO messages(room,actor,name,role,text,revision,status) VALUES(?,?,?,?,?,?,?)');
+ const message=Number(insert.run(room,a.member.id,'Builder','assistant',text,state.head,'draft').lastInsertRowid);db.prepare('INSERT INTO builder_change_scopes VALUES(?,?)').run(message,JSON.stringify(['new.ts']));
+ const second=Number(insert.run(room,a.member.id,'Builder','assistant',text,state.head,'draft').lastInsertRowid);db.prepare('INSERT INTO builder_change_scopes VALUES(?,?)').run(second,JSON.stringify(['new.ts']));db.close();
+ const base='/projects/'+project+'/spaces/'+room+'/proposals/';const applied=await call(a.token,'POST',base+message+'/apply',{revision:state.head,confirm:true});await call(a.token,'POST',base+message+'/apply',{revision:state.head,confirm:true});await call(a.token,'POST',base+second+'/apply',{revision:state.head,confirm:true},409);
+ const url=base+message+'/applications/export',first=await call(a.token,'GET',url+'?limit=1');expect(first.items[0]).toMatchObject({status:'completed',replayed:0,application:{receipt:{revision:applied.revision}}});
+ await call(b.token,'GET',url+'?cursor='+first.next,undefined,404);await call(a.token,'GET',url+'?cursor='+first.next+'bad',undefined,400);
+ expect((await call(a.token,'GET',base+second+'/applications/export')).items[0].status).toBe('rejected');
+ const workspace=sql('workspace');workspace.prepare("INSERT INTO builder_application_journal(project,state,proposal,actor,base,status,receipt,started) VALUES(?,?,?,?,?,'running',?,?)").run(project,state.id,room+'-'+message,a.member.id,state.head,JSON.stringify(applied.receipt),Date.now());workspace.close();await restart();
+ const next=await call(a.token,'GET',url+'?cursor='+first.next);expect(next.items[0]).toMatchObject({status:'completed',replayed:1});
+ const last=await call(a.token,'GET',url+'?cursor='+next.next);expect(last.items[0]).toMatchObject({status:'interrupted',application:{status:'recorded_incomplete',recovery:'requires_explicit_validation'}});
+ const after=sql('workspace');expect(after.prepare('SELECT status FROM builder_application_journal ORDER BY id DESC LIMIT 1').get()?.status).toBe('interrupted');after.close();
+});

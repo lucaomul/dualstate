@@ -1,3 +1,4 @@
+import {ApplicationJournal} from './builder-application-journal.ts';
 import {applicationEvidence} from './builder-application-evidence.ts';
 import { requirementKey, testIntentSchema } from './test-intents.ts';
 import { ReviewQueue } from './review-queue.ts';
@@ -65,6 +66,7 @@ function publicIntegration({ resolutions, approvalIntent, approvalChecks, approv
 
 export class Workspace {
   readonly reviewQueue: ReviewQueue;
+  readonly applicationJournal:ApplicationJournal;
   readonly previewStartBudget: PreviewStartBudget;
   readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
@@ -122,6 +124,7 @@ export class Workspace {
       );
 
     `);
+    this.applicationJournal=new ApplicationJournal(this.db);
     this.reviewQueue = new ReviewQueue(this.db);
     this.previewStartBudget = new PreviewStartBudget(this.db);
     this.publicationReceipts=new PublicationReceipts(this.db);
@@ -789,8 +792,18 @@ export class Workspace {
     });
   }
 
-  async applyBuilderChanges(project: string, state: string, proposal: string, actor: string, base: string,
-    changes: BuilderChange[], authorize: (retry: boolean) => void) {
+  async applyBuilderChanges(project:string,state:string,proposal:string,actor:string,base:string,changes:BuilderChange[],authorize:(retry:boolean)=>void){
+    authorize(true);this.stateRow(project,state);
+    const attempt=this.applicationJournal.start(project,state,proposal,actor,base);
+    try{const result=await this.applyBuilderChangesOperation(project,state,proposal,actor,base,changes,authorize,attempt);this.applicationJournal.complete(attempt,result.receipt,result.replayed);return result;}
+    catch(issue){this.applicationJournal.fail(attempt,issue instanceof InputError?issue.statusCode:null);throw issue;}
+  }
+  exportBuilderAttempts(project:string,state:string,proposal:string,actor:string,base:string,after:number,limit:number){
+    this.stateRow(project,state);return this.applicationJournal.page(project,state,proposal,actor,base,after,limit);
+  }
+
+  private async applyBuilderChangesOperation(project: string, state: string, proposal: string, actor: string, base: string,
+    changes: BuilderChange[], authorize: (retry: boolean) => void, attempt:number) {
     this.stateRow(project, state);
     return this.mutation(project, async () => {
       const existing = await this.builderReceipt(project, state, proposal);
@@ -824,6 +837,7 @@ export class Workspace {
       authorize(false);
       const receipt: BuilderReceipt = { state, base, revision, actor, acceptedAt: new Date().toISOString(),
         files: files.map(({ kind, path, to }) => ({ kind, path, to })) };
+      this.applicationJournal.prepared(attempt,receipt);
       this.db.prepare(`INSERT INTO builder_applications VALUES(?,?,?,?,0)
         ON CONFLICT(project,state,proposal) DO UPDATE SET receipt=excluded.receipt,completed=0`)
         .run(project, state, proposal, JSON.stringify(receipt));

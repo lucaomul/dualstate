@@ -5,7 +5,7 @@ import {ExportPagination} from './export-pagination.ts';
 import { ToolReceipts } from './builder-tool-receipts.ts';
 import type { BuilderAttempt, BuilderFailure, BuilderProposalReview } from '../../../packages/shared/src/builder.ts';
 import { approvedBuilderPaths, changePaths, parseBuilderChanges } from './builder-changes.ts';
-import { accountIdentity } from './account-store.ts';
+import { accountIdentity,personalScope } from './account-store.ts';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -130,7 +130,7 @@ export function builderRoutes(
     if(selected.kind!=='assistant'||selected.owner!==req.access!.actor.id)throw new InputError('Private assistant conversation not found',404);
     const {after,limit}=z.object({after:z.coerce.number().int().nonnegative().safe().default(0),limit:z.coerce.number().int().min(1).max(4).default(4)}).strict().parse(req.query);
     const page=db.prepare('SELECT id,actor,name,role,text,path,revision,status FROM messages WHERE room=? AND id>? ORDER BY id LIMIT ?').all(selected.id,after,limit+1);
-    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null,application:message.role==='assistant'?workspace.exportBuilderApplication(selected.project,selected.state,selected.id+'-'+message.id,String(message.revision),selected.owner):null,attempt:db.prepare('SELECT a.request,a.model,a.draft,a.impact,c.paths,f.reason AS failure FROM builder_attempts a LEFT JOIN builder_change_scopes c ON c.response=a.response LEFT JOIN builder_failures f ON f.response=a.response WHERE a.response=?').get(message.id)??null}));
+    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null,application:message.role==='assistant'?workspace.exportBuilderApplication(selected.project,selected.state,selected.id+'-'+message.id,String(message.revision),selected.owner):null,attemptsExport:message.role==='assistant'?'/api/projects/'+selected.project+'/spaces/'+selected.id+'/proposals/'+message.id+'/applications/export':null,attempt:db.prepare('SELECT a.request,a.model,a.draft,a.impact,c.paths,f.reason AS failure FROM builder_attempts a LEFT JOIN builder_change_scopes c ON c.response=a.response LEFT JOIN builder_failures f ON f.response=a.response WHERE a.response=?').get(message.id)??null}));
     authorize(req,selected.project,'reader');
     return {version:1,room:selected.id,project:selected.project,items,next:page.length>limit?Number(page[limit-1].id):null,consistency:'live-keyset'};
   });
@@ -156,6 +156,16 @@ export function builderRoutes(
         .parse(req.body).maximum,
     ),
   );
+  api.get(root+'/:room/proposals/:message/applications/export',req=>{
+    const selected=room(req);authorize(req,selected.project,'reader');
+    if(selected.kind!=='assistant'||selected.owner!==req.access!.actor.id)throw new InputError('Private proposal not found',404);
+    const {message}=roomParams.extend({message:z.coerce.number().int().positive().safe()}).parse(req.params);
+    const saved=db.prepare("SELECT revision FROM messages WHERE room=? AND id=? AND role='assistant'").get(selected.id,message);
+    if(!saved)throw new InputError('Proposal not found',404);
+    const proposal=selected.id+'-'+message,context=exportPagination.context(personalScope(credentialActor(req)),'application-attempts:'+proposal,req.query);
+    const data=workspace.exportBuilderAttempts(selected.project,selected.state,proposal,selected.owner,String(saved.revision),Number(context.after||0),context.limit);
+    authorize(req,selected.project,'reader');return {...data,account:selected.owner,project:selected.project,state:selected.state,sourceRevision:saved.revision,proposal,next:data.next?context.next(data.next):null,readOnly:true};
+  });
   api.get(providerRoot, scoped, (req) => ({
     enabled: !!vault,
     connected: db
@@ -636,7 +646,7 @@ export function builderRoutes(
       const items=rows.slice(0,page.limit).map(row=>{
         const proposal=String(row.room)+'-'+row.id;
         const application=workspace.exportBuilderApplication(String(row.project),String(row.state),proposal,String(row.revision),actor);
-        return {...row,account:actor,proposal,sourceRevision:row.revision,application:application??{status:'not_recorded',receipt:null,recovery:'unknown'},
+        return {...row,account:actor,proposal,attemptsExport:'/api/projects/'+row.project+'/spaces/'+row.room+'/proposals/'+row.id+'/applications/export',sourceRevision:row.revision,application:application??{status:'not_recorded',receipt:null,recovery:'unknown'},
           proposalStatus:row.status,interruptedStage:!application&&['interrupted','failed','cancelled'].includes(String(row.status))?'builder_generation':null};
       });
       return {version:1,items,next:rows.length>page.limit?page.next(String(rows[page.limit-1].id)):null,consistency:'live-keyset',coverage:'Retained proposal/request markers and latest durable receipt; unrecorded preflight failures and overwritten historical receipts cannot be reconstructed',readOnly:true};

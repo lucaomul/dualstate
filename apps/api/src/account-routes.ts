@@ -126,7 +126,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       {id:'personal-memory',endpoint:'/api/pip/memories',availability:'available',completion:'complete',maximumRecords:100},
       {id:'personal-pip-responses',discovery:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor',note:'Current-scope retained dispositions and personal acknowledgment/dismissal history'},
       {id:'personal-memory-audit',endpoint:root+'/export/memory-history',availability:'available',completion:'complete',pagination:'signed-cursor',retentionDays:30},
-      {id:'builder-application-evidence',endpoint:root+'/export/builder-applications',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Retained request/proposal markers and latest durable receipt; older unrecorded/overwritten attempts unavailable; no Git recovery during export'},
+      {id:'builder-application-evidence',endpoint:root+'/export/builder-applications',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Retained request/proposal markers, durable receipt and paginated attempt journal links; older unrecorded attempts unavailable; no Git recovery during export'},
       {id:'shared-authored-records',endpoint:root+'/export/authored-messages',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Own project/direct user messages only; organization channels and reviews not yet covered'},
       {id:'browser-drafts',availability:'client_only',completion:'external',note:'Not stored on the API host'}
     ],excluded:['credentials','BYOK keys','authorization grants','signing keys','other accounts private records']};
