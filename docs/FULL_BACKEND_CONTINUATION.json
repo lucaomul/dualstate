@@ -1,15 +1,99 @@
 {
-  "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE — CONTINUE ENGINEERING",
-  "baseline": "c50e6e1a175fe36ee5f91128ace48c3966bf5c88",
-  "completedThisCheckpoint": ["Durable local/upstream erasure coordination", "Bounded origin-bound Supabase administrative deletion adapter", "Retry/restart/audit/retention and operator recovery", "Paginated private Builder transcript and receipt export"],
-  "interfaces": ["AccountStore.erasures", "IdentityEraser(identity,request,signal)", "GET /api/operations/account-deletions", "POST /api/operations/account-deletions/:request/retry", "GET /api/projects/:project/spaces/:room/export"],
-  "nextConcreteTask": {
-    "objective": "Complete cross-store personal portability with paginated Pip task/history export and remaining private preferences, without exporting WatchGrant credentials or another account's records",
-    "files": ["apps/api/src/account-routes.ts", "apps/api/src/companion-jobs.ts", "apps/api/src/companion-notifications.ts", "apps/api/src/account-controls.test.ts", "docs/ACCOUNT_CONTROLS.md"],
-    "acceptance": ["Explicit cursor and bounded pages, no silently truncated completeness claim", "Actor/project authorization for every page", "Exclude grant_json and provider credentials", "Restart and concurrent-page tests", "Preserve shared assets and closed-account denial"]
+  "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE \u2014 CONTINUE ENGINEERING",
+  "repository": "lucaomul/dualstate",
+  "branch": "feat/dualstate-account-controls",
+  "latestPushedCommit": "2fde89ab4d5ed9c204b3ff388cc7fd8680ff50f6",
+  "commitSemantics": "Exact verified implementation head. This handoff is committed in a documentation-only successor; resolve that SHA with git log -1 --format=%H -- docs/FULL_BACKEND_CONTINUATION.json. Application code is unchanged in the successor.",
+  "priorCheckpoint": "49495ac79d5358f78321dffd32d5d07a854c19e1",
+  "sprintCommits": [
+    "08e48bf13edf7737922cc441c09be82e3b6b018a",
+    "2fde89ab4d5ed9c204b3ff388cc7fd8680ff50f6"
+  ],
+  "implemented": [
+    "GET /api/projects/:project/pip/jobs/export: own task metadata and retained execution history; 1\u201320 rows; owner/project/limit/expiry-bound HMAC cursor; persistent signing key; current project authorization on every page",
+    "Per-project private notification and quiet-hour preferences in Pip export, including empty task pages",
+    "GET /api/builder/usage/export: paginated full retained 30-day usage and provider receipts beyond summary limit; mandatory account owner filter; explicit UUID after position, not an authorization cursor"
+  ],
+  "filesChanged": [
+    "apps/api/src/companion-export.ts",
+    "apps/api/src/companion.ts",
+    "apps/api/src/companion.test.ts",
+    "apps/api/src/builder-usage.ts",
+    "apps/api/src/builder.ts",
+    "apps/api/src/account-controls.test.ts",
+    "docs/ACCOUNT_CONTROLS.md",
+    "docs/SPECIFICATION_TRACEABILITY.md"
+  ],
+  "tests": {
+    "fullVitest": {
+      "passed": 204,
+      "files": 50
+    },
+    "focusedCompanion": 22,
+    "focusedAccountUsage": 9,
+    "chromium": {
+      "passed": 1,
+      "suite": "tests/account-controls.spec.ts"
+    },
+    "lint": "PASSED",
+    "typecheck": "PASSED",
+    "productionBuild": "PASSED",
+    "isolated": "Not rerun in this sprint; historical Batch05 evidence only",
+    "evidence": "/workspace/dualstate-sol-a-evidence"
   },
-  "remaining": ["Complete portability and account/organization suspension lifecycle", "Candidate cleanup with approved/stable protection", "Artifact replay/retention completion", "Proposal rename/interruption recovery", "Supported language/profile discovery gaps", "External notification delivery outbox/adapters", "Remaining quotas/trial policy only with approved business rules", "Cross-host fencing/recovery contracts and genuine external infrastructure tests"],
-  "validation": {"commands": ["npm test", "npm run lint", "npm run typecheck", "npm run build", "PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/account-controls.spec.ts --workers=1"], "evidence": "/workspace/dualstate-completion-evidence", "priorIsolatedEvidence": "Batch 05 only; not rerun for this checkpoint", "heavy": "PENDING — REQUIRES LARGER RUNNER", "liveProviderErasure": "Not executed; controlled transport only"},
-  "risks": ["Legacy closed identities lack recoverable upstream subject mappings", "Provider acknowledgment does not prove backup deletion", "Private transcript pagination is live, not a point-in-time snapshot"],
-  "prohibitions": ["No deployment", "No PR7 merge", "No force push", "No Shay repository edits", "No oversized Docker rebuild"]
+  "functionalChecklist": {
+    "file": "docs/FUNCTIONAL_COMPLETION.json",
+    "total": 25,
+    "COMPLETE": 12,
+    "PARTIAL": 13,
+    "NOT_IMPLEMENTED": 0,
+    "note": "No package promoted based on subcriteria alone; external validation is separate."
+  },
+  "nextConcreteTask": {
+    "objective": "Implement an account export manifest and paginated private assistant-room index so clients can discover every authorized export collection without the existing project conversation list cap",
+    "files": [
+      "apps/api/src/account-routes.ts",
+      "apps/api/src/builder.ts",
+      "apps/api/src/account-controls.test.ts",
+      "docs/ACCOUNT_CONTROLS.md",
+      "docs/FUNCTIONAL_COMPLETION.json"
+    ],
+    "acceptance": [
+      "Authenticated named-account GET /api/account/export/manifest; additive link from existing summary download",
+      "Enumerate owned private assistant rooms across currently authorized projects in bounded deterministic pages; exclude other owners, direct/shared conversation contents and revoked projects",
+      "Authenticate opaque cursors against account, scope and expiry; survive restart; never export signing keys or provider credentials",
+      "Include documented links and schemas for Pip task/preference export, private transcript export and provider-usage export",
+      "Test more than 100 rooms across projects, negative ownership/project access, tampering, pagination, restart and closed-account denial",
+      "Audit remaining personal Pip responses and other cross-store preferences; implement missing collections before claiming complete portability",
+      "Preserve existing APIs; do not mark lifecycle/portability COMPLETE while suspension or other original acceptance criteria remain missing"
+    ]
+  },
+  "outstandingImplementation": [
+    "Complete portability and account/organization suspension lifecycle",
+    "Candidate cleanup with approved/stable protection",
+    "Artifact replay/retention completion",
+    "Proposal rename/interruption recovery",
+    "Supported language/profile discovery gaps",
+    "External notification delivery outbox/adapters",
+    "Remaining quotas/trial policy only with approved business rules",
+    "Cross-host fencing/recovery contracts and genuine external infrastructure tests"
+  ],
+  "limitations": [
+    "Pip export intentionally excludes raw diagnostics and free-text result bodies to avoid exporting source/secrets; metadata and up to 100 retained transitions per task only",
+    "Both exports use live keyset semantics, not frozen cross-store snapshots; writes/deletion can change the set",
+    "Pip cursor key is stored privately in companion.sqlite and backed up with that database",
+    "Usage export after UUID is a caller-editable position, not a signed capability; owner filtering is unconditional"
+  ],
+  "externalVerification": [
+    "PENDING \u2014 REQUIRES LARGER RUNNER: combined interactive React/Vue/Svelte/simultaneous gVisor workflows; use docs/LOCAL_VERIFICATION_LUCA_SHAY.md",
+    "Live Supabase identity erasure and hosted auth unverified; controlled transports only",
+    "Live GitHub/BYOK/Vercel/Stripe staging, production operations and actual cross-host failover remain unverified"
+  ],
+  "prohibitions": [
+    "No deployment",
+    "No PR7 merge",
+    "No force push",
+    "No Shay repository edits",
+    "No oversized Docker rebuild"
+  ]
 }
