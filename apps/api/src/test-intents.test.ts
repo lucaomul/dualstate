@@ -37,3 +37,13 @@ it('requires every Vitest suite descendant and validates current resolved module
   expect(evaluateTestIntents('git', [dependency], undefined, { modules, edges: [] })[0]).toMatchObject({ status: 'missing', source: 'module_graph' });
   expect(evaluateTestIntents('git', [dependency], undefined, { modules, edges: [{ from: 'app.ts', to: 'session.ts' }] })[0].status).toBe('passed');
 });
+
+it('enforces forbidden dependency edges and keeps absent module evidence unavailable', () => {
+  const requirement = {kind:'no_dependency' as const,file:'public.ts',name:'private.ts'};
+  const rules=[{scope:'organization' as const,policyVersion:3,requirement}];
+  const modules=[{path:'public.ts',imports:[],exports:[]}];
+  expect(evaluateTestIntents('sha',rules,undefined,{modules,edges:[]})[0]).toMatchObject({status:'passed',policyVersion:3,source:'module_graph'});
+  expect(evaluateTestIntents('sha',rules,undefined,{modules,edges:[{from:'public.ts',to:'private.ts'}]})[0].status).toBe('failed');
+  expect(evaluateTestIntents('sha',rules,undefined,{modules:[],edges:[]})[0].status).toBe('unavailable');
+  expect(evaluateTestIntents('sha',rules)[0].status).toBe('unavailable');
+});

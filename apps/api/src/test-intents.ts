@@ -8,7 +8,7 @@ const path = z.string().min(1).max(240).transform(sourcePath);
 const label = z.string().trim().min(1).max(180);
 const scope = { file: path, whenChanged: path.optional(), whenAffected: path.optional() };
 export const testIntentSchema = z.union([
-  z.object({ ...scope, kind: z.literal('dependency'), name: path }).strict(),
+  z.object({ ...scope, kind: z.enum(['dependency', 'no_dependency']), name: path }).strict(),
   z.object({ ...scope, kind: z.enum(['case', 'suite']).optional(), name: label,
     suites: z.array(label.max(120)).max(7).optional() }).strict(),
 ]);
@@ -25,10 +25,10 @@ export function evaluateTestIntents(
 ): TestIntentResult[] {
   return requirements.map(item => {
     const { requirement } = item;
-    if (requirement.kind === 'dependency') {
+    if (requirement.kind === 'dependency' || requirement.kind === 'no_dependency') {
       if (!impact || !impact.modules.some(module => module.path === requirement.file)) return { ...item, status: 'unavailable' };
       const resolved = impact.edges.some(edge => edge.from === requirement.file && edge.to === requirement.name);
-      return { ...item, status: resolved ? 'passed' : 'missing', source: 'module_graph' };
+      return { ...item, status: requirement.kind === 'no_dependency' ? (resolved ? 'failed' : 'passed') : (resolved ? 'passed' : 'missing'), source: 'module_graph' };
     }
     if (!evidence || evidence.document.revision !== revision) return { ...item, status: 'unavailable' };
     const { document, ref } = evidence;

@@ -544,3 +544,32 @@ it('applies versioned organization file preservation to every candidate and reta
     });
   } finally { await f.close(); }
 });
+
+it('inherits forbidden dependency policy and prevents candidate rules from weakening it', async () => {
+  const f=await fixture();
+  const {call}=f;
+  try {
+    const owner=await f.member('Policy owner');
+    const org='/organizations/'+(await call(owner,'POST','/organizations',{name:'Boundaries'})).id;
+    const actor=(await call(owner,'GET','/access/session')).actor.id;
+    const team=org+'/teams/'+(await call(owner,'POST',org+'/teams',{name:'Maintainers'})).id;
+    await call(owner,'PUT',team+'/members',{actor,enabled:true});
+    const p=await call(owner,'POST',org+'/projects',{name:'Service'});
+    await call(owner,'PUT',team+'/projects/'+p.id,{role:'maintainer'});
+    const base='/projects/'+p.id;
+    const state=await call(owner,'POST',base+'/states',{name:'Boundary',owner:'Maintainer'});
+    const one=await call(owner,'PUT',base+'/states/'+state.id+'/file',{path:'secret.ts',content:'export const secret = 1;',revision:state.head});
+    await call(owner,'PUT',base+'/states/'+state.id+'/file',{path:'public.ts',content:"import {secret} from './secret'; export const value=secret;",revision:one.revision});
+    const report=await call(owner,'POST',base+'/integrations',{states:[state.id]});
+    const url=base+'/integrations/'+report.id;
+    const requirement={kind:'no_dependency',file:'public.ts',name:'secret.ts'};
+    await call(owner,'PUT',org+'/intent-policy',{version:0,paths:[],tests:[requirement],confirm:true});
+    const evidence=(await call(owner,'GET',url+'/passport')).testIntents;
+    expect(evidence.results).toMatchObject([{scope:'organization',policyVersion:1,status:'failed',requirement}]);
+    await call(owner,'PUT',url+'/test-intents',{candidate:report.candidate,requirements:[],fingerprint:evidence.fingerprint,confirm:true});
+    const after=(await call(owner,'GET',url+'/passport')).testIntents;
+    expect(after.results).toEqual(evidence.results);
+    await call(owner,'POST',url+'/approve',{candidate:report.candidate,testIntentFingerprint:after.fingerprint},409);
+    expect((await call(owner,'GET',base)).stable).toBe(p.stable);
+  } finally {await f.close();}
+},15_000);

@@ -75,3 +75,17 @@ External integration validation uses the six service rows in [remaining work](RE
 6. Shay's integrated production frontend and a separately authorized release.
 
 These are unweighted counts, not time estimates or measures of the percentage of code written.
+
+## Constrained Work continuation — Batch 04
+
+The full product inventory above remains authoritative; no PARTIAL package becomes COMPLETE merely because heavy validation is deferred.
+
+| Batch task | Implementation | Verification and remaining boundary |
+| --- | --- | --- |
+| Explicit validation profiles and recoverable handoff | `validate:light` and `validate:full`, JSON status and command logs; preserved Batch 03 exact inputs/results; executable Luca/Shay runbook | Lightweight selected failures propagate; heavy work remains PENDING. Full live-browser/Vue/Svelte/simultaneous previews: ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER. Existing CI and approval policies unchanged. |
+| Scoped agent tool permission boundary | Authenticated read-only catalog/grant/execute/revoke APIs, actor/project/state/revision/path/tool binding, expiry, cancellation by revocation, atomic call limits | Real local HTTP/Git positive/negative tests. Native model tool calling, vendor options and client grant UI still require coordinated B-owned adapter work. [Contract](AGENT_TOOLS.md) |
+| Deterministic forbidden dependency invariant | `no_dependency` uses the resolved candidate module graph and existing organization inheritance, immutable policy evidence and approval fingerprints | Unit and real-Git API tests confirm forbidden edge denial, unavailable source evidence and that clearing local rules cannot bypass inherited policy. Additional invariant types and hierarchy levels remain PARTIAL. |
+
+GitHub synchronization/provider-neutral extensions, account and organization lifecycle, and Pip task/notification operations remain subsequent batches under the existing ownership map. Historical Batch 03 combined verification does not certify new Batch 04 revisions. Current batch evidence is reported separately after lightweight verification.
+
+Batch 04 lightweight evidence: 149 Vitest tests across 41 files, 45 Chromium journeys, lint, typecheck, production build, existing-image team/static, default/structured runner and SSR smokes all passed. Overall validation remains PENDING. [Results and source provenance](verification/BATCH04_RESULTS.md)

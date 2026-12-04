@@ -23,3 +23,9 @@ An organization owner can preserve up to 16 exact Git paths across the organizat
 Integration evaluates each protected path against the candidate's frozen stable tree. Existing files must retain both Git blob ID and file mode. A path absent from stable is listed as absent and does not block the candidate. Existing candidate-specific contracts apply independently. Pip reports confirmed changed paths without a model call. Approval rechecks current policy and saves exact policy, base, candidate and per-file evidence in the Passport. Later policy changes leave historical evidence intact.
 
 This policy verifies files, not arbitrary business assertions or runtime guarantees. Project-specific test-backed invariants remain separate work.
+
+## Forbidden direct dependency invariant
+
+Test Intent Contracts also accept `{kind:"no_dependency",file:"public.ts",name:"private.ts"}`. The exact candidate's resolved module graph must contain the source module and must not contain the direct source-to-target edge. An absent source or missing graph is `unavailable`, never a pass; a forbidden edge is `failed`. This does not claim transitive isolation, dynamic-import completeness or runtime access enforcement.
+
+The rule works in candidate requirements and the existing owner-managed organization policy. Organization rules remain inherited even when a maintainer clears candidate-local requirements. Policy version and current evidence remain part of the approval fingerprint and Passport. Existing peer review and isolated-check requirements remain enforced. The reference client labels this rule “must not import”. Additional invariant adapters and broader policy hierarchies remain open.

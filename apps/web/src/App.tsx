@@ -750,7 +750,7 @@ export function App() {
             {testIntents?.results.length ? <section className="stack" aria-label="Required test evidence">
               <strong>Required tests</strong>
               <ul>{testIntents.results.map(({ requirement, status, scope }, index) => <li key={index}>
-                <code>{requirement.file}</code> · {requirement.kind === 'dependency' ? 'imports ' : requirement.kind === 'suite' ? 'suite ' : ''}{requirement.name} · {status} ({scope})
+                <code>{requirement.file}</code> · {requirement.kind === 'no_dependency' ? 'must not import ' : requirement.kind === 'dependency' ? 'imports ' : requirement.kind === 'suite' ? 'suite ' : ''}{requirement.name} · {status} ({scope})
               </li>)}</ul>
             </section> : null}
             {canIntegrate && !stale && !integration.approved && <details>

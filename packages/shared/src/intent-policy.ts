@@ -13,7 +13,7 @@ export interface OrganizationIntentEvidence {
 }
 
 export interface TestIntent {
-  kind?: 'case' | 'suite' | 'dependency';
+  kind?: 'case' | 'suite' | 'dependency' | 'no_dependency';
   suites?: string[];
   whenAffected?: string;
   file: string;
