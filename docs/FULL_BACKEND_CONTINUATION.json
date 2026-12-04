@@ -2,50 +2,40 @@
   "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE \u2014 CONTINUE ENGINEERING",
   "repository": "lucaomul/dualstate",
   "branch": "feat/dualstate-account-controls",
-  "latestPushedCommit": "07a07a66bdf42917d1bf60ddbd26893a07d1f67f",
+  "latestPushedCommit": "8b29dd86098321a625228659eb0254354d87d7aa",
   "commitSemantics": "Exact verified implementation head. This handoff is committed in a documentation-only successor; resolve that SHA with git log -1 --format=%H -- docs/FULL_BACKEND_CONTINUATION.json. Application code is unchanged in the successor.",
-  "priorCheckpoint": "ea800a0306b99c13b919965bdb86662a7bbe4e35",
+  "priorCheckpoint": "b5de94396b300793a6112e37488beb11f389a292",
   "sprintCommits": [
-    "c0a7e826fcd334322c8ec5da426b0e2e73399dec",
-    "6a7bf1bb4f82d60a6293f6ab4158cf25a5151c71",
-    "07a07a66bdf42917d1bf60ddbd26893a07d1f67f"
+    "8b29dd86098321a625228659eb0254354d87d7aa"
   ],
   "implemented": [
-    "Read-only account-wide Builder application index and transcript evidence; strict actor/state/source/receipt validation; no Git recovery during export",
-    "Durable bounded journal of new application requests: actual completion/replay, rejection/failure codes, prepared receipts and restart interruption; paginated per-proposal export links",
-    "Signed account/proposal cursors and current owner/project access checks on every application export page",
-    "Own user-authored shared project/direct message export under current author/audience/project authorization; excludes private assistant and AI/system messages"
+    "GET /api/account/export/organization-posts: bounded signed pages of own posts under current org membership/seat and actual restricted-team assignment",
+    "GET /api/account/export/reviews: bounded signed pages of own retained integration notes/current decisions under current project grants",
+    "Manifest discovery for both collections; no changes to existing export endpoint contracts; no shared-data mutation"
   ],
   "filesChanged": [
-    "apps/api/src/builder-application-evidence.ts",
-    "apps/api/src/builder-application-evidence.test.ts",
-    "apps/api/src/builder-application-journal.ts",
-    "apps/api/src/builder-application-journal.test.ts",
-    "apps/api/src/workspace.ts",
-    "apps/api/src/builder.ts",
     "apps/api/src/account-routes.ts",
+    "apps/api/src/organizations.ts",
+    "apps/api/src/workspace.ts",
     "apps/api/src/server.ts",
     "apps/api/src/account-controls.test.ts",
     "docs/ACCOUNT_CONTROLS.md"
   ],
   "tests": {
     "fullVitest": {
-      "passed": 213,
+      "passed": 214,
       "files": 52
     },
-    "focusedJournalAccountWorkspace": 28,
+    "focusedAccount": 12,
     "chromium": {
-      "passed": 5,
-      "suites": [
-        "tests/account-controls.spec.ts",
-        "tests/team-builder.spec.ts"
-      ]
+      "passed": 1,
+      "suite": "tests/account-controls.spec.ts"
     },
     "lint": "PASSED",
     "typecheck": "PASSED",
     "productionBuild": "PASSED",
     "isolated": "Not rerun; historical Batch05 evidence only",
-    "evidence": "/workspace/dualstate-application-evidence"
+    "evidence": "/workspace/dualstate-final-export-evidence"
   },
   "functionalChecklist": {
     "file": "docs/FUNCTIONAL_COMPLETION.json",
@@ -56,24 +46,22 @@
     "note": "No package promoted based on subcriteria alone; external validation is separate."
   },
   "nextConcreteTask": {
-    "objective": "Export own organization-channel posts and integration review notes/decisions under current tenant/team/project authorization, extending the partial shared-authored collection",
+    "objective": "Implement explicitly requested source-bearing Pip task-result export while preserving existing metadata-only endpoints and secret exclusions",
     "files": [
-      "apps/api/src/org-channels.ts",
-      "apps/api/src/organizations.ts",
-      "apps/api/src/workspace.ts",
-      "apps/api/src/account-routes.ts",
-      "apps/api/src/server.ts",
-      "apps/api/src/account-controls.test.ts",
-      "docs/ACCOUNT_CONTROLS.md"
+      "apps/api/src/companion-export.ts",
+      "apps/api/src/companion.ts",
+      "apps/api/src/companion.test.ts",
+      "docs/ACCOUNT_CONTROLS.md",
+      "docs/FUNCTIONAL_COMPLETION.json"
     ],
     "acceptance": [
-      "Return only records authored by the authenticated account, with original organization/channel/project/report/revision and event identifiers where recorded",
-      "Recheck current organization seat/membership and actual restricted-team assignment for each page; an owner/admin role alone must not grant team-channel data",
-      "Review exports must require current project access and filter each notes/reviews array by exact actor ID; exclude other authors, private prompts, credentials and unrelated report payloads",
-      "Use bounded deterministic signed account/collection-bound pagination with restart persistence, cursor expiry/tamper rejection and explicit retained/live coverage",
-      "Test other tenants/authors, restricted team removal, seat loss/project revocation between pages, restart, pagination and closed-account denial",
-      "Only update manifest collection coverage after executable tests pass; preserve existing APIs and shared Git/audit assets",
-      "After this collection, implement explicit authorized coverage/policy for source-bearing Pip task analysis/detail fields currently omitted; do not mark complete portability until these criteria are closed"
+      "Add a separate collection or explicit opt-in for retained own task analysis/detail fields, with exact task/project/source revision and current actor/project read authorization on every page",
+      "Use bounded signed account/project/collection/limit/expiry-bound cursors; preserve old metadata-only cursors and API behavior",
+      "Strictly allowlist persisted result fields; never select/export grant_json, credentials, BYOK keys, hidden prompts or other accounts results",
+      "Define/document/test source-secret handling and explicit redaction/omission disclosure; do not imply byte-exact full coverage if values are withheld",
+      "Validate malformed/corrupt analysis JSON and bound field/page byte sizes; export must not execute jobs, mark results delivered/read or alter audit/Git state",
+      "Test positive source-bearing payload, opt-in and metadata compatibility, known credential/grant exclusion, cursor forgery/cross-user/cross-project/expiry, restart and permission loss between pages",
+      "Update manifest and the portability audit only after tests pass; re-audit the complete original account package before changing its PARTIAL status"
     ]
   },
   "outstandingImplementation": [
@@ -87,11 +75,10 @@
     "Cross-host fencing/recovery contracts and genuine external infrastructure tests"
   ],
   "limitations": [
-    "Application export never runs Git or sets completed bits. Completed means persisted evidence, not independent Git verification; incomplete/prepared receipts require explicit recovery validation",
-    "The new attempt journal retains the last 100 records per proposal while preserving in-flight attempts; canonical protected application receipts are not deleted by journal retention",
-    "Old writers/unrecorded preflight failures/overwritten legacy receipts cannot be reconstructed; journal coverage begins with supporting API code",
-    "All export indexes are live keyset views, not frozen cross-store snapshots; current authorization applies even to previously obtained cursors",
-    "Shared authored export currently covers project discussions/direct messages only, not organization channels or integration reviews",
+    "Organization export scans at most 20 own records; after access loss a page may be empty with a valid continuation; follow next until null",
+    "Organization roots preserve existing 90-day retention; export does not purge shared data",
+    "Review record keys identify current report/kind/array position, not a fabricated durable event ID; inherited notes may repeat across report contexts; replaced/deleted decisions are unavailable",
+    "All pages are live keyset views, not frozen snapshots; every page recomputes current access",
     "Source-bearing Pip analysis/detail fields remain outside the metadata-only task export"
   ],
   "externalVerification": [
@@ -117,10 +104,11 @@
       "Personal memory notes and audit",
       "Personal finding dispositions and acknowledgment/dismissal audit",
       "Durable Builder application evidence and retained attempt journal",
-      "Own current-authorized project discussion/direct user messages"
+      "Own current-authorized project discussion/direct user messages",
+      "Own current-authorized organization-channel posts",
+      "Own current-authorized integration notes and retained review decisions"
     ],
     "missingAcceptance": [
-      "Own current-authorized organization-channel posts and integration review notes/decisions",
       "Complete source-bearing Pip task analysis/detail export coverage/policy"
     ],
     "externalOnly": [

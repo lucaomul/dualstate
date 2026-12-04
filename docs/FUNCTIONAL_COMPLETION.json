@@ -36,7 +36,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Implemented consented upstream-erasure coordination, manifest/discovery, retained private Builder transcripts/attempt/tool/usage metadata, durable application receipts and bounded attempt journal, Pip metadata/history/preferences, personal memory/audit and finding responses, and own authorized project/direct posts. Remains PARTIAL: own organization-channel/review records and source-bearing Pip task-result coverage/policy are missing. Live erasure verification remains separately pending."
+      "note": "Implemented consented upstream-erasure coordination, manifest/discovery, retained private Builder and usage/application evidence, Pip metadata/history/preferences, personal memory/audit and finding responses, own current-authorized project/direct/org posts and integration notes/review decisions. Remains PARTIAL: source-bearing Pip task-result coverage/policy is missing and complete package closure requires final acceptance audit. Live erasure verification remains separately pending."
     },
     {
       "package": "GitHub import, publication transport and readback",
@@ -229,5 +229,5 @@
       "note": "Requires the separate frontend, scoped credentials, workers and a protected disposable repository."
     }
   ],
-  "lastVerifiedImplementation": "07a07a66bdf42917d1bf60ddbd26893a07d1f67f"
+  "lastVerifiedImplementation": "8b29dd86098321a625228659eb0254354d87d7aa"
 }
