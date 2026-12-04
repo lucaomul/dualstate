@@ -117,6 +117,11 @@ export class Workspace {
       CREATE TABLE IF NOT EXISTS forecasts(project TEXT REFERENCES projects, cache_key TEXT, report TEXT REFERENCES integrations,
         created INTEGER NOT NULL, PRIMARY KEY(project,cache_key));
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
+      CREATE TABLE IF NOT EXISTS approved_check_artifacts (
+        project TEXT NOT NULL, report TEXT NOT NULL REFERENCES integrations(id), artifact TEXT NOT NULL,
+        revision TEXT NOT NULL, sha TEXT NOT NULL, data TEXT NOT NULL, bytes INTEGER NOT NULL,
+        PRIMARY KEY(project,report)
+      );
       CREATE TABLE IF NOT EXISTS builder_applications (
         project TEXT NOT NULL REFERENCES projects(id), state TEXT NOT NULL REFERENCES states(id),
         proposal TEXT NOT NULL, receipt TEXT NOT NULL, completed INTEGER NOT NULL,
@@ -1684,10 +1689,25 @@ export class Workspace {
     });
   }
 
+  approvedArtifact(project: string, report: string, artifact: string) {
+    const row = this.db.prepare(`SELECT revision,sha,data FROM approved_check_artifacts
+      WHERE project=? AND report=? AND artifact=?`).get(project, report, artifact);
+    if (!row) return;
+    const record = this.integration(project, report);
+    if (!record.approved) return;
+    const run = record.approvalChecks?.run;
+    const data = String(row.data);
+    if (run?.id !== artifact || record.approval?.revision !== row.revision || run.revision !== row.revision ||
+        run.evidence?.artifact?.sha256 !== row.sha || createHash('sha256').update(data).digest('hex') !== row.sha)
+      throw new InputError('Approved evidence integrity failed', 409);
+    return {sha: String(row.sha), data};
+  }
+
   async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'],
     verifyApproval?: (report: Integration) => ApprovalCheckEvidence,
     verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined,
-    intentPolicy?: () => ActiveIntentPolicy | undefined) {
+    intentPolicy?: () => ActiveIntentPolicy | undefined,
+    readArtifact?: (artifact: string) => {sha: string; data: string}) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -1718,7 +1738,26 @@ export class Workspace {
         latest.approvalChecks = checkEvidence;
         latest.approvalIntents = intents;
         latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate, peerPolicy: peer?.policy };
-        this.update(project, latest);
+        const ref = checkEvidence?.run?.evidence?.artifact;
+        const archive = ref && readArtifact?.(ref.id);
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          this.db.prepare('DELETE FROM approved_check_artifacts WHERE project=? AND report=?').run(project,id);
+          if (archive && ref) {
+            const document = JSON.parse(archive.data);
+            if (archive.sha !== ref.sha256 || document.check !== ref.id || document.revision !== candidate ||
+                document.profile !== checkEvidence?.run?.profile || document.archiveSha256 !== checkEvidence?.run?.evidence?.archiveSha256)
+              throw new InputError('Check evidence does not match approval', 409);
+            const bytes = Buffer.byteLength(archive.data);
+            const used = this.db.prepare('SELECT coalesce(sum(bytes),0) AS bytes FROM approved_check_artifacts WHERE project=?').get(project);
+            if (Number(used?.bytes) + bytes > 64 * 1024 * 1024)
+              throw new InputError('Protected project check evidence exceeds 64 MiB', 507);
+            this.db.prepare('INSERT INTO approved_check_artifacts VALUES(?,?,?,?,?,?,?)')
+              .run(project,id,ref.id,candidate,archive.sha,archive.data,bytes);
+          }
+          this.update(project, latest);
+          this.db.exec('COMMIT');
+        } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
         if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
       }
       const latest = this.integration(project, id);

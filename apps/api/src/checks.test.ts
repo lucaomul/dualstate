@@ -18,7 +18,7 @@ const runnerHeaders = { authorization: 'Bearer ' + runnerToken };
 
 it('binds required check approval to the runner, lease, snapshot, revision and profile', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dualstate-checks-'));
-  const api = await createApi({ root, token: 'fixture-workspace-token-only', runner: { token: runnerToken, profile, required: true } });
+  let api = await createApi({ root, token: 'fixture-workspace-token-only', runner: { token: runnerToken, profile, required: true } });
   const inject = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, headers = workspaceHeaders) =>
     api.inject({ method, url: '/api' + url, payload, headers });
   const ok = async <T>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, headers = workspaceHeaders): Promise<T> => {
@@ -166,6 +166,19 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await inject('GET', artifactPath, undefined, { authorization: 'Bearer ' + member.token })).statusCode).toBe(404);
     expect((await inject('GET', artifactPath)).statusCode).toBe(200);
     expect((await inject('GET', '/projects/' + stranger.id + '/integrations/' + report.id + '/passport')).statusCode).toBe(404);
+    const transient = new DatabaseSync(join(root, 'checks.sqlite'));
+    transient.prepare('UPDATE check_artifacts SET expires=0 WHERE project=?').run(project.id);
+    transient.close();
+    await api.close();
+    api = await createApi({ root, token: 'fixture-workspace-token-only', runner: { token: runnerToken, profile, required: true } });
+    const protectedPath = endpoint + '/check-artifacts/' + retry.id;
+    expect((await inject('GET', protectedPath)).json()).toMatchObject({check:retry.id,revision:report.candidate});
+    expect((await inject('GET', protectedPath, undefined, {authorization:'Bearer '+member.token})).statusCode).toBe(404);
+    expect((await inject('GET', artifactPath)).statusCode).toBe(404);
+    const archiveDb = new DatabaseSync(join(root,'workspace.sqlite'));
+    archiveDb.prepare("UPDATE approved_check_artifacts SET data='{}' WHERE project=?").run(project.id);
+    archiveDb.close();
+    expect((await inject('GET', protectedPath)).statusCode).toBe(409);
     // A second persisted report can reference the same candidate SHA, for example when previews are built in one Git timestamp tick.
     const duplicate = { ...report, id: randomUUID() };
     const storage = new DatabaseSync(join(root, 'workspace.sqlite'));
@@ -296,4 +309,19 @@ it('enforces a dependency invariant against the real candidate graph and binds a
     await call('POST', url + '/approve', { candidate: candidate.candidate, testIntentFingerprint: before.fingerprint }, 409);
     await call('POST', url + '/approve', { candidate: candidate.candidate, testIntentFingerprint: after.fingerprint });
   } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
+});
+
+it('can renew a passed check when its structured evidence expired before approval',()=>{
+  let now=0;
+  const checks=new CandidateChecks(':memory:',{profile,now:()=>now,artifactRetentionDays:1});
+  try {
+    const queued=checks.enqueue('project','report','revision');
+    const job=checks.claim(profile)!;
+    const checksum='a'.repeat(64);
+    checks.recordArchive(job.id,job.lease,checksum);
+    checks.finish(job.id,job.lease,job.revision,checksum,'passed',1,{complete:true,output:'',tests:[]});
+    expect(checks.enqueue('project','report','revision').id).toBe(queued.id);
+    now=86400000;
+    expect(checks.enqueue('project','report','revision').id).not.toBe(queued.id);
+  } finally { checks.close(); }
 });

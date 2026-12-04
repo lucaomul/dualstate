@@ -1185,7 +1185,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report, artifact } = reportParams.extend({ artifact: id }).parse(request.params);
     workspace.requireIntegration(project, report);
     requireCurrentRole(request, project, 'reader');
-    const result = checks.artifact(project, report, artifact);
+    const result = workspace.approvedArtifact(project, report, artifact) ?? checks.artifact(project, report, artifact);
     return reply.header('Cache-Control', 'no-store').header('X-Content-SHA256', result.sha).type('application/json').send(result.data);
   });
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
@@ -1315,7 +1315,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       if (review.status === 'changes_requested') throw new InputError('Resolve the maintainer request for changes before approval', 409);
       if (!review.peer) throw new InputError('A different active project maintainer must review this candidate before approval', 409);
       return { policy, review: review.peer };
-    }, () => organizationIntentPolicy(project));
+    }, () => organizationIntentPolicy(project), artifact => checks.artifact(project,report,artifact));
   });
   if (webhookEnabled) {
     await registerGitHubWebhooks(api, ()=>new Map([...webhookKeys,...connections.webhookKeys()]), (installation,delivery, repo, branch, revision, deleted) => {
