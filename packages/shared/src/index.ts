@@ -34,6 +34,8 @@ export interface RepositoryProfile {
   manifest: 'parsed' | 'missing' | 'unreadable';
   signals: { kind: 'entry' | 'route' | 'test' | 'configuration'; path: string }[];
   signalsOmitted: number;
+  packages?: {path:string; status:'parsed'|'unreadable'}[];
+  packagesOmitted?: number;
 }
 export interface SourceFile { path: string; content: string; revision: string }
 export interface Impact {

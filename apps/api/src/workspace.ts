@@ -1409,7 +1409,12 @@ export class Workspace {
     const files = (await tree(repo, revision)).filter(file => ['100644', '100755'].includes(file.mode));
     const manifest = files.find(file => file.path === 'package.json' && file.size <= 64 * 1024);
     const text = manifest && await git(repo, 'cat-file', 'blob', manifest.oid);
-    return repositoryProfile(revision, files.map(file => file.path), text);
+    const manifests = files.filter(file => file.path.endsWith('/package.json') && !file.path.split('/').includes('node_modules'));
+    const selected = manifests.slice(0,16);
+    const readable = selected.filter(file => file.size <= 64 * 1024);
+    const blobs = readable.length ? await readBlobs(repo,[...new Set(readable.map(file => file.oid))], 16 * 64 * 1024) : new Map<string,Buffer>();
+    return repositoryProfile(revision, files.map(file => file.path), text,
+      selected.map(file => ({path:file.path,text:blobs.get(file.oid)?.toString('utf8')})), manifests.length - selected.length);
   }
 
   async previewLocation(project:string,target:PreviewRef,revision:string,location:{path:string;line:number;oid:string;tag:string}) {

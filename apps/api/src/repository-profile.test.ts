@@ -57,3 +57,32 @@ it('bounds path evidence and identifies missing or unreadable manifests', () => 
     manifest: 'unreadable', frameworks: [], signalsOmitted: 6,
   });
 });
+
+it('discovers committed frameworks at nested package boundaries and withholds dependency values',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'ds-packages-'));
+  const api=await createApi({root});
+  try {
+    const files=Object.entries({
+      'package.json':'{"dependencies":{"next":"1"}}',
+      'app/page.tsx':'export default 1',
+      'apps/web/package.json':'{"dependencies":{"@sveltejs/kit":"private-version"}}',
+      'apps/web/src/routes/account/+page.svelte':'<p>account</p>',
+      'apps/web/src/routes/api/+server.ts':'export const GET=()=>1',
+      'apps/web/app/page.tsx':'export default 2',
+      'apps/legacy/package.json':'{',
+      'apps/legacy/app/page.tsx':'export default 3',
+      'game/fxmanifest.lua':'-- metadata',
+    }).map(([path,content])=>({path,content}));
+    const project=(await api.inject({method:'POST',url:'/api/projects',payload:{name:'Packages',files}})).json<Project>();
+    const res=await api.inject('/api/projects/'+project.id+'/states/stable/repository-profile?revision='+project.stable);
+    expect(res.statusCode,res.body).toBe(200);
+    const result=res.json<RepositoryProfile>();
+    expect(result.packages).toEqual([{path:'apps/legacy/package.json',status:'unreadable'},{path:'apps/web/package.json',status:'parsed'}]);
+    expect(result.frameworks).toContainEqual({name:'SvelteKit',manifest:'apps/web/package.json',dependency:'@sveltejs/kit'});
+    expect(result.signals.filter(item=>item.kind==='route').map(item=>item.path)).toEqual([
+      'app/page.tsx','apps/web/src/routes/account/+page.svelte','apps/web/src/routes/api/+server.ts',
+    ]);
+    expect(result.languages).toContainEqual({name:'Lua',files:1});
+    expect(res.body).not.toContain('private-version');
+  } finally {await api.close();await rm(root,{recursive:true,force:true});}
+});
