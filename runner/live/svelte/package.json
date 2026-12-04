@@ -1,0 +1,9 @@
+{
+  "name": "dualstate-svelte-preview-profile",
+  "private": true,
+  "dependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "vite": "8.4.1",
+    "svelte": "5.60.2"
+  }
+}

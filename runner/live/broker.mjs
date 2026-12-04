@@ -80,6 +80,8 @@ function allocate() {
           ['No supported HTML entry or default React App', 'missing_entry'],
           ['Vue profile requires a root index.html', 'missing_entry'],
           ['Vue profile is not installed', 'missing_profile'],
+          ['Svelte profile is not installed', 'missing_profile'],
+          ['Svelte profile requires a root index.html', 'missing_entry'],
         ]);
         const reason = codes.get(msg.error) ?? 'worker_failure';
         void close(s, reason);

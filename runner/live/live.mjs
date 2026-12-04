@@ -112,17 +112,65 @@ async function discoverProfile() {
   if (!(await exists(manifestPath)) || (await stat(manifestPath)).size > 65536) return 'default';
   const manifest = await readFile(manifestPath, 'utf8').then(text => JSON.parse(text), () => null).catch(() => null);
   const dependencies = { ...manifest?.dependencies, ...manifest?.devDependencies };
-  return typeof dependencies.vue === 'string' && typeof dependencies.vite === 'string' ? 'vue' : 'default';
+  if (typeof dependencies.vite !== 'string') return 'default';
+  if (typeof dependencies.svelte === 'string') return 'svelte';
+  return typeof dependencies.vue === 'string' ? 'vue' : 'default';
 }
+const vueBridge = {
+  name: 'dualstate-vue-events',
+  transformIndexHtml() {
+    return [{ tag: 'script', attrs: { type: 'module' }, injectTo: 'head', children: `
+      import { createHotContext } from '/@vite/client';
+      const hot = createHotContext('/@dualstate-vue-events');
+      hot.on('vite:afterUpdate', payload => {
+        requestAnimationFrame(() => window.dualstateComponentUpdated(payload.updates.map(item => item.acceptedPath)));
+      });
+      hot.on('vite:error', payload => window.dualstatePreviewError(String(payload.err.message)));
+    ` }];
+  },
+};
+function vueLocations(parse) {
+  return {
+    name: 'dualstate-vue-source-locations',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.startsWith(root + '/') || !id.endsWith('.vue') || code.length > 262144) return;
+      const template = parse(code, { filename: id }).descriptor.template;
+      if (!template?.ast) return;
+      const path = id.slice(root.length + 1);
+      const oid = createHash('sha1').update('blob ' + Buffer.byteLength(code) + '\0').update(code).digest('hex');
+      const edits = [];
+      const pending = [...template.ast.children];
+      while (pending.length && edits.length < 2000 && locations.size < 30000) {
+        const node = pending.pop();
+        if (node.children?.length) pending.push(...node.children);
+        if (node.type !== 1 || node.tagType !== 0 || !/^[a-z][a-z0-9-]*$/.test(node.tag)) continue;
+        const offset = node.loc.start.offset;
+        if (code.slice(offset, offset + 1 + node.tag.length) !== '<' + node.tag) continue;
+        const token = createHash('sha256').update(path + ':' + oid + ':' + offset).digest('hex').slice(0, 32);
+        locations.set(token, { path, line: node.loc.start.line, oid, tag: node.tag });
+        edits.push({ at: offset + 1 + node.tag.length, token });
+      }
+      for (const edit of edits.sort((a,b) => b.at-a.at)) {
+        code = code.slice(0, edit.at) + ' ' + attr + '="' + edit.token + '"' + code.slice(edit.at);
+      }
+      return { code, map: null };
+    },
+  };
+}
+
 async function open() {
   profile = await discoverProfile();
   const vueRoot = '/opt/dualstate-vue/node_modules';
-  const vue = profile === 'vue';
+  const vue = profile === 'vue', svelte = profile === 'svelte';
+  const svelteRoot = '/opt/dualstate-svelte/node_modules';
+  if (svelte && !(await exists(svelteRoot + '/svelte/package.json'))) throw new Error('Svelte profile is not installed');
+  if (svelte && !(await exists(root + '/index.html'))) throw new Error('Svelte profile requires a root index.html');
   if (vue && !(await exists(vueRoot + '/vue/dist/vue.runtime.esm-browser.js'))) {
     throw new Error('Vue profile is not installed');
   }
   if (vue && !(await exists(root + '/index.html'))) throw new Error('Vue profile requires a root index.html');
-  await symlink('/opt/react/node_modules', root + '/node_modules');
+  await symlink(svelte ? svelteRoot : '/opt/react/node_modules', root + '/node_modules');
   const native = await exists(root + '/index.html');
   const names = ['src/App.tsx', 'src/App.jsx', 'App.tsx', 'App.jsx'];
   const candidates = await Promise.all(names.map((p) => exists(join(root, p))));
@@ -161,17 +209,19 @@ async function open() {
     },
   };
   const vuePlugin = vue ? (await import(vueRoot + '/@vitejs/plugin-vue/dist/index.mjs')).default() : undefined;
+  const vueSource = vue ? vueLocations((await import(vueRoot + '/vue/compiler-sfc/index.mjs')).parse) : undefined;
+  const sveltePlugin = svelte ? (await import(svelteRoot + '/@sveltejs/vite-plugin-svelte/src/index.js')).svelte({ configFile: false }) : undefined;
   server = await createServer({
     root,
     configFile: false,
     envFile: false,
     logLevel: 'silent',
     cacheDir: '/work/cache',
-    plugins: vuePlugin ? [vuePlugin] : [adapter, instrument],
+    plugins: vuePlugin ? [vueBridge, vueSource, vuePlugin] : sveltePlugin ? [sveltePlugin] : [adapter, instrument],
     resolve: vue ? { alias: { vue: vueRoot + '/vue/dist/vue.runtime.esm-browser.js' } } : undefined,
     css: { postcss: { plugins: [] } },
-    server: { host: '127.0.0.1', port: 4173, strictPort: true, fs: vue ? { allow: [root, vueRoot] } : undefined },
-    optimizeDeps: vue ? { noDiscovery: true, include: [] } : { include: ['react', 'react-dom/client'] },
+    server: { host: '127.0.0.1', port: 4173, strictPort: true, fs: vue || svelte ? { allow: [root, vue ? vueRoot : svelteRoot] } : undefined },
+    optimizeDeps: vue || svelte ? { noDiscovery: true, include: [] } : { include: ['react', 'react-dom/client'] },
   });
   await server.listen();
   browser = await chromium.launch({
@@ -193,7 +243,10 @@ async function open() {
   });
   page = await context.newPage();
   page.setDefaultTimeout(4500);
-  await page.exposeFunction('dualstateComponentUpdated', () => hotEvents.emit('rendered'));
+  await page.exposeFunction('dualstateComponentUpdated', (paths) => {
+    hotEvents.emit('rendered', Array.isArray(paths) ? paths.slice(0, 32) : []);
+  });
+  await page.exposeFunction('dualstatePreviewError', message => log(message));
   page.on('pageerror', (e) => log(e.message));
   page.on('console', (m) => {
     if (['warning', 'error'].includes(m.type())) log(m.text());
@@ -221,8 +274,8 @@ async function execute(m) {
   if (m.action === 'start' || m.action === 'sync') {
     const ack = new AbortController();
     const hot = once(hotEvents, 'rendered', { signal: AbortSignal.any([ack.signal, AbortSignal.timeout(2500)]) }).then(
-      () => true,
-      () => false,
+      ([paths]) => paths,
+      () => null,
     );
     try {
       if (page) issues.length = 0;
@@ -233,7 +286,9 @@ async function execute(m) {
         update = 'initial';
       } else if ((await discoverProfile()) !== profile) {
         throw new Error('Preview profile changed');
-      } else if (changed.length === 1 && changed[0] === managedEntry && (await hot)) {
+      } else if (changed.length === 1 && (changed[0] === managedEntry ||
+        (profile === 'vue' && changed[0].endsWith('.vue'))) && await hot.then(paths =>
+          paths && (profile !== 'vue' || paths.some(path => typeof path === 'string' && path.split('?')[0] === '/' + changed[0])))) {
         update = 'vite-hmr';
       } else {
         await page.reload({ waitUntil: 'domcontentloaded' });
