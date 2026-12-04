@@ -14,7 +14,8 @@ const cwd = new URL('../', import.meta.url);
 const root = await mkdtemp(join(tmpdir(), 'ds-epoch-drill-'));
 const token = randomBytes(32).toString('hex');
 const children = new Set();
-const env = { ...process.env, DUALSTATE_DATA: root, DUALSTATE_TOKEN: token, DUALSTATE_HOST: '127.0.0.1',
+const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('DUALSTATE_')));
+const env = { ...fixtureEnv, DUALSTATE_DATA: root, DUALSTATE_TOKEN: token, DUALSTATE_HOST: '127.0.0.1',
   DUALSTATE_WORKSPACE_WRITER: '', DUALSTATE_AUTH_MODE: 'local' };
 
 async function writer(epoch, port = '0') {

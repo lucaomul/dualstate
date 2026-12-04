@@ -180,39 +180,50 @@ export async function createApi(options: { root: string; token?: string; webRoot
   if (readyConfig.runnerMaxAgeMs !== undefined && !profile) throw new Error('Runner readiness requires a configured check runner');
   await mkdir(options.root, { recursive: true, mode: 0o700 });
   const { unlock, epoch: writerEpoch } = acquireWorkspaceWriter(options.root, options.writerEpoch);
-  let billing: StripeBilling | undefined;
-  try { if (options.billing) billing = new StripeBilling(join(options.root, 'billing.sqlite'), options.billing, options.billingTransport); }
-  catch (issue) { unlock(); throw issue; }
-  const members = new WorkspaceMembers(join(options.root, 'access.sqlite'));
+  await using services = new AsyncDisposableStack();
+  services.defer(unlock);
+  const own = <T extends { close(): void | Promise<void> }>(service: T) => {
+    services.defer(() => service.close());
+    return service;
+  };
+  const billing = options.billing ? own(new StripeBilling(join(options.root, 'billing.sqlite'), options.billing, options.billingTransport)) : undefined;
+  const members = own(new WorkspaceMembers(join(options.root, 'access.sqlite')));
   if (!membershipEnabled && members.hasMembers()) {
-    members.close(); billing?.close(); unlock();
     throw new Error('This workspace has named members. Set DUALSTATE_TOKEN to protect access.');
   }
   const auth = workspaceAuthentication(members, options.token, options.supabase);
-  let connections:GitHubConnections;
-  try { connections=new GitHubConnections(join(options.root,'installations.sqlite'),options.installations??new Map(),options.github?.installationId,options.githubConnect); }
-  catch(issue){members.close();billing?.close();unlock();throw issue;}
-  const workspace = new Workspace(options.root, undefined, options.fetchSource, options.pushSource);
+  const connections = own(new GitHubConnections(join(options.root, 'installations.sqlite'), options.installations ?? new Map(),
+    options.github?.installationId, options.githubConnect));
+  const workspace = own(new Workspace(options.root, undefined, options.fetchSource, options.pushSource));
   members.organizations.reconcileProjects(workspace.projectIds());
-  const savedPreviews=new SavedPreviews(join(options.root,'saved-previews.sqlite'));
-  const companion=new CompanionStore(join(options.root,'companion.sqlite'));
-  if(companion.db.prepare('PRAGMA user_version').get()?.user_version===0) {
-    for(const project of workspace.projectIds()) companion.dirty(project);
+  const savedPreviews = own(new SavedPreviews(join(options.root, 'saved-previews.sqlite')));
+  const companion = new CompanionStore(join(options.root, 'companion.sqlite'));
+  services.defer(() => companion.db.close());
+  if (companion.db.prepare('PRAGMA user_version').get()?.user_version === 0) {
+    for (const project of workspace.projectIds()) companion.dirty(project);
     companion.db.exec('PRAGMA user_version=1');
   }
-  const jobs = new AnalysisQueue(join(options.root, 'analysis.sqlite'), async (job, signal) => {
-    const result=await workspace.runAnalysis(job.project, job.base, job.revision, signal);
-    companion.dirty(job.project); return result;
-  });
-  const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required, artifactRetentionDays: options.runner?.artifactRetentionDays });
+  const jobs = own(new AnalysisQueue(join(options.root, 'analysis.sqlite'), async (job, signal) => {
+    const result = await workspace.runAnalysis(job.project, job.base, job.revision, signal);
+    companion.dirty(job.project);
+    return result;
+  }));
+  const checks = own(new CandidateChecks(join(options.root, 'checks.sqlite'),
+    { profile, required: options.runner?.required, artifactRetentionDays: options.runner?.artifactRetentionDays }));
   const readiness = new WorkspaceReadiness(options.root, readyConfig, () => { workspace.counts(); }, () => checks.lastSeen());
-  const collaboration = new Collaboration(join(options.root, 'collaboration.sqlite'));
-  const pip = new PipStore(join(options.root, 'pip.sqlite'));
-  const timeline = new ProjectTimeline(join(options.root, 'timeline.sqlite'));
+  services.defer(() => readiness.stop());
+  const collaboration = own(new Collaboration(join(options.root, 'collaboration.sqlite')));
+  const pip = own(new PipStore(join(options.root, 'pip.sqlite')));
+  const timeline = own(new ProjectTimeline(join(options.root, 'timeline.sqlite')));
   const pendingAnalysis = new Map<string, ReturnType<typeof setTimeout>>();
   const archiveResponses = new Set<string>();
-  const events = new WorkspaceEvents(join(options.root, 'events.sqlite'));
+  const events = own(new WorkspaceEvents(join(options.root, 'events.sqlite')));
   const api = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 30_000 });
+  let running: AsyncDisposableStack | undefined;
+  await using incompleteApp = new AsyncDisposableStack();
+  incompleteApp.defer(async () => {
+    if (!running) await api.close().catch(() => { console.error('Incomplete workspace shutdown was interrupted'); });
+  });
   await api.register(rateLimit, { max: requestBudget, timeWindow: '1 minute', cache: 10_000,
     errorResponseBuilder: () => new InputError('Request limit reached. Try again shortly.', 429),
   });
@@ -227,7 +238,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); events.close(); savedPreviews.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); billing?.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { await running?.disposeAsync(); });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -1258,6 +1269,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     });
   }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });
+  running = services.move();
   return api;
 }
 

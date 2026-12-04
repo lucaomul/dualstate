@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -59,4 +59,20 @@ it('accepts only canonical safe integer epochs', () => {
   for (const invalid of ['-1', '01', '1e2', '1.0', '9007199254740992', '']) {
     expect(() => parseWriterEpoch(invalid)).toThrow('safe integer');
   }
+});
+
+it('releases the writer lock when a later database fails startup', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-boot-fence-'));
+  const damaged = join(root, 'timeline.sqlite');
+  try {
+    activateWriterEpoch(root, 0, 3);
+    await writeFile(damaged, 'not a SQLite database');
+    await expect(createApi({ root, writerEpoch: 3 })).rejects.toThrow('not a database');
+    expect(activateWriterEpoch(root, 3, 4)).toEqual({ epoch: 4 });
+    await unlink(damaged);
+    const recovered = await createApi({ root, writerEpoch: 4 });
+    try {
+      expect((await recovered.inject({ url: '/api/operations' })).json().writerEpoch).toBe(4);
+    } finally { await recovered.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
