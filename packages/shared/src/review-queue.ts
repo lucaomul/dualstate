@@ -12,6 +12,7 @@ export interface ReviewQueueItem {
   conflicts: number;
   changesRequested: boolean;
   diagnostics: number | null;
+  blockingTestIntents?: number;
   validation?: ReviewQueueValidation;
 }
 

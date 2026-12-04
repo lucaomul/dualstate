@@ -1,7 +1,7 @@
 import type { CheckArtifactReference } from './check-artifact.ts';
 import type {SharedPublicationEvidence} from './publication-evidence.ts';
 import type { RequiredPeerPolicy } from './review-policy.ts';
-import type { OrganizationIntentEvidence } from './intent-policy.ts';
+import type { OrganizationIntentEvidence, TestIntent, TestIntentEvidence } from './intent-policy.ts';
 export interface Change { path: string; status: string }
 export interface State {
   id: string;
@@ -70,6 +70,7 @@ export interface PathIntent {
 }
 
 export interface Integration {
+  testIntents?: TestIntent[];
   pathIntents?: PathIntent[];
   id: string;
   stable: string;
@@ -88,6 +89,7 @@ export interface Integration {
   notes: { text: string; at: string; actor?: IntegrationApproval['actor']; report?: string; revision?: string }[];
 }
 export interface ApprovalCheckEvidence {
+  testIntents?: TestIntentEvidence;
   required: boolean;
   run: CandidateCheck | null;
 }
@@ -98,6 +100,7 @@ export interface IntegrationPassport {
   report: string;
   pathIntents?: PathIntent[];
   organizationIntents?: OrganizationIntentEvidence;
+  testIntents?: TestIntentEvidence;
   previousReport: string | null;
   createdAt: string | null;
   observedAt: string;
@@ -166,6 +169,7 @@ export interface CandidateCheckStatus {
   runnerLastSeen: string | null;
   peerReview?: { status: 'needs_reviewer' | 'changes_requested' | 'ready'; policy?: RequiredPeerPolicy };
   organizationIntents?: OrganizationIntentEvidence;
+  testIntents?: TestIntentEvidence;
   check: CandidateCheck | null;
 }
 

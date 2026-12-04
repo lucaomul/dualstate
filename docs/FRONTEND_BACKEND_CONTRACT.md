@@ -50,3 +50,11 @@ In an owned assistant room, send the usual provider, model and prompt to `POST /
 | POST | `/proposals/:message/disposition` | Existing reject/restore operation. Applied proposals return 409. |
 
 The server validates selected paths and file content, stages the complete change in an isolated Git worktree, then advances the selected development state in one fast-forward. Stable stays separate. Rejected, stale, conflicting and already-pending changes cannot mutate the state. A lost response can be retried with the same base revision. Git reachability recovers a pending receipt after an interruption. Only one successful application appears in the shared project timeline. Fetch the new state revision to refresh preview and analysis. Rename destinations must be free, and a batch may touch each path only once. The existing single-file draft and Studio workflow remain available.
+
+## Batch 01 named-test Intent Contracts
+
+A project maintainer can `POST /api/projects/:project/integrations/:report/test-intents` with `{ candidate, requirement: { file, name, whenChanged? }, confirm: true }`. Both file and name are exact matches against the structured runner. The optional changed path limits applicability to that file. Organization owners can configure reusable `tests` on `PUT /api/organizations/:org/intent-policy` alongside `paths`, expected `version` and `confirm: true`. Omitting `tests` preserves prior requirements. An explicit empty list removes them.
+
+The candidate checks and Passport responses expose optional `testIntents` with results and a fingerprint. Review Queue exposes the count of blocked test requirements. Approval submits the fingerprint from the displayed evidence as `testIntentFingerprint`. Read the latest result before retrying a 409. The server independently re-evaluates the exact candidate and active policy. An old fingerprint, missing report, skipped test, failed test, duplicate match or incomplete passing report cannot satisfy an applicable contract. Approved Passports retain the evidence reference used for approval.
+
+This checks the approved test profile’s result. Repositories control their test source. Use file-preservation contracts when particular existing test sources must remain unchanged.

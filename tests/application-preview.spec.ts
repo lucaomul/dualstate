@@ -113,3 +113,22 @@ test('compares frozen state applications and opens a real combined preview', asy
   expect(passport.freshness).toBe('stale');
   expect(passport.stable.current).toBe(project.stable);
 });
+
+test('a maintainer records a named Intent Contract and sees approval blocked until there is evidence', async ({ page }) => {
+  const project = await (await page.request.post('/api/projects', { data: { name: 'Intent Contract browser fixture' } })).json();
+  const base = '/api/projects/' + project.id;
+  const state = await (await page.request.post(base + '/states', { data: { name: 'Website', owner: 'Jo' } })).json();
+  const saved = await page.request.put(base + '/states/' + state.id + '/file', { data: {
+    path: 'index.html', revision: state.head, content: '<h1>Review me</h1>',
+  } });
+  expect(saved.ok()).toBe(true);
+  const report = await (await page.request.post(base + '/integrations', { data: { states: [state.id] } })).json();
+  await page.goto('/#integration?project=' + project.id + '&report=' + report.id);
+  await page.getByText('Require a named test', { exact: true }).click();
+  await page.getByLabel('Test file').fill('tests/website.test.mjs');
+  await page.getByLabel('Exact test name').fill('renders its heading');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Add required test' }).click();
+  await expect(page.getByRole('region', { name: 'Required test evidence' })).toContainText('renders its heading · unavailable');
+  await expect(page.getByRole('button', { name: 'Approve and update stable' })).toBeDisabled();
+});

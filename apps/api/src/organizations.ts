@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { OrganizationChannels } from './org-channels.ts';
 import { InputError, sourcePath } from './git.ts';
-import type { OrganizationIntentPolicy } from '../../../packages/shared/src/intent-policy.ts';
+import type { OrganizationIntentPolicy, TestIntent } from '../../../packages/shared/src/intent-policy.ts';
 import type { ProjectRole } from '../../../packages/shared/src/index.ts';
 
 type Actor = { id: string; name: string };
@@ -54,6 +54,8 @@ export class Organizations {
           FROM team_grants g JOIN team_people p ON p.org=g.org AND p.team=g.team
         ) GROUP BY project,member;
     `);
+    if (!db.prepare('PRAGMA table_info(org_intent_versions)').all().some(column => column.name === 'tests'))
+      db.exec("ALTER TABLE org_intent_versions ADD COLUMN tests TEXT NOT NULL DEFAULT '[]'");
     this.channels = new OrganizationChannels(db);
   }
   private one(sql: string, ...args: string[]) {
@@ -130,10 +132,12 @@ export class Organizations {
       .all(org).map(row => ({ version: Number(row.version), requirePeerReview: Boolean(row.peer), actor: String(row.actor), at: Number(row.at) }));
   }
   intentPolicy(org: string): OrganizationIntentPolicy {
-    const row = this.one('SELECT version,paths FROM org_intent_versions WHERE org=? ORDER BY version DESC LIMIT 1', org);
-    return row ? { version: Number(row.version), paths: JSON.parse(String(row.paths)) as string[] } : { version: 0, paths: [] };
+    const row = this.one('SELECT version,paths,tests FROM org_intent_versions WHERE org=? ORDER BY version DESC LIMIT 1', org);
+    if (!row) return { version: 0, paths: [] };
+    const tests = JSON.parse(String(row.tests)) as TestIntent[];
+    return { version: Number(row.version), paths: JSON.parse(String(row.paths)) as string[], ...(tests.length && { tests }) };
   }
-  setIntentPolicy(org: string, actor: string, expected: number, input: string[]) {
+  setIntentPolicy(org: string, actor: string, expected: number, input: string[], inputTests?: TestIntent[]) {
     this.requireMember(org, actor);
     this.owner(org, actor);
     const paths = input.map(sourcePath).sort();
@@ -143,11 +147,16 @@ export class Organizations {
       const current = this.intentPolicy(org);
       if (current.version !== expected) throw new InputError('The organization Intent Contracts changed. Refresh first.', 409);
       const serialized = JSON.stringify(paths);
-      if (serialized === JSON.stringify(current.paths)) return current;
+      const tests = inputTests ?? current.tests ?? [];
+      if (new Set(tests.map(test => JSON.stringify([test.file, test.name, test.whenChanged]))).size !== tests.length)
+        throw new InputError('Enter each test requirement once', 422);
+      const serializedTests = JSON.stringify(tests);
+      if (serialized === JSON.stringify(current.paths) && serializedTests === JSON.stringify(current.tests ?? [])) return current;
       const version = current.version + 1;
-      this.db.prepare('INSERT INTO org_intent_versions VALUES (?,?,?,?,?)').run(org, version, serialized, actor, Date.now());
+      this.db.prepare('INSERT INTO org_intent_versions(org,version,paths,actor,at,tests) VALUES (?,?,?,?,?,?)')
+        .run(org, version, serialized, actor, Date.now(), serializedTests);
       this.db.prepare('DELETE FROM org_intent_versions WHERE org=? AND version<=?').run(org, version - 100);
-      return { version, paths };
+      return { version, paths, ...(tests.length && { tests }) };
     });
   }
   delegate(org: string, actor: string, enabled: boolean) {

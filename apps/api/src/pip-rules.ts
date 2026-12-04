@@ -1,3 +1,4 @@
+import type { TestIntentEvidence } from '../../../packages/shared/src/intent-policy.ts';
 import { createHash } from 'node:crypto';
 import type { CandidateCheck, Impact, Integration, Project } from '../../../packages/shared/src/index.ts';
 import type { PipEvidence, PipFinding, PipMilestone, PipRule, PipTask } from '../../../packages/shared/src/pip.ts';
@@ -21,10 +22,10 @@ export const pipRules: Record<PipRule, { id: string; version: number; input: str
 const order = { blocker: 0, warning: 1, suggestion: 2, info: 3 };
 type Input = { project: Project; observedAt: string; reports: ReadonlyMap<string, Impact>; integrations: Integration[];
   checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome' | 'evidence'>>; checksRequired: boolean;
-  peerReview?: ReadonlyMap<string, 'changes_requested' | 'needs_reviewer'>; organizationIntents?: ReadonlyMap<string, string[]>;
+  peerReview?: ReadonlyMap<string, 'changes_requested' | 'needs_reviewer'>; organizationIntents?: ReadonlyMap<string, string[]>; testIntents?: ReadonlyMap<string, TestIntentEvidence>;
   tasks: PipTask[]; milestone?: PipMilestone };
 
-export function evaluatePip({ project, observedAt, reports, integrations, checks, checksRequired, peerReview, organizationIntents, tasks, milestone }: Input) {
+export function evaluatePip({ project, observedAt, reports, integrations, checks, checksRequired, peerReview, organizationIntents, testIntents, tasks, milestone }: Input) {
   const findings: PipFinding[] = [];
   function evidence(source: PipEvidence['source'], entity: string, label: string, revision?: string, paths?: string[], state?: string): PipEvidence {
     return { source, project: project.id, entity, label, revision, paths, state, observedAt, status: 'verified' };
@@ -116,6 +117,15 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
     if (violated.length) add('intent', [report.id, report.candidate, violated], {
       severity: 'blocker', conclusion: 'The candidate changed a file required to remain identical to stable.',
       action, evidence: [evidence('integration', report.id, 'File preservation requirement', report.candidate!, violated)],
+    });
+    const testContract = testIntents?.get(report.id);
+    const blockedTests = testContract?.results.filter(result => result.status !== 'passed') ?? [];
+    if (testContract && blockedTests.length) add('intent', [report.id, testContract.fingerprint], {
+      severity: 'blocker',
+      conclusion: blockedTests.length + ' required ' + (blockedTests.length === 1 ? 'test lacks' : 'tests lack') + ' passing evidence for this candidate.',
+      action,
+      evidence: blockedTests.slice(0, 8).map(result => evidence('integration', report.id,
+        result.requirement.name + ' · ' + result.status, testContract.revision, [result.requirement.file])),
     });
     const check = checks.get(report.id);
     if (report.candidate && check?.revision === report.candidate && check.status === 'failed') {

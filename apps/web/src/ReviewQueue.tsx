@@ -55,6 +55,7 @@ export function ReviewQueue({project, identity, open}: {
         <div><strong>{label(item)}</strong><small>{item.states.map(ref => project.states.find(s => s.id === ref.id)?.name ?? ref.head.slice(0,8)).join(' · ')}</small>
           <small>{item.candidate ? 'Candidate ' + item.candidate.slice(0,8) : 'Base ' + item.stable.slice(0,8)}</small>
           {item.validation && <small>{validationLabels[item.validation]}</small>}
+          {Boolean(item.blockingTestIntents) && <small>{item.blockingTestIntents} required tests need passing evidence</small>}
         </div>
         <button onClick={() => open(item.id, item.conflicts > 0)}>Open review</button>
       </div>)}

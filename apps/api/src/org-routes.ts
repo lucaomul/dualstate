@@ -1,3 +1,4 @@
+import { testIntentSchema } from './test-intents.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { WorkspaceMembers } from './access.ts';
@@ -89,8 +90,8 @@ export function organizationRoutes(
   api.put(intentPolicy, routeOptions, req => {
     const { org } = orgParams.parse(req.params);
     const input = z.object({ version: z.number().int().nonnegative().safe(),
-      paths: z.array(z.string().trim().min(1).max(240)).max(16), confirm: z.literal(true) }).strict().parse(req.body);
-    const result = orgs.setIntentPolicy(org, identity(req).id, input.version, input.paths);
+      paths: z.array(z.string().trim().min(1).max(240)).max(16), tests: z.array(testIntentSchema).max(16).optional(), confirm: z.literal(true) }).strict().parse(req.body);
+    const result = orgs.setIntentPolicy(org, identity(req).id, input.version, input.paths, input.tests);
     if (result.version !== input.version) policyChanged(org);
     return result;
   });

@@ -34,3 +34,11 @@ The local reference client exercises the development workflow with signed identi
 Integrate the production frontend after the backend requirements are complete. Verify ownership and evidence routes, private Builder conversations, source and preview selection, review and Pip actions, and GitHub publication against the same revisions in both clients. The remote inspected for this milestone did not contain Shay’s separate frontend. [Typed contract](FRONTEND_BACKEND_CONTRACT.md) [Integration handoff](SHAY_INTEGRATION_HANDOFF.md)
 
 Batch 01 added structured pass, fail and skip evidence for the approved isolated Node test profile. Other test frameworks, downloadable build outputs and independent attestations require separate runner profiles and policy.
+
+## Batch 01 boundaries
+
+- Structured candidate check artifacts currently cover the trusted Node test reporter profile. Build logs, additional test frameworks and independently attested results remain separate work.
+- The Vue 3 single-file component profile runs in the isolated browser. Additional frameworks, external package installation and Vue HMR remain unsupported.
+- Multiple gateway instances share one durable Git writer. Active-active writers, shared replayable event delivery and automatic cross-host failover still require a distributed storage and recovery design.
+- Signed Stripe reconciliation enforces configured seat counts and Builder limits locally. Live Stripe test-mode quantity changes and checkout, portal and cancellation verification still require staging credentials. Additional CPU, storage and provider cost metering remain open.
+- Named-test Intent Contracts are enforced for complete structured evidence. Contracts for other assertions need their own deterministic evidence adapters.

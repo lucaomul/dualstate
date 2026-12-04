@@ -289,6 +289,21 @@ export class CandidateChecks {
     return { sha: String(row.sha), data };
   }
 
+  testEvidence(project: string, report: string, revision: string) {
+    const check = this.status(project, report).check;
+    const ref = check?.evidence?.artifact;
+    if (!ref || check.revision !== revision) return;
+    try {
+      const result = this.artifact(project, report, ref.id);
+      if (result.sha !== ref.sha256) return;
+      const document = JSON.parse(result.data) as CheckArtifact;
+      if (document.check === check.id && document.profile === check.profile &&
+          document.archiveSha256 === check.evidence?.archiveSha256) return { document, ref };
+    } catch (issue) {
+      if (!(issue instanceof InputError)) throw issue;
+    }
+  }
+
   approvalEvidence(project: string, report: string, revision: string): ApprovalCheckEvidence {
     const row = this.profile ? this.find(project, report, this.profile) : undefined;
     const run = row?.revision === revision ? publicCheck(row) : null;

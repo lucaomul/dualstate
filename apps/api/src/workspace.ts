@@ -19,7 +19,7 @@ import { remoteSource, validateRemoteTree } from './remote.ts';
 import { collectBuilderContext, reviewBuilderChanges } from './builder-changes.ts';
 import type { BuilderChange, BuilderReceipt } from '../../../packages/shared/src/builder.ts';
 import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
-import type { OrganizationIntentEvidence } from '../../../packages/shared/src/intent-policy.ts';
+import type { OrganizationIntentEvidence, TestIntent } from '../../../packages/shared/src/intent-policy.ts';
 import { inspectOrganizationIntents, type ActiveIntentPolicy } from './intent-evidence.ts';
 import type { GitHubApp } from './github.ts';
 import { delta, fetchRemote, pushReview, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
@@ -1583,8 +1583,27 @@ export class Workspace {
     });
   }
 
+  async addTestIntent(project: string, id: string, revision: string, requirement: TestIntent, authorize: () => void) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      if (report.approved || report.approvalIntent || report.candidate !== revision)
+        throw new InputError('Select an open candidate at this revision', 409);
+      await this.requireCurrentInputs(project, report);
+      if (await this.head(this.repo(project), 'main') !== report.stable)
+        throw new InputError('Stable has advanced. Create a fresh preview.', 409);
+      authorize();
+      const current = this.integration(project, id);
+      const tests = current.testIntents ?? [];
+      if (tests.length >= 16) throw new InputError('Candidate test requirement limit reached', 429);
+      if (tests.some(test => test.file === requirement.file && test.name === requirement.name && test.whenChanged === requirement.whenChanged))
+        throw new InputError('This test requirement already exists', 409);
+      current.testIntents = [...tests, requirement];
+      return this.update(project, current);
+    });
+  }
+
   async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'],
-    verifyApproval?: () => ApprovalCheckEvidence,
+    verifyApproval?: (report: Integration) => ApprovalCheckEvidence,
     verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined,
     intentPolicy?: () => ActiveIntentPolicy | undefined) {
     return this.mutation(project, async () => {
@@ -1610,8 +1629,8 @@ export class Workspace {
           throw new InputError('Organization Intent Contracts changed. Review the current policy first.', 409);
         if (intents?.files.some(file => file.status === 'changed'))
           throw new InputError('The candidate changes an organization-protected file. Review the Intent Contracts.', 409);
-        const checkEvidence = verifyApproval?.();
         const latest = this.integration(project, id);
+        const checkEvidence = verifyApproval?.(latest);
         const peer = verifyReview?.(latest);
         latest.approvalReview = peer?.review;
         latest.approvalChecks = checkEvidence;

@@ -1,3 +1,5 @@
+import { evaluateTestIntents, testIntentSchema } from './test-intents.ts';
+import type { TestIntentEvidence, TestIntentResult } from '../../../packages/shared/src/intent-policy.ts';
 import { testReportSchema } from './check-artifact.ts';
 import {evidenceFingerprint} from './publication-receipts.ts';
 import {featureMapRoutes} from './feature-map-routes.ts';
@@ -268,7 +270,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const role = project && Object.hasOwn(access.roles, project) ? access.roles[project] : undefined;
     if (!role) throw new InputError(project ? 'Project not found' : 'Workspace administrator access required', project ? 404 : 403);
     const minimum = request.method === 'GET' || request.method === 'HEAD' || route === presenceRoute || route === pipResponseRoute || config.readerPreference ? 'reader'
-      : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review' || route === integrationsRoute + '/:report/intents') ? 'maintainer' : 'contributor';
+      : (route === integrationsRoute + '/:report/approve' || route === integrationsRoute + '/:report/review' || route === integrationsRoute + '/:report/intents' || route === integrationsRoute + '/:report/test-intents') ? 'maintainer' : 'contributor';
     if (rolePower[role] < rolePower[minimum]) throw new InputError('Your project role cannot perform this action', 403);
   });
   function scheduleAnalysis(project: string, state: string) {
@@ -875,6 +877,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
         if (paths?.length) organizationIntents.set(candidate.id, paths);
       }
     }
+    const testIntents = new Map(integrations.flatMap(candidate => {
+      if (candidate.approved) return [];
+      const evidence = candidateTestIntents(projectId, candidate);
+      return evidence ? [[candidate.id, evidence] as const] : [];
+    }));
     const pendingPeerReviews = new Map<string, 'changes_requested' | 'needs_reviewer'>();
     if (requiredPeerPolicy(projectId)) {
       const maintainers = members.projectMaintainers(projectId);
@@ -887,7 +894,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const tasks = pip.tasks(projectId);
     const milestones = pip.milestones(projectId);
     const findings = evaluatePip({ project, observedAt: new Date().toISOString(), reports, integrations,
-      checks: results, checksRequired: options.runner?.required === true, peerReview: pendingPeerReviews, organizationIntents, tasks, milestone: milestones.find(item => item.status === 'active') });
+      checks: results, checksRequired: options.runner?.required === true, peerReview: pendingPeerReviews, organizationIntents, testIntents, tasks, milestone: milestones.find(item => item.status === 'active') });
     const dispositions = pip.dispositions(projectId, actor);
     return { findings: findings.map(finding => ({ ...finding, disposition: dispositions.get(finding.id) })),
       tasks, milestones, history: pip.history(projectId, actor), people: [adminActor, ...members.projectPeople(projectId)], activity: timeline.list(projectId),
@@ -994,6 +1001,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
       if (!item.candidate) item.validation = 'no_candidate';
       else if (!profile) item.validation = 'unavailable';
       else item.validation = run?.revision === item.candidate ? run.status : 'not_requested';
+      if (item.candidate) {
+        const evidence = candidateTestIntents(project, workspace.integrationReport(project, item.id));
+        if (evidence) item.blockingTestIntents = evidence.results.filter(result => result.status !== 'passed').length;
+      }
     }
     return page;
   });
@@ -1012,7 +1023,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const check = passport.merge.revision && status.check?.revision === passport.merge.revision ? status.check : null;
     const availability = !passport.merge.revision ? 'no_candidate' : !status.configured ? 'unavailable' : check ? 'recorded' : 'not_requested';
     if (download === '1') reply.header('Content-Disposition', 'attachment; filename="dualstate-passport-' + report + '.json"');
-    return { ...passport, ...(organizationIntents && { organizationIntents }), checks: { ...status, check, availability } };
+    const testIntents = passport.approval.approved ? passport.approval.checkEvidence?.testIntents
+      : candidateTestIntents(project, workspace.integrationReport(project, report));
+    return { ...passport, ...(testIntents && { testIntents }), ...(organizationIntents && { organizationIntents }), checks: { ...status, check, availability } };
   });
   api.post('/api/projects/:project/integrations', request => {
     const { project } = projectParams.parse(request.params);
@@ -1056,12 +1069,29 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const organization = members.organizations.projectOrganization(project);
     return organization ? { organization, ...members.organizations.intentPolicy(organization) } : undefined;
   }
+  function candidateTestIntents(project: string, report: Integration): TestIntentEvidence | undefined {
+    if (!report.candidate) return;
+    const policy = organizationIntentPolicy(project);
+    if (!report.testIntents?.length && !policy?.tests?.length) return;
+    const changed = new Set(report.impact?.changed ?? []);
+    const requirements: Pick<TestIntentResult, 'scope' | 'policyVersion' | 'requirement'>[] = [
+      ...(report.testIntents ?? []).map(requirement => ({ scope: 'candidate' as const, requirement })),
+      ...(policy?.tests ?? []).map(requirement => ({ scope: 'organization' as const, requirement, policyVersion: policy?.version })),
+    ];
+    const results = evaluateTestIntents(report.candidate, requirements.filter(({ requirement }) =>
+      !requirement.whenChanged || changed.has(requirement.whenChanged)), checks.testEvidence(project, report.id, report.candidate));
+    const fingerprint = createHash('sha256').update(JSON.stringify([report.id, report.candidate, policy?.version, requirements, results])).digest('hex');
+    return { revision: report.candidate, fingerprint, results };
+  }
   api.get('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
     const candidate = workspace.integrationReport(project, report);
     const organizationIntents = await workspace.organizationIntentEvidence(project, report, organizationIntentPolicy(project));
     requireCurrentRole(request, project, 'reader');
-    const status = { ...checks.status(project, report), ...(organizationIntents && { organizationIntents }) };
+    const testIntents = candidate.approved ? (await workspace.passport(project, report)).approval.checkEvidence?.testIntents
+      : candidateTestIntents(project, candidate);
+    requireCurrentRole(request, project, 'reader');
+    const status = { ...checks.status(project, report), ...(organizationIntents && { organizationIntents }), ...(testIntents && { testIntents }) };
     const policy = requiredPeerPolicy(project);
     if (!policy || candidate.approved) return status;
     const review = peerReview(candidate, request.access!.actor.id, members.projectMaintainers(project));
@@ -1159,6 +1189,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.addPathIntent(project, report, body.candidate, body.path, body.description, request.access!.actor,
       () => requireCurrentRole(request, project, 'maintainer'));
   });
+  api.post(integrationsRoute + '/:report/test-intents', request => {
+    const { project, report } = reportParams.parse(request.params);
+    const { candidate, requirement } = z.object({ candidate: revision, requirement: testIntentSchema, confirm: z.literal(true) }).strict().parse(request.body);
+    return workspace.addTestIntent(project, report, candidate, requirement, () => requireCurrentRole(request, project, 'maintainer'));
+  });
   api.post(integrationsRoute + '/:report/review', request => {
     const { project, report } = reportParams.parse(request.params);
     const body = z.object({ candidate: revision, decision: z.enum(['looks_good', 'needs_changes']) }).parse(request.body);
@@ -1167,10 +1202,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.post('/api/projects/:project/integrations/:report/approve', request => {
     const { project, report } = reportParams.parse(request.params);
-    const { candidate } = z.object({ candidate: revision }).parse(request.body);
-    return workspace.approve(project, report, candidate, request.access!.actor, () => {
+    const { candidate, testIntentFingerprint } = z.object({ candidate: revision,
+      testIntentFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional() }).parse(request.body);
+    return workspace.approve(project, report, candidate, request.access!.actor, current => {
       requireCurrentRole(request, project, 'maintainer');
-      return checks.approvalEvidence(project, report, candidate);
+      const testIntents = candidateTestIntents(project, current);
+      if (testIntents?.fingerprint !== testIntentFingerprint)
+        throw new InputError('Test Intent Contracts changed. Review the current evidence before approval.', 409);
+      if (testIntents?.results.some(result => result.status !== 'passed'))
+        throw new InputError('A test Intent Contract lacks passing candidate evidence.', 409);
+      return { ...checks.approvalEvidence(project, report, candidate), ...(testIntents && { testIntents }) };
     }, current => {
       const policy = requiredPeerPolicy(project);
       if (!policy) return;

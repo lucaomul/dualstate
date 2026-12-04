@@ -275,3 +275,11 @@ The isolated team run on the runner checkpoint passed with two signed clients, a
 The pre-change Vitest baseline passed 124 tests across 34 files. Five focused check and Pip tests passed after the change, including reader scoping, digest verification, stale revision rejection and partial evidence retention. The structured runner smoke executed real Node tests in offline gVisor and verified pass, fail and skip results, a revision-bound artifact and replay-safe result delivery.
 
 Batch 01 Vue smoke ran a real Vue single-file component in offline gVisor Chromium, clicked its reactive counter, loaded a newly committed revision, stopped the session and rejected a missing entry point. The Vue image used a locked operator-installed toolchain and the existing broker limits.
+
+## Batch 01 coordination, entitlements and test contracts
+
+The gateway tests use two listening HTTP instances and a real Git-backed writer. They cover same-revision contention, streamed project updates, revocation from the other instance and recovery on the same writer volume. Separate SQLite connections share runner claim and heartbeat state and reject the stale lease after expiry.
+
+Billing tests use a controlled Stripe protocol endpoint with signed delivery. They cover simultaneous seat admissions, transactional invitation consumption, quantity reconciliation, duplicate delivery, cancellation and Builder reservation rollback. The fixture does not establish a live Stripe integration.
+
+Intent Contract tests cover unauthorized and stale policy edits, duplicate rules and test matches, changed-path applicability, skipped and incomplete evidence, stale approval fingerprints and exact approval receipts. The structured runner smoke verifies both failure and successful approval with actual Node results in gVisor.

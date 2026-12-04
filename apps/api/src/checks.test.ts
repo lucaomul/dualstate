@@ -40,7 +40,7 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     });
     const report = await ok<Integration>('POST', base + '/integrations', { states: [state.id] });
     const endpoint = base + '/integrations/' + report.id;
-    const approve = () => inject('POST', endpoint + '/approve', { candidate: report.candidate });
+    const approve = (testIntentFingerprint?: string) => inject('POST', endpoint + '/approve', { candidate: report.candidate, testIntentFingerprint });
     const passport = () => ok<IntegrationPassport>('GET', endpoint + '/passport');
     const queue = () => ok<{ items: { id: string; validation?: string }[] }>('GET', base + '/review-queue');
     expect((await passport())).toMatchObject({ freshness: 'current', createdAt: expect.any(String),
@@ -48,6 +48,16 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
       merge: { status: 'candidate', revision: report.candidate }, changedFiles: ['src/math.ts'],
       approval: { approved: false, decision: null, checkEvidence: null } });
     expect((await approve()).statusCode).toBe(409);
+    const requirement = { file: 'tests/math.test.mjs', name: 'adds', whenChanged: 'src/math.ts' };
+    const reader = await ok<{ token: string }>('POST', base + '/members', { name: 'Reader', role: 'reader' });
+    const data = { candidate: report.candidate, requirement, confirm: true };
+    expect((await inject('POST', endpoint + '/test-intents', data, { authorization: 'Bearer ' + reader.token })).statusCode).toBe(403);
+    expect((await inject('POST', endpoint + '/test-intents', { ...data, candidate: state.head })).statusCode).toBe(409);
+    await ok('POST', endpoint + '/test-intents', data);
+    expect((await inject('POST', endpoint + '/test-intents', data)).statusCode).toBe(409);
+    const pendingIntent = (await passport()).testIntents;
+    expect(pendingIntent?.results).toMatchObject([{ status: 'unavailable' }]);
+
     expect((await inject('POST', '/runner/claim', { profile })).statusCode).toBe(401);
     expect((await inject('GET', '/projects', undefined, runnerHeaders)).statusCode).toBe(403);
     expect((await inject('POST', endpoint + '/checks', undefined, runnerHeaders)).statusCode).toBe(403);
@@ -95,6 +105,13 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect(artifact.json()).toMatchObject({revision: report.candidate, attempt: 1, profile,
       output: 'Bearer [redacted]', tests: [{name:'adds',status:'failed',error:'expected 4'}]});
     expect((await inject('GET', artifactPath, undefined, runnerHeaders)).statusCode).toBe(403);
+    const failedIntent = (await passport()).testIntents!;
+    expect(failedIntent.results).toMatchObject([{ status: 'failed', artifact: { id: queued.id } }]);
+    expect((await approve(failedIntent.fingerprint)).statusCode).toBe(409);
+    expect((await queue()).items).toMatchObject([{ id: report.id, blockingTestIntents: 1 }]);
+    const intentFinding = (await ok<PipSnapshot>('GET', base + '/pip')).findings.find(item => item.rule === 'intent');
+    expect(intentFinding).toMatchObject({ severity: 'blocker', evidence: [{ revision: report.candidate, paths: ['tests/math.test.mjs'] }] });
+
 
     expect(await ok('POST', workerEndpoint + '/result', failedResult, leased)).toEqual({ accepted: true });
     expect((await inject('POST', workerEndpoint + '/result', { ...failedResult, sandboxMs: 138 }, leased)).statusCode).toBe(409);
@@ -121,10 +138,15 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     const retryHeaders = { ...runnerHeaders, 'x-dualstate-lease': again.job.lease };
     const againArchive = await inject('GET', retryEndpoint + '/archive', undefined, retryHeaders);
     expect(againArchive.headers['x-content-sha256']).toBe(sha);
-    await ok('POST', retryEndpoint + '/result', { outcome: 'passed', revision: report.candidate, checksum: sha }, retryHeaders);
+    await ok('POST', retryEndpoint + '/result', { outcome: 'passed', revision: report.candidate, checksum: sha,
+      testReport: { complete: true, output: '', tests: [{ file: requirement.file, name: requirement.name, line: 2, status: 'passed', durationMs: 8 }] },
+    }, retryHeaders);
     expect((await inject('POST', retryEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, retryHeaders)).statusCode).toBe(409);
     expect((await queue()).items).toMatchObject([{id:report.id,validation:'passed'}]);
-    expect((await approve()).statusCode).toBe(200);
+    const passedIntent = (await passport()).testIntents!;
+    expect(passedIntent.results).toMatchObject([{ status: 'passed', artifact: { id: retry.id } }]);
+    expect((await approve(failedIntent.fingerprint)).statusCode).toBe(409);
+    expect((await approve(passedIntent.fingerprint)).statusCode).toBe(200);
     expect((await queue()).items).toEqual([]);
     expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
     expect((await passport())).toMatchObject({ freshness: 'integrated',

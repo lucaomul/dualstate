@@ -190,10 +190,12 @@ export function App() {
   });
   const peerReview = checkStatus.data?.peerReview?.status;
   const organizationIntents = checkStatus.data?.organizationIntents;
+  const testIntents = checkStatus.data?.testIntents;
   const checksPassed = checkStatus.data?.check?.status === 'passed';
   const canApprove = Boolean(canIntegrate && integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
     !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') &&
-    !organizationIntents?.files.some(file => file.status === 'changed') && !stale && (page !== 'Integration Sandbox' ||
+    !organizationIntents?.files.some(file => file.status === 'changed') &&
+    !testIntents?.results.some(result => result.status !== 'passed') && !stale && (page !== 'Integration Sandbox' ||
       (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed) && (!peerReview || peerReview === 'ready'))));
   const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
   const quickFiles = useQuery({ queryKey: ['quick-files', tokenEpoch, project?.id, quickBranch, state?.head, project?.stable],
@@ -744,6 +746,37 @@ export function App() {
           {integration.approval && <p>Approved by <strong>{integration.approval.actor.name}</strong> · <time dateTime={integration.approval.at}>
             {new Date(integration.approval.at).toLocaleString()}</time></p>}
           {integration.previousReport && <button className="link" onClick={() => selectReport(integration.previousReport!)}>Open previous report</button>}
+          {page === 'Integration Sandbox' && integration.candidate && <>
+            {testIntents?.results.length ? <section className="stack" aria-label="Required test evidence">
+              <strong>Required tests</strong>
+              <ul>{testIntents.results.map(({ requirement, status, scope }, index) => <li key={index}>
+                <code>{requirement.file}</code> · {requirement.name} · {status} ({scope})
+              </li>)}</ul>
+            </section> : null}
+            {canIntegrate && !stale && !integration.approved && <details>
+              <summary>Require a named test</summary>
+              <form className="form" onSubmit={event => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const fields = new FormData(form);
+                if (!window.confirm('Require passing evidence for this exact test before approval?')) return;
+                void action('Saving required test…', async () => {
+                  await api(base + '/integrations/' + integration.id + '/test-intents', 'POST', {
+                    candidate: integration.candidate,
+                    requirement: { file: String(fields.get('file')), name: String(fields.get('name')) },
+                    confirm: true,
+                  });
+                  form.reset();
+                  await refresh();
+                  await checkStatus.refetch();
+                });
+              }}>
+                <label>Test file<input name="file" placeholder="tests/example.test.mjs" required maxLength={240} /></label>
+                <label>Exact test name<input name="name" required maxLength={180} /></label>
+                <button>Add required test</button>
+              </form>
+            </details>}
+          </>}
           {page === 'Integration Sandbox' && integration.candidate &&
             <CandidateChecks artifactBase={base + '/integrations/' + integration.id + '/check-artifacts'} data={checkStatus.data} loading={checkStatus.isPending} error={checkStatus.error?.message}
               disabled={Boolean(busy || stale || integration.approved || !canEdit)} cancelDisabled={Boolean(busy || !canEdit)} cancel={() => void action('Cancelling isolated checks…', async () => {
@@ -808,7 +841,7 @@ export function App() {
         setApprovalId('');
         if (!canApprove) return;
         void action('Approving candidate…', async () => {
-          await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate });
+          await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate, testIntentFingerprint: testIntents?.fingerprint });
           await refresh();
           await client.invalidateQueries({ queryKey: ['approvals'] });
         });

@@ -519,11 +519,23 @@ it('applies versioned organization file preservation to every candidate and reta
     expect(warning).toMatchObject({ severity: 'blocker', evidence: [{ paths: ['contract.txt'], revision: altered.revision }] });
     await call(peer, 'POST', altered.url + '/approve', { candidate: altered.revision }, 409);
     expect((await call(peer, 'GET', base)).stable).toBe(bootstrap.revision);
+    const namedTest = { file: 'tests/docs.test.mjs', name: 'checks docs', whenChanged: 'docs.txt' };
+    const testPolicy = { ...policy, version: 1, tests: [namedTest] };
+    await call(peer, 'PUT', endpoint, testPolicy, 403);
+    await call(owner, 'PUT', endpoint, { ...testPolicy, tests: [namedTest, namedTest] }, 422);
+    expect(await call(owner, 'PUT', endpoint, testPolicy)).toMatchObject({ version: 2, tests: [namedTest] });
+    await call(owner, 'PUT', endpoint, testPolicy, 409);
+    expect((await call(peer, 'GET', altered.url + '/checks')).testIntents.results).toEqual([]);
+    const current = (await call(peer, 'GET', safe.url + '/passport')).testIntents;
+    expect(current).toMatchObject({ revision: safe.revision, results: [{ scope: 'organization', policyVersion: 2, status: 'unavailable' }] });
+    await call(peer, 'POST', safe.url + '/approve', { candidate: safe.revision, testIntentFingerprint: current.fingerprint }, 409);
+    expect(await call(owner, 'PUT', endpoint, { ...testPolicy, version: 2, tests: [] })).toMatchObject({ version: 3 });
+    await call(peer, 'POST', safe.url + '/approve', { candidate: safe.revision, testIntentFingerprint: current.fingerprint }, 409);
     await call(peer, 'POST', safe.url + '/approve', { candidate: safe.revision });
-    await call(owner, 'PUT', endpoint, { ...policy, version: 1, paths: [] });
+    await call(owner, 'PUT', endpoint, { ...policy, version: 3, paths: [] });
     await f.restart();
     expect((await call(peer, 'GET', safe.url + '/passport')).organizationIntents).toMatchObject({
-      version: 1, base: bootstrap.revision, candidate: safe.revision,
+      version: 3, base: bootstrap.revision, candidate: safe.revision,
       files: [{ path: 'absent.txt', status: 'absent_from_base' }, { path: 'contract.txt', status: 'preserved' }],
     });
   } finally { await f.close(); }

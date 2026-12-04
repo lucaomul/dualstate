@@ -99,7 +99,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 test('sandbox contract', async () => { await import('../sandbox.mjs'); console.log('fixture output'); });
 test('skipped fixture', { skip: true }, () => {});
-test('candidate expectation', () => assert.equal(${shouldPass}, true, 'fixture failure'));
+test('candidate expectation', () => assert.equal(${outcome !== 'test'}, true, 'fixture failure'));
+${outcome === 'timeout' || outcome === 'cancelled' ? "test('long fixture', () => new Promise(resolve => setTimeout(resolve, 190_000)));" : ''}
 ` }] : []),
     ] });
     const base = '/projects/' + project.id;
@@ -109,6 +110,11 @@ test('candidate expectation', () => assert.equal(${shouldPass}, true, 'fixture f
     });
     const candidate = await call(base + '/integrations', 'POST', { states: [state.id] });
     const report = base + '/integrations/' + candidate.id;
+    if (structured) await call(report + '/test-intents', 'POST', {
+      candidate: candidate.candidate, confirm: true,
+      requirement: { file: 'test/workspace.test.mjs', name: 'candidate expectation', whenChanged: 'README.md' },
+    });
+
     await call(report + '/approve', 'POST', { candidate: candidate.candidate }, 409);
     await call(report + '/checks', 'POST');
     const baseline = outcome === 'cancelled'
@@ -144,7 +150,11 @@ test('candidate expectation', () => assert.equal(${shouldPass}, true, 'fixture f
       assert.ok(check.evidence.sandboxMs > 0);
       assert.equal(check.evidence.stages.at(-1).status, shouldPass ? 'passed' : outcome === 'timeout' ? 'unknown' : 'failed');
     }
-    if (structured) {
+    if (structured && outcome === 'timeout') {
+      assert.equal(check.evidence.artifact.complete, false);
+      assert.ok(check.evidence.artifact.counts.passed > 0);
+    }
+    if (structured && (shouldPass || outcome === 'test')) {
       assert.equal(check.evidence.artifact.complete, true);
       assert.deepEqual(check.evidence.artifact.counts, { passed: shouldPass ? 2 : 1, failed: shouldPass ? 0 : 1, skipped: 1 });
       const evidence = await fetch(origin + '/api' + report + '/check-artifacts/' + check.id,
@@ -162,7 +172,12 @@ test('candidate expectation', () => assert.equal(${shouldPass}, true, 'fixture f
       assert.equal(finding?.severity, 'blocker');
       assert.equal(finding.evidence.find(item => item.source === 'checks')?.revision, candidate.candidate);
     } else assert.equal(finding, undefined);
-    await call(report + '/approve', 'POST', { candidate: candidate.candidate }, shouldPass ? 200 : 409);
+    const testIntent = structured ? (await call(report + '/passport')).testIntents : undefined;
+    if (structured) {
+      assert.equal(testIntent.results[0].status, shouldPass ? 'passed' : outcome === 'test' ? 'failed' : 'unavailable');
+      if (outcome !== 'cancelled') assert.equal(testIntent.results[0].artifact.id, check.id);
+    }
+    await call(report + '/approve', 'POST', { candidate: candidate.candidate, testIntentFingerprint: testIntent?.fingerprint }, shouldPass ? 200 : 409);
     if (shouldPass) assert.equal((await call(base + '/pip')).findings.some(item => item.rule === 'integrated'), true);
     assert.equal((await call(base)).stable, shouldPass ? candidate.candidate : project.stable);
   }

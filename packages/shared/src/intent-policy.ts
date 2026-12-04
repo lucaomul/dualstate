@@ -1,6 +1,7 @@
 export interface OrganizationIntentPolicy {
   version: number;
   paths: string[];
+  tests?: TestIntent[];
 }
 
 export interface OrganizationIntentEvidence {
@@ -9,4 +10,25 @@ export interface OrganizationIntentEvidence {
   base: string;
   candidate: string;
   files: { path: string; status: 'preserved' | 'changed' | 'absent_from_base' }[];
+}
+
+export interface TestIntent {
+  file: string;
+  name: string;
+  /** When set, the requirement applies only if this exact path changes. */
+  whenChanged?: string;
+}
+
+export interface TestIntentResult {
+  scope: 'candidate' | 'organization';
+  policyVersion?: number;
+  requirement: TestIntent;
+  status: 'passed' | 'failed' | 'skipped' | 'missing' | 'ambiguous' | 'unavailable';
+  artifact?: { id: string; sha256: string };
+}
+
+export interface TestIntentEvidence {
+  fingerprint: string;
+  revision: string;
+  results: TestIntentResult[];
 }
