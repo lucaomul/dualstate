@@ -691,7 +691,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const operation = fileOperation.parse(request.body);
     return workspace.transform(project,state,operation,operation.preview,()=>requireCurrentRole(request,project,'contributor'));
   });
-  featureMapRoutes(api,workspace,pip,requireCurrentRole,project=>companion.dirty(project));
+  featureMapRoutes(api, workspace, pip, requireCurrentRole, project => companion.dirty(project),
+    (project, actor) => members.canContributeProject(actor, project), project => members.projectPeople(project, true));
   api.get(stateRoute + '/repository-profile', async request => {
     const { project, state } = fileParams.parse(request.params);
     const profile = await workspace.discoverRepository(project, state, z.object({ revision }).parse(request.query).revision);

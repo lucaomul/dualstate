@@ -6,6 +6,8 @@ Members can open the captured version of a file from the feature card. The API c
 
 To work independently, select a development state and choose **Claim work in this state**. The server checks the current head, the selected path's presence and the authenticated contributor's membership while holding the project mutation guard. It creates a normal Coordinator work item with the immutable claim revision. A repeated claim returns the existing open item. A feature can have no assignee. Two open items targeting the same file feed Pip’s existing coordination warning. It indicates possible duplicate work. Actual source changes and Git conflicts have separate evidence. Completing the Coordinator item updates the feature card. Retargeting the item or changing its assigned person or state removes its original claim association.
 
+Maintainers can assign confirmed work to a current project contributor on a selected state and revision. The assignment is open until the contributor claims the same state and path. Claiming starts that existing work item and preserves its original revision. The project roster is filtered to contributors and maintainers for this action. The server verifies both permissions again when saving the request.
+
 ## Client contract
 
 | Endpoint | Access and behavior |
@@ -15,7 +17,8 @@ To work independently, select a development state and choose **Claim work in thi
 | GET /api/projects/:project/states/:state/file-version?revision=SHA&path=PATH | Reader. Retrieves the historical file from a reachable commit, including stable history. |
 | POST /api/projects/:project/features | Contributor. Accepts name, state, revision and paths. The server derives the signal kinds and caller identity. |
 | PATCH /api/projects/:project/features/:feature | Maintainer. Accepts name and current version. Duplicate names and stale versions return 409. |
-| POST /api/projects/:project/features/:feature/work | Contributor. Accepts state, revision, path and feature version. The current user claims work for themselves. |
+| GET /api/projects/:project/features/assignees | Maintainer. Lists named project contributors eligible for assignment. |
+| POST /api/projects/:project/features/:feature/work | Contributor can self-claim with state, revision, path and feature version. An optional assignee UUID requires maintainer permission when targeting another user. |
 | GET /api/projects/:project/pip | Existing project API. Related work items and overlap findings include the real target and claim evidence. |
 
 Feature metadata is persisted alongside Coordinator tasks in the existing Pip SQLite database. The per-project limit is 100 confirmed features. Signal discovery runs on demand and is cached in the reference client per project, actor, state and exact revision. A feature can link several source files. The work claim starts with one implementation target. Automatic classification of business features, arbitrary repository-wide semantic clustering and bulk assignment are outside this milestone.

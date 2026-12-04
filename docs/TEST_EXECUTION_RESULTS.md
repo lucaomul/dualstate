@@ -207,3 +207,11 @@ node scripts/smoke-team-passport.mjs "$check_image" "$live_image"
 ```
 
 The signed maintainers and contributors in this fixture use real API grants and independent Git worktrees. They claim a feature, change a contract and its consumer, and obtain both source revisions in Pip. Chromium renders each state and the actual combined candidate in gVisor. The fixture denies contributor approval, refuses early maintainer approval, executes the configured worker check, then verifies the pushed review branch against the candidate. The GitHub API, JWT issuer and optional model are controlled fixtures. The destination Git repository is local. The fixture also verifies that an empty GitHub check page stays empty in the shared Passport. Omit the live image argument to run the static-preview variant.
+
+## Connected development and feature assignment
+
+The continuation from `420aa46` passed lint, strict TypeScript checks, a production build, **111 Vitest tests across 31 files**, and **40 Chromium journeys**, with no test failures or skips in the final local regression. Vite retained its existing large editor bundle warning. The production dependency audit at the proposal-rejection checkpoint reported zero known vulnerabilities.
+
+The regression covers persistent Builder retry and rejection, authorization for private conversations, application comparison on pinned revisions, distinct maintainer review, exact-candidate Pip findings, and maintainer assignment of confirmed feature work. The original people-directory contract stayed unchanged. Assignment has a separate maintainer-scoped roster, and the integration tests verify rejection of reader assignees and contributors trying to delegate work.
+
+The signed team smoke also passed with static previews, real Git, compiler and Pip evidence, and a real isolated gVisor check. It uses two signed members, review evidence, a local Git publication remote and controlled issuer, model and GitHub API responses.

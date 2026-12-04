@@ -98,7 +98,7 @@ try {
     .setSubject(subject).setExpirationTime('5m').setProtectedHeader({ alg: 'ES256', kid: 'team-fixture' }).sign(keys.privateKey);
   const [operator, avery, blair] = await Promise.all([admin, maintainer, contributor].map(sign));
   api = await createApi({
-    root: join(root, 'workspace'), webRoot: browserPath ? resolve('apps/web/dist') : undefined, liveBroker, github, githubPublish: true, runner: { token: runnerToken, profile, required: true },
+    root: join(root, 'workspace'), webRoot: browserPath ? resolve('apps/web/dist') : undefined, liveBroker, github, githubPublish: true, requirePeerReview: true, runner: { token: runnerToken, profile, required: true },
     builderKey: randomBytes(32).toString('base64'),
     providerTransport: async (url, options) => {
       assert.equal(options.headers.Authorization, 'Bearer ' + controlledKey);
@@ -130,15 +130,20 @@ try {
   assert.equal(project.stable, initial);
   const base = '/projects/' + project.id;
   await call(operator, base + '/members', 'POST', { name: 'Avery', subject: maintainer, role: 'maintainer' });
-  await call(operator, base + '/members', 'POST', { name: 'Blair', subject: contributor, role: 'contributor' });
+  const blairGrant = await call(operator, base + '/members', 'POST', { name: 'Blair', subject: contributor, role: 'contributor' });
   const [left, right] = await Promise.all([call(avery, base), call(blair, base)]);
   assert.equal(left.id, right.id);
   const first = await call(avery, base + '/states', 'POST', { name: 'Contract', owner: 'Avery' });
   const second = await call(blair, base + '/states', 'POST', { name: 'Consumer', owner: 'Blair' });
   const feature=await call(avery,base+'/features','POST',{state:'stable',revision:initial,paths:['index.html'],name:'Shared interface'});
-  for(const [actor,state] of [[avery,first],[blair,second]]){
-    await call(actor,base+'/features/'+feature.id+'/work','POST',{state:state.id,revision:state.head,version:feature.version,path:'index.html'});
-  }
+  const work = base + '/features/' + feature.id + '/work';
+  const claim = state => ({ state: state.id, revision: state.head, version: feature.version, path: 'index.html' });
+  await call(avery, work, 'POST', claim(first));
+  const assigned = await call(avery, work, 'POST', { ...claim(second), assignee: blairGrant.member.id });
+  assert.equal(assigned.status, 'open');
+  const started = await call(blair, work, 'POST', claim(second));
+  assert.equal(started.id, assigned.id);
+  assert.equal(started.status, 'in_progress');
   const coordinated=await call(blair,base+'/pip');
   assert.equal(coordinated.findings.find(f=>f.rule==='task').evidence.length,2);
   const stateUrl = state => base + '/states/' + state.id;
@@ -186,8 +191,10 @@ try {
   if(liveImage){
     aHead=(await save(avery,first,'src/App.jsx',renderComponent('Contract view'),aHead)).revision;
     bHead=(await save(blair,second,'src/detail.js',"export const detail='Consumer view';",bHead)).revision;
-    await seeLive(avery,stateUrl(first),aHead,'Contract view | Baseline');
-    await seeLive(blair,stateUrl(second),bHead,'Base view | Consumer view');
+    if (!browserPath) {
+      await seeLive(avery,stateUrl(first),aHead,'Contract view | Baseline');
+      await seeLive(blair,stateUrl(second),bHead,'Base view | Consumer view');
+    }
   }
   async function preview(user, target, revision) {
     const response = await call(user, target + '/application-preview?revision=' + revision);
@@ -277,6 +284,11 @@ try {
   assert.equal(validated.checks.check.status, 'passed');
   assert.equal(validated.checks.check.revision, candidate);
   assert.equal(validated.reviews[0].actor.name, 'Avery');
+  await call(avery, target + '/approve', 'POST', { candidate }, 409);
+  assert.ok((await call(avery, base + '/pip')).findings.some(finding =>
+    finding.rule === 'peer_review' && finding.evidence.some(record => record.revision === candidate)));
+  await call(operator, base + '/members/' + blairGrant.member.id, 'PATCH', { role: 'maintainer' });
+  await call(blair, target + '/review', 'POST', { candidate, decision: 'looks_good' });
   await call(avery, target + '/approve', 'POST', { candidate });
   const publishTarget = target.replace('/integrations/', '/github/integrations/');
   await call(avery, publishTarget + '/publish', 'POST', { candidate }, 403);
@@ -293,6 +305,7 @@ try {
   await call(operator,publishTarget+'/publication-evidence','POST',{revision:candidate,fingerprint:inspected.fingerprint,kind:'checks',page:1,confirm:true});
   const final = await call(blair, target + '/passport');
   assert.equal(final.approval.checkEvidence.run.id, validated.checks.check.id);
+  assert.equal(final.approval.peerReview.actor.id, blairGrant.member.id);
   assert.equal(final.freshness, 'integrated');
   assert.equal(final.publication.revision, candidate);
   assert.deepEqual(final.publicationEvidence[0].counts,[]);

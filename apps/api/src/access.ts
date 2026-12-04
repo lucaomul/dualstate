@@ -135,15 +135,22 @@ export class WorkspaceMembers {
       ORDER BY members.name,members.id LIMIT 100`).all(project) as unknown as WorkspaceMember[];
   }
 
+  canContributeProject(member: string, project: string) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM effective_project_roles r JOIN members m ON m.id=r.member
+      WHERE r.member=? AND r.project=? AND r.role IN ('contributor','maintainer')`).get(member, project));
+  }
+
   projectMaintainers(project: string): Set<string> {
     const rows = this.db.prepare(`SELECT r.member FROM effective_project_roles r
       JOIN members m ON m.id=r.member WHERE r.project=? AND r.role='maintainer'`).all(project);
     return new Set(rows.map(row => String(row.member)));
   }
 
-  projectPeople(project: string): { id: string; name: string; handle:string|null }[] {
+  projectPeople(project: string, contributorsOnly = false): { id: string; name: string; handle:string|null }[] {
+    const scope = contributorsOnly ? " AND r.role IN ('contributor','maintainer')" : '';
     return this.db.prepare(`SELECT members.id,members.name,p.handle FROM members JOIN effective_project_roles r
-      ON r.member=members.id LEFT JOIN member_profiles p ON p.member=members.id WHERE r.project=? ORDER BY members.name,members.id LIMIT 100`)
+      ON r.member=members.id LEFT JOIN member_profiles p ON p.member=members.id
+      WHERE r.project=?${scope} ORDER BY members.name,members.id LIMIT 100`)
       .all(project) as unknown as { id: string; name: string; handle:string|null }[];
   }
 

@@ -18,6 +18,8 @@ export function featureMapRoutes(
   pip: PipStore,
   authorize: (req: FastifyRequest, project: string, role: ProjectRole) => void,
   dirty: (project: string) => void,
+  canAssign: (project: string, actor: string) => boolean,
+  assignees: (project: string) => { id: string; name: string }[],
 ) {
   const path = '/api/projects/:project/features',
     features = pip.features;
@@ -32,10 +34,16 @@ export function featureMapRoutes(
           ...feature,
           work: tasks
             .filter((task) => task.feature === feature.id)
-            .map(({ id, state, assignee, status, target }) => ({ id, state, assignee, status, target })),
+            .map(({ id, state, assignee, status, target, claimedRevision }) => ({ id, state, assignee, status, target, claimedRevision })),
         })),
     };
     return directory;
+  });
+  api.get(path + '/assignees', req => {
+    const { project } = projectParams.parse(req.params);
+    authorize(req, project, 'maintainer');
+    workspace.requireProjectAccess(project);
+    return assignees(project).map(({ id, name }) => ({ id, name }));
   });
   api.post(path, async (req) => {
     const { project } = projectParams.parse(req.params);
@@ -58,7 +66,7 @@ export function featureMapRoutes(
   api.post(path + '/:feature/work', async (req) => {
     const { project, feature } = featureParams.parse(req.params);
     const input = z
-      .object({ state: z.uuid(), revision: sha, path: z.string().max(512), version })
+      .object({ state: z.uuid(), revision: sha, path: z.string().max(512), version, assignee: z.uuid().optional() })
       .strict()
       .parse(req.body);
     return workspace.bindStateEvidence(project, input.state, input.revision, input.path, () => {
@@ -69,24 +77,34 @@ export function featureMapRoutes(
       if (!metadata.evidence.some((signal) => signal.path === input.path))
         throw new InputError('Choose a confirmed feature path', 422);
       const actor = req.access!.actor.id;
-      // Local administrators and hosted administrators can both own coordinator work.
+      const assignee = input.assignee ?? actor;
+      const delegated = assignee !== actor;
+      if (delegated) {
+        authorize(req, project, 'maintainer');
+        if (!canAssign(project, assignee)) throw new InputError('Choose an active project contributor', 422);
+      }
       const existing = pip
         .tasks(project)
         .find(
           (task) =>
             task.feature === feature &&
-            task.assignee === actor &&
+            task.assignee === assignee &&
             task.state === input.state &&
             task.target === input.path &&
             task.status !== 'done',
         );
-      if (existing) return existing;
+      if (existing) {
+        if (delegated || existing.status !== 'open') return existing;
+        const started = pip.save(project, actor, { ...existing, status: 'in_progress' }, existing);
+        dirty(project);
+        return started;
+      }
       const task = pip.save(project, actor, {
         title: metadata.name,
         target: input.path,
         state: input.state,
-        assignee: actor,
-        status: 'in_progress',
+        assignee,
+        status: delegated ? 'open' : 'in_progress',
         feature,
         claimedRevision: input.revision,
       });

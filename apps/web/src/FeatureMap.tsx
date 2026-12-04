@@ -59,6 +59,13 @@ export default function FeatureMap({
     queryFn: () => api<{ id: string; name: string }[]>(root + '/spaces/people'),
     enabled: expanded && access.membershipEnabled,
   });
+  const assignees = useQuery({
+    queryKey: ['feature-assignees', project.id, access.actor.id],
+    queryFn: () => api<{ id: string; name: string }[]>(root + '/features/assignees'),
+    enabled: expanded && manage && access.membershipEnabled,
+    refetchInterval: expanded ? 15000 : false,
+  });
+  const targets = assignees.data?.filter(person => person.id !== access.actor.id) ?? [];
   async function act(work: () => Promise<void>) {
     setBusy(true);
     setMessage('');
@@ -133,6 +140,7 @@ export default function FeatureMap({
                             (w.assignee === access.actor.id ? access.actor.name : 'Project member')}{' '}
                           · {states.find((s) => s.id === w.state)?.name ?? 'Historical state'} ·{' '}
                           {w.status.replace('_', ' ')}
+                          {w.claimedRevision && <> · <code title={w.claimedRevision}>{w.claimedRevision.slice(0, 8)}</code></>}
                           {target && <div className="actions">
                             <button onClick={() => openSource(target.id, w.target)}>Open in Code Studio</button>
                             {edit && access.membershipEnabled && w.assignee === access.actor.id && w.status !== 'done' &&
@@ -180,19 +188,20 @@ export default function FeatureMap({
                       const form = new FormData(e.currentTarget);
                       const target = states.find((s) => s.id === form.get('state'));
                       if (!target) return;
+                      const assignee = form.get('assignee') || undefined;
                       void act(async () => {
                         await api(root + '/features/' + f.id + '/work', 'POST', {
                           state: target.id,
                           revision: target.head,
                           path: form.get('path'),
-                          version: f.version,
+                          version: f.version, assignee,
                         });
-                        setMessage('Work linked to your state and Coordinator.');
+                        setMessage(assignee ? 'Work assigned in Coordinator.' : 'Work linked to your state and Coordinator.');
                       });
                     }}
                   >
                     <label>
-                      My development state
+                      {manage ? 'Target development state' : 'My development state'}
                       <select name="state" required defaultValue="">
                         <option disabled value="">
                           Choose state
@@ -212,7 +221,15 @@ export default function FeatureMap({
                         ))}
                       </select>
                     </label>
-                    <button disabled={busy}>Claim work in this state</button>
+                    {manage && targets.length > 0 && (
+                      <label>Assign work to
+                        <select name="assignee" defaultValue="">
+                          <option value="">Myself</option>
+                          {targets.map(person => <option value={person.id} key={person.id}>{person.name}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    <button disabled={busy}>{manage ? 'Save work assignment' : 'Claim work in this state'}</button>
                   </form>
                 )}
               </article>
@@ -293,9 +310,9 @@ export default function FeatureMap({
                   ))}
               </details>
             )}
-            {(error || directory.error || profile.error || people.error) && (
+            {(error || directory.error || profile.error || people.error || assignees.error) && (
               <p role="alert">
-                {error || directory.error?.message || profile.error?.message || people.error?.message}
+                {error || directory.error?.message || profile.error?.message || people.error?.message || assignees.error?.message}
               </p>
             )}
             {message && <p role="status">{message}</p>}

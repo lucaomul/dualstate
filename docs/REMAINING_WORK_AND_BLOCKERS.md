@@ -1,10 +1,27 @@
 # Remaining work and blockers
 
-1. Confirm Shay's frontend branch or repository and integrate the typed endpoints against its design system. The published backend remote had no Shay branch.
-2. Run a small staging pilot using real Supabase sign-in and a scoped GitHub App installation. Verify identity revocation, provider access withdrawal, protected-branch behavior and provider check/review results with two staging users. GitHub check-run and review reads are implemented and covered with provider fixtures.
-3. Stage the isolated React renderer and live Chromium/Vite worker on an operator-managed gVisor host. Validate capacity, hardening and additional project dependency profiles. The current workers run offline and the live profile streams browser frames through the authenticated API.
-4. Validate the new organization/team grants and GitHub App device onboarding with independent staging tenants. Workspace-local account closure and personal summary download are implemented. Upstream identity erasure, backup lifecycle, full data portability, billing and quotas across services remain open. Interactive Chromium has an operator-configurable daily organization/project start allowance. Cross-project aggregation needs an explicit sharing policy.
-5. Exercise the four BYOK adapters with staging credentials and test account-specific model support, provider billing and key rotation. Keep Pip Core and candidate validation available on their own.
-6. Extend candidate file-preservation requirements to organization-wide policies, and JSX source inspection to more runtime profiles. Historical review currently retains sanitized renders for up to seven days. Broader replay, tenant-level resource accounting, monitoring and recovery drills remain open.
+The requirement inventory tracks implementation, test evidence and remaining work across the full specification. [Specification traceability](SPECIFICATION_TRACEABILITY.md)
 
-The reference UI may be built locally with `npm run build` and started with the existing API or development scripts. The review workbench can be exercised with local accounts and two Git states. [Walkthrough](REVIEW_WORKBENCH.md) [Setup](SUPABASE_BACKEND_PREFLIGHT.md)
+## Backend work that can proceed locally
+
+1. Extend Builder proposals to atomic changes across multiple files. Preserve a revision-bound application receipt, individual file diffs, cancellation and human acceptance. Expand trusted skills and model-specific controls.
+2. Expand the isolated runner profiles and improve structured check artifacts, including per-test outcomes and durations. Extend source inspection to supported project layouts beyond the managed React entry. Add retention controls for preview artifacts and exact-revision history.
+3. Extend review and Intent Contract policies to the organization level. Broaden authenticated GitHub synchronization and repository connection lifecycle coverage. Add larger-repository and additional-language analysis evidence.
+4. Extend Pip's authorized job catalog, notification settings and long-running task recovery. Validate memory, project revocation and cleanup on a multi-instance deployment.
+5. Finish organization quota accounting, subscription lifecycle and entitlements. Extend identity erasure and portability to upstream records, artifacts and backups. Test restores, sustained collaboration load and runtime capacity.
+
+## External validation
+
+| Dependency | Validation required |
+| --- | --- |
+| Hosted Supabase Auth | With two staging users in one project and a third in an independent tenant, run sign-in, session refresh, account recovery and access revocation using real identities. Verify invalidated access through collaboration and previews. |
+| GitHub App | With a scoped installation on a disposable protected repository, verify authorized private import, fetch, branch advancement, controlled PR publication, provider check and review reads, and revoked installation access. Verify the review ref contains the approved candidate revision. |
+| BYOK providers | With authorized staging credentials, exercise model discovery, streaming and cancellation, failure reporting, account-specific capabilities and key rotation for each supported provider. |
+| Isolated runner and storage | Deploy approved worker images on an operator-managed gVisor host. Validate capacity, artifact retention, isolation, restart and cleanup under concurrent workloads. |
+| Billing | Configure a payment-provider test account and verify subscription lifecycle events, entitlement propagation and replay handling without charging customers. |
+
+The local reference client exercises the development workflow with signed identities, Git and isolated execution. Controlled provider fixtures cover transport behavior. [Commands and test evidence](TEST_EXECUTION_RESULTS.md)
+
+## Shay’s frontend integration
+
+Integrate the production frontend after the backend requirements are complete. Verify ownership and evidence routes, private Builder conversations, source and preview selection, review and Pip actions, and GitHub publication against the same revisions in both clients. The remote inspected for this milestone did not contain Shay’s separate frontend. [Typed contract](FRONTEND_BACKEND_CONTRACT.md) [Integration handoff](SHAY_INTEGRATION_HANDOFF.md)

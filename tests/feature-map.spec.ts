@@ -132,3 +132,49 @@ test('contributors confirm source evidence and claim two states before inspectin
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a project maintainer assigns confirmed work and the named developer starts it in their state', async ({ browser }) => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-feature-assignment-'));
+  const admin = randomBytes(32).toString('hex');
+  const api = await createApi({ root, token: admin, webRoot: resolve('apps/web/dist') });
+  const manager = await browser.newContext();
+  const developer = await browser.newContext();
+  try {
+    const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+    async function post(url: string, data: object) {
+      const result = await manager.request.post(origin + '/api' + url, { data, headers: { authorization: 'Bearer ' + admin } });
+      expect(result.ok(), await result.text()).toBe(true);
+      return result.json();
+    }
+    const project = await post('/projects', { name:'Assignment', files:[{path:'src/main.ts',content:'export const start = 1;'}] });
+    const base = '/projects/' + project.id;
+    const person = await post(base + '/members', { name: 'Dev', role: 'contributor' });
+    const reviewer = await post(base + '/members', { name: 'Viewer', role: 'reader' });
+    const state = await post(base + '/states', { name: 'Development', owner:'Dev' });
+    await post(base + '/features', { name:'Start screen', state:'stable', revision: project.stable, paths:['src/main.ts'] });
+    async function open(context: typeof manager, token: string) {
+      const page = await context.newPage();
+      await page.addInitScript(key => sessionStorage.setItem('dualstate-token', key), token);
+      await page.goto(origin + '/#team?project=' + project.id);
+      await page.getByText('Feature map and work ownership', { exact: true }).click();
+      return page;
+    }
+    const assignment = await open(manager, admin);
+    const assignee = assignment.getByLabel('Assign work to');
+    await assignee.selectOption(person.member.id);
+    await expect(assignee.locator('option[value="' + reviewer.member.id + '"]')).toHaveCount(0);
+    await assignment.getByLabel('Target development state').selectOption(state.id);
+    await assignment.getByRole('button', { name: 'Save work assignment' }).click();
+    await expect(assignment.getByText('Work assigned in Coordinator.')).toBeVisible();
+    const work = await open(developer, person.token);
+    await expect(work.getByText(/Dev · Development · open/)).toBeVisible();
+    await work.getByLabel('My development state').selectOption(state.id);
+    await work.getByRole('button', { name: 'Claim work in this state' }).click();
+    await expect(work.getByText(/Dev · Development · in progress/)).toBeVisible();
+  } finally {
+    await manager.close();
+    await developer.close();
+    await api.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});

@@ -179,3 +179,21 @@ it('rejects absent paths, stale confirmations, missing states and stale feature 
   await call('POST', endpoint + '/' + feature.id + '/work', { ...body, state: randomUUID() }, owner.token, 404);
   await call('POST', endpoint + '/' + feature.id + '/work', { ...body, version: 2 }, owner.token, 409);
 });
+
+it('allows a maintainer to assign a feature to an active contributor who can claim the same work item', async () => {
+  const { call, base, endpoint, input, owner, peer } = await fixture();
+  const teammate = await call('POST', base + '/members', { name: 'Teammate', role: 'contributor' });
+  const state = await call('POST', base + '/states', { name: 'State', owner: 'Teammate' });
+  const feature = await call('POST', endpoint, input);
+  const target = endpoint + '/' + feature.id + '/work';
+  const claims = { state: state.id, revision: state.head, path: 'src/main.ts', version: feature.version };
+  await call('POST', target, { ...claims, assignee: teammate.member.id }, owner.token, 403);
+  await call('POST', target, { ...claims, assignee: peer.member.id }, undefined, 422);
+  const assigned = await call('POST', target, { ...claims, assignee: teammate.member.id });
+  expect(assigned).toMatchObject({ assignee: teammate.member.id, status: 'open', claimedRevision: state.head });
+  const start = await call('POST', target, claims, teammate.token);
+  expect(start).toMatchObject({ id: assigned.id, status: 'in_progress', claimedRevision: state.head });
+  expect((await call('GET', endpoint)).features[0].work).toHaveLength(1);
+  await call('PATCH', base + '/members/' + teammate.member.id, { role: null });
+  await call('POST', target, { ...claims, assignee: teammate.member.id }, undefined, 422);
+});

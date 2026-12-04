@@ -4,6 +4,8 @@ Use the branch head for the handoff. The verified application SHA is `4c019b076f
 
 On Team, load feature State Radar when the feature map is open. Use the existing Code Studio and private Builder routes for active claims. Pass the exact comparison heads to the forecast API when preparing a combined candidate, then open the returned report in Review. [Ownership and Builder](FEATURE_OWNERSHIP.md) · [Comparison to candidate](REVIEW_WORKBENCH.md#from-a-comparison-to-a-combined-candidate)
 
+The current reference path opens proposed code beside the committed app, preserves its Vite session through an explicit commit, and builds combined candidates from pinned comparisons. The Team assignment picker uses a dedicated maintainer route, and the Review screen handles revision-bound discussion, isolated validation and optional peer approval. [Requirement and evidence inventory](SPECIFICATION_TRACEABILITY.md)
+
 For Home, fetch the review queue by project and open the original report ID. Show pending and locally integrated candidates separately. The inbox works across the complete history. [Review inbox contract](REVIEW_WORKBENCH.md#project-review-inbox)
 
 In Studio, read the optional `liveStartsPerDay` alongside the live-preview capability. Show the daily limit before Start and keep an open session usable when the daily allowance has been reached. [Runtime contract and consumption rules](LIVE_PREVIEW_RUNTIME.md#daily-interactive-start-allowance)

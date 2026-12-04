@@ -18,6 +18,7 @@ export interface FeatureWork {
   assignee?: string;
   status: 'open' | 'in_progress' | 'done';
   target: string;
+  claimedRevision?: string;
 }
 export interface FeatureDirectory {
   features: (ConfirmedFeature & { work: FeatureWork[] })[];
