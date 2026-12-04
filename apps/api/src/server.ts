@@ -137,7 +137,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   vercel?: readonly VercelBinding[];
   vercelTransport?: typeof fetch;
   githubWebhookSecret?: string;
-  runner?: { token: string; profile: string; required?: boolean };
+  runner?: { token: string; profile: string; required?: boolean; artifactRetentionDays?: number };
 }) {
   if (options.runner && (options.runner.token.length < 24 || options.runner.token === options.token)) {
     throw new Error('Use a distinct candidate runner token of at least 24 characters');
@@ -203,7 +203,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const result=await workspace.runAnalysis(job.project, job.base, job.revision, signal);
     companion.dirty(job.project); return result;
   });
-  const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required });
+  const checks = new CandidateChecks(join(options.root, 'checks.sqlite'), { profile, required: options.runner?.required, artifactRetentionDays: options.runner?.artifactRetentionDays });
   const readiness = new WorkspaceReadiness(options.root, readyConfig, () => { workspace.counts(); }, () => checks.lastSeen());
   const collaboration = new Collaboration(join(options.root, 'collaboration.sqlite'));
   const pip = new PipStore(join(options.root, 'pip.sqlite'));
@@ -1280,7 +1280,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
       githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,
       requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),
-      runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks } : undefined,
+      runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks, artifactRetentionDays: process.env.DUALSTATE_ARTIFACT_RETENTION_DAYS ? Number(process.env.DUALSTATE_ARTIFACT_RETENTION_DAYS) : undefined } : undefined,
       root: resolve(process.env.DUALSTATE_DATA ?? '../../.dualstate'),
       token, webRoot: process.env.DUALSTATE_WEB_ROOT ? resolve(process.env.DUALSTATE_WEB_ROOT) : undefined,
     });

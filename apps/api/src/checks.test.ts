@@ -210,7 +210,7 @@ it('recovers abandoned leases at most once and rejects the previous holder', asy
 it('retains partial interrupted test evidence until the artifact expires', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dualstate-check-artifacts-'));
   let now = 0;
-  const checks = new CandidateChecks(join(root, 'checks.sqlite'), { profile, now: () => now });
+  const checks = new CandidateChecks(join(root, 'checks.sqlite'), { profile, now: () => now, artifactRetentionDays: 1 });
   try {
     checks.enqueue('project', 'report', 'revision');
     const job = checks.claim(profile)!;
@@ -223,7 +223,12 @@ it('retains partial interrupted test evidence until the artifact expires', async
       complete: false, revision: job.revision, tests: [{ name: 'first', status: 'passed' }],
     });
     expect(() => checks.artifact('project', 'other-report', job.id)).toThrow('unavailable');
-    now += 30 * 86_400_000;
+    const db = new DatabaseSync(join(root, 'checks.sqlite'));
+    try {
+      db.prepare("UPDATE check_artifacts SET data='{}' WHERE id=?").run(job.id);
+      expect(() => checks.artifact('project', 'report', job.id)).toThrow('integrity');
+    } finally { db.close(); }
+    now += 86_400_000;
     expect(() => checks.artifact('project', 'report', job.id)).toThrow('expired');
   } finally {
     checks.close();

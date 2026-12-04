@@ -73,7 +73,8 @@ try {
     assert.equal(response.status, status, JSON.stringify(data));
     return data;
   }
-  const structured = process.argv.includes('--structured');
+  const vitest = process.argv.includes('--vitest');
+  const structured = vitest || process.argv.includes('--structured');
   const scenarios = [
     { outcome: 'passed', command: 'node sandbox.mjs' },
     { outcome: 'test', command: 'node -e "process.exit(1)"' },
@@ -95,12 +96,14 @@ try {
       { path: 'package-lock.json', content: lock },
       { path: 'sandbox.mjs', content: fixture },
       ...(structured ? [{ path: 'test/workspace.test.mjs', content: `
-import test from 'node:test';
+${vitest ? "import { test, describe } from 'vitest';" : "import test from 'node:test';"}
 import assert from 'node:assert/strict';
+${vitest ? "describe('Contract suite', () => {" : ''}
 test('sandbox contract', async () => { await import('../sandbox.mjs'); console.log('fixture output'); });
-test('skipped fixture', { skip: true }, () => {});
+${vitest ? "test.skip('skipped fixture', () => {});" : "test('skipped fixture', { skip: true }, () => {});"}
 test('candidate expectation', () => assert.equal(${outcome !== 'test'}, true, 'fixture failure'));
 ${outcome === 'timeout' || outcome === 'cancelled' ? "test('long fixture', () => new Promise(resolve => setTimeout(resolve, 190_000)));" : ''}
+${vitest ? '});' : ''}
 ` }] : []),
     ] });
     const base = '/projects/' + project.id;
@@ -143,6 +146,9 @@ ${outcome === 'timeout' || outcome === 'cancelled' ? "test('long fixture', () =>
     }
     const { stdout } = await worker;
     const { check } = await call(report + '/checks');
+    if (check.status === 'failed' && shouldPass && check.evidence?.artifact) {
+      console.error(await call(report + '/check-artifacts/' + check.id));
+    }
     assert.equal(check.status, shouldPass ? 'passed' : outcome === 'cancelled' ? 'cancelled' : 'failed', stdout);
     assert.equal(check.outcome, outcome === 'cancelled' ? null : outcome);
     if (outcome !== 'cancelled') {
@@ -163,6 +169,10 @@ ${outcome === 'timeout' || outcome === 'cancelled' ? "test('long fixture', () =>
       const body = await evidence.text();
       assert.equal(createHash('sha256').update(body).digest('hex'), check.evidence.artifact.sha256);
       assert.equal(JSON.parse(body).revision, candidate.candidate);
+      if (vitest) {
+        assert.equal(JSON.parse(body).framework, 'vitest');
+        assert.equal(JSON.parse(body).tests.every(test => test.suites[0] === 'Contract suite' && /^[a-f0-9]{64}$/.test(test.caseId)), true);
+      }
       assert.match(JSON.parse(body).output, /fixture output/);
       if (!shouldPass) assert.match(JSON.parse(body).tests.find(test => test.status === 'failed').error, /fixture failure/);
     }

@@ -56,11 +56,16 @@ function publicCheck(row: CheckRow): CandidateCheck {
 export class CandidateChecks {
   private db: DatabaseSync;
   private now: () => number;
+  private artifactRetentionMs: number;
+  private artifactSweep: ReturnType<typeof setInterval>;
   readonly profile?: string;
   readonly required: boolean;
 
 
-  constructor(database: string, options: { profile?: string; required?: boolean; now?: () => number }) {
+  constructor(database: string, options: { profile?: string; required?: boolean; now?: () => number; artifactRetentionDays?: number }) {
+    const days = options.artifactRetentionDays ?? 30;
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error('Artifact retention must be 1–90 days');
+    this.artifactRetentionMs = days * 86_400_000;
     this.profile = options.profile;
     this.required = Boolean(options.required);
     this.now = options.now ?? Date.now;
@@ -86,6 +91,8 @@ export class CandidateChecks {
       CREATE INDEX IF NOT EXISTS scheduled_dispatch_expiry ON scheduled_check_dispatches(created);
     `);
     const columns = this.db.prepare("PRAGMA table_info(candidate_checks)").all();
+    this.pruneArtifacts();
+    this.artifactSweep = setInterval(() => this.pruneArtifacts(), 60_000).unref();
     if (!columns.some(column => column.name === 'started')) {
       this.db.exec('ALTER TABLE candidate_checks ADD COLUMN started INTEGER');
     }
@@ -97,7 +104,8 @@ export class CandidateChecks {
       .map(row => [String(row.status), Number(row.total)]));
   }
 
-  close() { this.db.close(); }
+  private pruneArtifacts() { this.db.prepare('DELETE FROM check_artifacts WHERE expires<=?').run(this.now()); }
+  close() { clearInterval(this.artifactSweep); this.db.close(); }
 
   private requireProfile() {
     if (!this.profile) throw new InputError('An isolated check runner is not configured', 503);
@@ -255,16 +263,18 @@ export class CandidateChecks {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (testReport && checksum) {
-        const { tests, output } = testReport;
+        const { tests, output, diagnostics, framework } = testReport;
         const counts = { passed: 0, failed: 0, skipped: 0 };
         for (const test of tests) counts[test.status]++;
         const complete = testReport.complete && tests.length > 0 &&
           ((outcome === 'passed' && !counts.failed) || (outcome === 'test' && counts.failed > 0));
         const artifact: CheckArtifact = { version: 1, check: id, attempt: row.attempt, revision, profile: row.profile,
-          archiveSha256: checksum, complete, tests, output };
+          archiveSha256: checksum, complete, output, ...(framework && { framework }), ...(diagnostics && { diagnostics }),
+          tests: tests.map(test => ({ ...test, caseId: createHash('sha256')
+            .update(JSON.stringify([framework ?? 'node', test.file, test.suites ?? [], test.name])).digest('hex') })) };
         const data = JSON.stringify(artifact);
         const sha256 = createHash('sha256').update(data).digest('hex');
-        const expires = this.now() + 30 * 86_400_000;
+        const expires = this.now() + this.artifactRetentionMs;
         this.db.prepare('INSERT INTO check_artifacts VALUES(?,?,?,?,?,?)').run(id, row.project, row.report, expires, sha256, data);
         this.db.prepare('DELETE FROM check_artifacts WHERE expires<=?').run(this.now());
         this.db.prepare(`DELETE FROM check_artifacts WHERE project=? AND id NOT IN

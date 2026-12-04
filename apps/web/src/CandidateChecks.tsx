@@ -86,10 +86,11 @@ function TestEvidence({ path, reference }: { path: string; reference: CheckArtif
       {query.error && <p role="alert">{query.error.message}</p>}
       {query.data && <>
         <ul className="file-list">{query.data.tests.map((test, index) => <li key={index}>
-          <strong>{test.status}</strong> · {test.name} · <code>{test.file}:{test.line}</code> · {test.durationMs} ms
+          <strong>{test.status}</strong> · {[...(test.suites ?? []), test.name].join(' › ')} · <code>{test.file}:{test.line}</code> · {test.durationMs} ms
           {test.error && <pre className="patch">{test.error}</pre>}
         </li>)}</ul>
         {query.data.output && <details><summary>Bounded test output</summary><pre className="patch">{query.data.output}</pre></details>}
+        {query.data.diagnostics && <details><summary>Bounded command diagnostics</summary><pre className="patch">{query.data.diagnostics}</pre></details>}
         <small>Evidence SHA-256 <code>{reference.sha256}</code></small>
       </>}
     </>}

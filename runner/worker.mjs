@@ -93,6 +93,7 @@ async function run({ profile, scope }, bytes, signal) {
   const terminate = () => controller.abort();
   if (stop.aborted) return { outcome: 'runner_error' };
   const output = testOutput();
+  let diagnostics = Buffer.alloc(0);
   stop.addEventListener('abort', terminate, { once: true });
   try {
     const code = await new Promise(resolve => {
@@ -106,16 +107,21 @@ async function run({ profile, scope }, bytes, signal) {
         '--tmpfs', '/work:rw,nosuid,nodev,size=512m,uid=65532,gid=65532,mode=0700,exec',
         '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
         '--entrypoint', '/usr/bin/timeout', '-i', profile, '--kill-after=5s', '140s', '/bin/sh', '/opt/dualstate/check.sh',
-      ], { stdio: ['pipe', 'pipe', 'ignore'], signal: controller.signal });
+      ], { stdio: ['pipe', 'pipe', 'pipe'], signal: controller.signal });
       // Docker can close stdin on launch failure. The container/CLI exit is the result.
       child.stdin.on('error', () => {});
       child.stdout.on('data', chunk => output.add(chunk));
+      child.stderr.on('data', chunk => {
+        if (diagnostics.length < 4096) diagnostics = Buffer.concat([diagnostics, chunk.subarray(0, 4096 - diagnostics.length)]);
+      });
       child.stdin.end(bytes);
       child.on('error', () => resolve(null));
       child.on('close', resolve);
     });
     const outcome = deadline.aborted ? 'timeout' : outcomes[code] ?? 'runner_error';
-    return { outcome, testReport: output.finish(outcome) };
+    const report = output.finish(outcome);
+    const retained = outcome !== 'runner_error' && diagnostics.length ? diagnostics.toString('utf8') : '';
+    return { outcome, testReport: retained ? { ...report ?? { complete: false, tests: [], output: '' }, diagnostics: retained } : report };
   } finally {
     stop.removeEventListener('abort', terminate);
     if (stop.aborted) {

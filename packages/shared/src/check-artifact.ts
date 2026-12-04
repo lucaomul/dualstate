@@ -1,4 +1,6 @@
 export interface TestCaseEvidence {
+  caseId?: string;
+  suites?: string[];
   file: string;
   name: string;
   line: number;
@@ -22,6 +24,8 @@ export interface CheckArtifact {
   revision: string;
   profile: string;
   archiveSha256: string;
+  framework?: 'node' | 'vitest';
+  diagnostics?: string;
   complete: boolean;
   tests: TestCaseEvidence[];
   output: string;

@@ -1,6 +1,7 @@
 import { relative } from 'node:path';
 
 export default async function* report(source) {
+  yield 'DUALSTATE_TEST {"kind":"framework","name":"node"}\n';
   for await (const event of source) {
     const { type, data } = event;
     let item;
