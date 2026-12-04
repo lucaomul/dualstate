@@ -92,6 +92,12 @@ export class Workspace {
       CREATE TABLE IF NOT EXISTS github_updates(project TEXT PRIMARY KEY REFERENCES github_links(project) ON DELETE CASCADE,
         revision TEXT NOT NULL, receivedAt TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS github_deliveries(delivery TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS github_revocations(
+        installation INTEGER NOT NULL, repository INTEGER NOT NULL, delivery TEXT NOT NULL, PRIMARY KEY(installation,repository)
+      );
+      CREATE TABLE IF NOT EXISTS github_revalidations(
+        installation INTEGER NOT NULL, repository INTEGER NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY(installation,repository)
+      );
       CREATE TABLE IF NOT EXISTS states(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, owner TEXT NOT NULL, base TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS states_project ON states(project);
       CREATE TABLE IF NOT EXISTS state_archives(id TEXT PRIMARY KEY REFERENCES states(id));
@@ -291,20 +297,74 @@ export class Workspace {
     if (!link || link.installation !== expected.installation || link.repository !== expected.repository) {
       throw new InputError('This project is no longer connected to this GitHub installation', 409);
     }
+    this.requireGitHubAccess(link);
     return this.db.prepare('SELECT branch, revision FROM origins WHERE project=?').get(project) as
       unknown as Pick<ProjectOrigin, 'branch' | 'revision'>;
   }
 
+  private githubRevocation(link: GitHubLink) {
+    const records = this.db.prepare('SELECT delivery FROM github_revocations WHERE installation=? AND repository IN (0,?) ORDER BY repository')
+      .all(link.installation, link.repository);
+    return records.map(row => String(row.delivery)).join(':');
+  }
+
+  githubAccessBlocked(link: GitHubLink) {
+    const revoked = this.githubRevocation(link);
+    return Boolean(revoked && this.db.prepare('SELECT epoch FROM github_revalidations WHERE installation=? AND repository=?')
+      .get(link.installation, link.repository)?.epoch !== revoked);
+  }
+
+  requireGitHubAccess(link: GitHubLink) {
+    if (this.githubAccessBlocked(link))
+      throw new InputError('GitHub reported that repository access was removed. Revalidate access first.', 409);
+  }
+
+  async revalidateGitHub(project: string, link: GitHubLink, verify: () => Promise<void>) {
+    return this.mutation(project, async () => {
+      const revocation = this.githubRevocation(link);
+      await verify();
+      if (revocation !== this.githubRevocation(link))
+        throw new InputError('A GitHub access update arrived. Refresh and verify again.', 409);
+      this.db.prepare(`INSERT INTO github_revalidations VALUES (?,?,?)
+        ON CONFLICT(installation,repository) DO UPDATE SET epoch=excluded.epoch`).run(link.installation, link.repository, revocation);
+      return { accessBlocked: false };
+    });
+  }
+
+  private recordGitHubDelivery(delivery: string) {
+    const claimed = this.db.prepare('INSERT OR IGNORE INTO github_deliveries VALUES (?)').run(delivery);
+    if (claimed.changes === 0) return false;
+    this.db.exec('DELETE FROM github_deliveries WHERE rowid <= (SELECT rowid FROM github_deliveries ORDER BY rowid DESC LIMIT 1 OFFSET 10000)');
+    return true;
+  }
+
+  revokeGitHubAccess(installation: number, repositories: number[] | null, delivery: string) {
+    const linked = this.db.prepare('SELECT project,repository FROM github_links WHERE installation=?').all(installation);
+    const affected = repositories ? linked.filter(row => repositories.includes(Number(row.repository))) : linked;
+    if (!affected.length) return [];
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.recordGitHubDelivery(delivery)) { this.db.exec('COMMIT'); return []; }
+      const update = this.db.prepare(`INSERT INTO github_revocations VALUES (?,?,?)
+        ON CONFLICT(installation,repository) DO UPDATE SET delivery=excluded.delivery`);
+      for (const repository of repositories ? new Set(affected.map(row => Number(row.repository))) : [0]) {
+        update.run(installation, repository, delivery);
+      }
+      for (const row of affected) this.db.prepare('DELETE FROM github_updates WHERE project=?').run(String(row.project));
+      this.db.exec('COMMIT');
+      return affected.map(row => String(row.project));
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
+  }
+
   recordGitHubUpdate(installation: number, repository: number, branch: string, revision: string, delivery: string) {
+    if (this.githubAccessBlocked({ installation, repository })) return [];
     const rows = this.db.prepare(`SELECT link.project FROM github_links AS link
       JOIN origins ON origins.project=link.project
       WHERE link.installation=? AND link.repository=? AND origins.branch=?`).all(installation, repository, branch);
     if (!rows.length) return [];
     this.db.exec('BEGIN');
     try {
-      const claimed = this.db.prepare('INSERT OR IGNORE INTO github_deliveries VALUES (?)').run(delivery);
-      if (claimed.changes === 0) { this.db.exec('COMMIT'); return []; }
-      this.db.exec('DELETE FROM github_deliveries WHERE rowid <= (SELECT rowid FROM github_deliveries ORDER BY rowid DESC LIMIT 1 OFFSET 10000)');
+      if (!this.recordGitHubDelivery(delivery)) { this.db.exec('COMMIT'); return []; }
       const upsert = this.db.prepare(`INSERT INTO github_updates VALUES (?,?,?)
         ON CONFLICT(project) DO UPDATE SET revision=excluded.revision, receivedAt=excluded.receivedAt`);
       const receivedAt = new Date().toISOString();

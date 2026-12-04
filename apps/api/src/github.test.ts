@@ -244,21 +244,32 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
   const url = 'https://github.com/example/private-tool.git';
   let linked: Awaited<ReturnType<Workspace['importGit']>>;
   let unlinked: Awaited<ReturnType<Workspace['create']>>;
+  let sibling: Awaited<ReturnType<Workspace['importGit']>>;
   try {
     await git(upstream, 'init', '--initial-branch=trunk');
     await git(upstream, 'commit', '--allow-empty', '-m', 'Initial source');
     linked = await local.importGit('Linked fixture', url, 'trunk', { installation: 200, repository: 700, credential: providerCredential });
+    sibling = await local.importGit('Sibling', url, 'trunk', { installation: 200, repository: 701, credential: providerCredential });
     unlinked = await local.create('Unlinked fixture', []);
   } finally { local.close(); }
   const webhookSecret = 'test-fixture-webhook-secret-dualstate';
-  const api = await createApi({ root, token: admin, github: new GitHubApp('100', 200, pem), githubWebhookSecret: webhookSecret });
+  let allowed = false, remoteCalls = 0, onRepositoryRead: (() => Promise<unknown>) | undefined;
+  const app = new GitHubApp('100', 200, pem, async input => {
+    remoteCalls++;
+    const path = new URL(String(input)).pathname;
+    if (!allowed) return Response.json({}, { status: 403 });
+    if (path.endsWith('/access_tokens')) return Response.json({ token: providerCredential });
+    await onRepositoryRead?.();
+    return Response.json(repo);
+  });
+  const api = await createApi({ root, token: admin, github: app, githubWebhookSecret: webhookSecret });
   try {
     const original = { ref: 'refs/heads/trunk', after: 'a'.repeat(40), deleted: false, repository: { id: 700 }, installation: { id: 200 } };
-    function deliver(payload: object, delivery = randomUUID(), signedBody?: string) {
+    function deliver(payload: object, delivery = randomUUID(), signedBody?: string, kind = 'push') {
       const body = JSON.stringify(payload, null, 2);
       const signature = createHmac('sha256', webhookSecret).update(signedBody ?? body).digest('hex');
       return api.inject({ method: 'POST', url: '/api/github/webhooks', payload: body, headers: {
-        'content-type': 'application/json', 'x-github-delivery': delivery, 'x-github-event': 'push', 'x-hub-signature-256': 'sha256=' + signature,
+        'content-type': 'application/json', 'x-github-delivery': delivery, 'x-github-event': kind, 'x-hub-signature-256': 'sha256=' + signature,
       } });
     }
     const project = async (id: string) => (await api.inject({ url: '/api/projects/' + id, headers })).json();
@@ -274,6 +285,33 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
     expect((await project(linked.id)).githubUpdate.revision).toBe(original.after);
     expect((await project(linked.id)).stable).toBe(linked.stable);
     expect((await project(unlinked.id)).githubUpdate).toBeUndefined();
+    const changed = { action: 'removed', installation: { id: 200 }, repositories_removed: [{ id: 700 }] };
+    const revokedDelivery = randomUUID(), endpoint = '/api/projects/' + linked.id + '/github';
+    const capabilities = async (id: string) => (await api.inject({ url: '/api/projects/' + id + '/github/capabilities', headers })).json();
+    expect((await deliver(changed, randomUUID(), JSON.stringify(changed), 'installation_repositories')).statusCode).toBe(401);
+    expect((await capabilities(linked.id)).accessBlocked).toBeUndefined();
+    expect((await deliver(changed, revokedDelivery, undefined, 'installation_repositories')).statusCode).toBe(204);
+    expect((await capabilities(linked.id)).accessBlocked).toBe(true);
+    expect((await capabilities(sibling.id)).accessBlocked).toBeUndefined();
+    expect((await project(linked.id)).githubUpdate).toBeUndefined();
+    expect((await deliver(original)).statusCode).toBe(204);
+    expect((await project(linked.id)).githubUpdate).toBeUndefined();
+    expect((await api.inject({ method: 'POST', url: endpoint + '/fetch', headers })).statusCode).toBe(409);
+    expect(remoteCalls).toBe(0);
+    expect((await api.inject({ method: 'POST', url: endpoint + '/revalidate-access', headers })).statusCode).toBe(403);
+    expect((await capabilities(linked.id)).accessBlocked).toBe(true);
+    allowed = true;
+    expect((await api.inject({ method: 'POST', url: endpoint + '/revalidate-access', headers })).statusCode).toBe(200);
+    expect((await deliver(changed, revokedDelivery, undefined, 'installation_repositories')).statusCode).toBe(204);
+    expect((await capabilities(linked.id)).accessBlocked).toBeUndefined();
+    onRepositoryRead = () => deliver(changed, randomUUID(), undefined, 'installation_repositories');
+    expect((await api.inject({ method: 'POST', url: endpoint + '/revalidate-access', headers })).statusCode).toBe(409);
+    expect((await capabilities(linked.id)).accessBlocked).toBe(true);
+    onRepositoryRead = undefined;
+    expect((await deliver({ action: 'suspend', installation: { id: 200, app_id: 100, account: { id: 4 } } },
+      randomUUID(), undefined, 'installation')).statusCode).toBe(204);
+    expect((await capabilities(sibling.id)).accessBlocked).toBe(true);
+    expect((await project(linked.id)).stable).toBe(linked.stable);
     expect((await api.inject({ method: 'DELETE', url: '/api/projects/' + linked.id + '/github', headers })).statusCode).toBe(200);
     expect((await project(linked.id)).githubUpdate).toBeUndefined();
   } finally { await api.close(); await rm(root, { force: true, recursive: true }); }

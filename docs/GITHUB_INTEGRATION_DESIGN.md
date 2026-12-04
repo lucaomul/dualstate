@@ -43,3 +43,9 @@ The runtime SQLite database retains at most six records per candidate for 30 day
 ## Evidence attached at publication
 
 When creating a pull request, the server writes the approved candidate, stable base, ordered input SHAs, compiler diagnostic count, and any exact-revision isolated check recorded at approval. GitHub receives the summary as PR text along with the new review branch. Paths, source snippets, team notes, provider credentials and private check output stay inside DualState. Recovery only adopts a matching PR for the same head commit, review branch, target branch and repository. Existing PR bodies are preserved.
+
+## Revoked installation and repository access
+
+The configured signed webhook endpoint handles repository removal, installation deletion and installation suspension for connected projects. These events block remote fetch, review publication and provider status reads for the affected links, clear pending fetch notices and preserve local Git state and existing evidence. A repository removal affects only the listed repository IDs. An installation suspension or deletion applies to that installation. Replay deduplication uses the existing bounded delivery journal.
+
+A permitted project administrator or organization owner with project maintainer access can use **Project Overview → GitHub synchronization → Revalidate repository access**. `POST /api/projects/:project/github/revalidate-access` verifies a fresh repository-scoped read through the configured installation. It clears the block for that repository only. Access fails closed if a newer revocation arrives while verifying. Links may be disconnected normally while blocked. Connections that have no webhook signing key still rely on GitHub's token issuance and access checks. Live installation and repository lifecycle validation remains a staging requirement.

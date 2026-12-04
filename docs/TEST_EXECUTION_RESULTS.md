@@ -243,3 +243,7 @@ The focused billing and preview tests passed, including signed bad/expired event
 ## Organization-wide Intent Contracts
 
 Lint, strict TypeScript, the production build, 11 focused API/rule tests and 7 Chromium journeys passed. Real Git fixtures evaluated changed, preserved and absent paths, prevented approval of a protected change, allowed a safe candidate, and retained policy evidence after the owner changed settings and the service restarted. The browser exercised owner editing and member read-only access. A full preceding Chromium run had a timeout in the existing narrow-screen companion journey. Three focused repeats of that journey passed.
+
+## GitHub revocation and connection recovery
+
+Seven GitHub API and Git tests and the focused Chromium publication journey passed. The signed fixture removed access for one linked repository, blocked only that link, denied remote operations before provider calls, and required authorized provider verification to restore access. A duplicate delivery did not undo recovery, a concurrent revocation prevented stale verification, and suspension blocked the sibling repository too. Chromium saw the control disable via the live event and revalidated it. The provider was controlled and Git state and branch transfer used a real local repository.

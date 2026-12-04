@@ -468,7 +468,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.importGit(body.name, source.url, body.branch,
       { installation: app.installationId, repository: source.id, credential: source.credential });
   });
-  function githubProject(request: FastifyRequest) {
+  function githubProject(request: FastifyRequest, allowBlocked = false) {
     const { project } = projectParams.parse(request.params);
     const org=members.organizations.projectOrganization(project);
     let app:GitHubApp|undefined;
@@ -480,6 +480,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     } else app=github(request.access);
     const link = workspace.githubLink(project);
     if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
+    if (!allowBlocked) workspace.requireGitHubAccess(link);
     return { app, project, link };
   }
   api.get(githubRoute + '/capabilities', request => {
@@ -488,8 +489,19 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const actor = request.access!;
     const permitted = org ? members.organizations.isOwner(org, actor.actor.id) && (actor.admin || actor.roles[project] === 'maintainer') : actor.admin;
     const app = org ? connections.get(org) : options.github;
-    const canManage = Boolean(permitted && app && workspace.githubLink(project)?.installation === app.installationId);
-    return { canManage, publish: canManage && !!options.githubPublish };
+    const link = workspace.githubLink(project);
+    const canManage = Boolean(permitted && app && link?.installation === app.installationId);
+    const blocked = canManage && !!link && workspace.githubAccessBlocked(link);
+    return { canManage, publish: canManage && !blocked && !!options.githubPublish, ...(blocked && { accessBlocked: true }) };
+  });
+  api.post(githubRoute + '/revalidate-access', async request => {
+    const { app, project, link } = githubProject(request, true);
+    return workspace.revalidateGitHub(project, link, async () => {
+      await app.source(link.repository);
+      requireCurrentRole(request, project, 'maintainer');
+      if (githubProject(request, true).app !== app)
+        throw new InputError('The GitHub installation changed during this request', 409);
+    });
   });
   api.post(githubRoute + '/fetch', async request => {
     const { app, project, link } = githubProject(request);
@@ -557,7 +569,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.delete(githubRoute, request => {
     const { project } = projectParams.parse(request.params);
-    if (members.organizations.ownsProject(project)) githubProject(request);
+    if (members.organizations.ownsProject(project)) githubProject(request, true);
     else requireAdmin(request.access, membershipEnabled);
     return workspace.disconnectGitHub(project);
   });
@@ -1135,6 +1147,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   if (webhookKeys.size) {
     await registerGitHubWebhooks(api, webhookKeys, (installation,delivery, repo, branch, revision) => {
       for (const project of workspace.recordGitHubUpdate(installation, repo, branch, revision, installation+':'+delivery)) events.publish({ project });
+    }, (installation, delivery, repositories) => {
+      for (const project of workspace.revokeGitHubAccess(installation, repositories, installation + ':' + delivery)) events.publish({ project });
     });
   }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });

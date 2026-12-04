@@ -161,7 +161,7 @@ export function App() {
     : requestedState && !requestedState.archived ? requestedState : liveStates[0];
   const base = project ? '/projects/' + project.id : '';
   const githubCapabilities = useQuery({ queryKey: ['github-capabilities', base, tokenEpoch], enabled: Boolean(project?.github),
-    queryFn: () => api<{canManage:boolean;publish:boolean}>(base + '/github/capabilities') });
+    queryFn: () => api<{canManage:boolean;publish:boolean;accessBlocked?:boolean}>(base + '/github/capabilities') });
   const identity = access.data?.actor.id;
   const presence = useProjectPresence(project?.id, stateId === 'stable' ? undefined : state?.id,
     page === 'Code Studio' ? selectedFile || undefined : undefined, identity, Boolean(location.shared && selectedFile && page === 'Code Studio' && canEdit));
@@ -223,6 +223,7 @@ export function App() {
       void client.invalidateQueries({ queryKey: ['projects'] });
       void client.invalidateQueries({ queryKey: ['integrations'] });
       void client.invalidateQueries({ queryKey: ['candidate-checks'] });
+      void client.invalidateQueries({ queryKey: ['github-capabilities'] });
       void client.invalidateQueries({ queryKey: ['timeline'] });
       void client.invalidateQueries({ queryKey: ['impact-notices'] });
       clearTimeout(pipRefresh);
@@ -502,7 +503,10 @@ export function App() {
           {project.githubUpdate && <Notice>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</Notice>}
           <div className="actions"><button onClick={() => go('Independent States')}>Manage development states</button><button onClick={() => go('Activity')}>View project activity</button></div>
         </Panel>{project.github && githubCapabilities.data?.canManage && <GitHubProject key={project.id} project={project}
-          owner={access.data?.actor.name ?? "Project member"} theme={theme} changed={refresh} open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
+          accessBlocked={githubCapabilities.data.accessBlocked}
+          owner={access.data?.actor.name ?? "Project member"} theme={theme}
+          changed={async () => { await refresh(); await githubCapabilities.refetch(); }}
+          open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
         </div> : page === 'Sources & Imports' && access.data?.admin ? <div className="source-layout">
           <SourceChoices selected={sourceMode} select={showSource} />
           {(sourceMode === 'create' || sourceMode === 'archive') && <Panel title={sourceMode === 'archive' ? 'Import a ZIP archive' : 'Create a project'}>

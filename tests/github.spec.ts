@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,6 +12,7 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
   const upstream = join(root, 'upstream');
   await mkdir(upstream);
   const admin = 'github-browser-administrator-fixture';
+  const webhook = randomBytes(32).toString('hex');
   const credential = 'github-browser-installation-fixture';
   const source = { id: 700, full_name: 'example/private-tool', private: true, default_branch: 'trunk' };
   const key = String(generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }));
@@ -49,7 +50,7 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
     if (url.pathname === '/repos/example/private-tool/pulls/17') return Response.json(publication);
     throw new Error('Unexpected mocked provider operation');
   });
-  const api = await createApi({ root, token: admin, github: app, githubPublish: true, webRoot: resolve('apps/web/dist'),
+  const api = await createApi({ root, token: admin, github: app, githubWebhookSecret: webhook, githubPublish: true, webRoot: resolve('apps/web/dist'),
     fetchSource: async (cwd, url, branch, access, depth = 1) => {
       expect(url).toBe('https://github.com/example/private-tool.git');
       expect(access).toBe(credential);
@@ -158,11 +159,22 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
     await expect(page.getByRole('link', { name: 'Open pull request #17 on GitHub' })).toHaveAttribute('href',
       'https://github.com/example/private-tool/pull/17');
     await page.goto(projectUrl);
+    await expect(page.getByRole('button', { name: 'Fetch and compare' })).toBeEnabled();
+    const event = JSON.stringify({ action: 'removed', installation: { id: 200 }, repositories_removed: [{ id: 700 }] });
+    const signature = createHmac('sha256', webhook).update(event).digest('hex');
+    const delivery = await page.request.post(browserOrigin + '/api/github/webhooks', { data: event, headers: {
+      'content-type': 'application/json', 'x-github-event': 'installation_repositories',
+      'x-github-delivery': randomUUID(), 'x-hub-signature-256': 'sha256=' + signature,
+    } });
+    expect(delivery.status()).toBe(204);
+    await expect(page.getByRole('button', { name: 'Fetch and compare' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Revalidate repository access' }).click();
+    await expect(page.getByRole('button', { name: 'Fetch and compare' })).toBeEnabled();
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm disconnect' }).click();
     await expect(page.getByRole('heading', { name: 'GitHub synchronization' })).toHaveCount(0);
     const disconnected = await (await page.request.get(endpoint, { headers })).json();
     expect(disconnected.github).toBeUndefined();
     expect(disconnected.states).toHaveLength(1);
-  } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
+  } finally { await page.close(); await api.close(); await rm(root, { force: true, recursive: true }); }
 });
