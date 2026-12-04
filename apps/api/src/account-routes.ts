@@ -39,6 +39,7 @@ const profile = z
   })
   .strict();
 interface Services {
+  applicationExportIndex:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
   privateConversationIndex:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
   identityErasure?:IdentityEraser;
   members: WorkspaceMembers;
@@ -95,6 +96,9 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
     return result;
   });
   const authorizedProjects=(actor:{id:string;name:string})=>Object.keys(members.session(actor).roles).sort();
+  api.get(root+'/export/builder-applications',route,req=>{
+    const {actor,identity}=self(req);return services.applicationExportIndex(actor.id,personalScope(identity),authorizedProjects(actor),req.query);
+  });
   api.get(root+'/export/conversations',route,req=>{
     const {actor,identity}=self(req);return services.privateConversationIndex(actor.id,personalScope(identity),authorizedProjects(actor),req.query);
   });
@@ -118,7 +122,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       {id:'personal-memory',endpoint:'/api/pip/memories',availability:'available',completion:'complete',maximumRecords:100},
       {id:'personal-pip-responses',discovery:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor',note:'Current-scope retained dispositions and personal acknowledgment/dismissal history'},
       {id:'personal-memory-audit',endpoint:root+'/export/memory-history',availability:'available',completion:'complete',pagination:'signed-cursor',retentionDays:30},
-      {id:'builder-application-evidence',availability:'not_implemented',completion:'missing',note:'Account export does not yet include durable workspace proposal-application receipts'},
+      {id:'builder-application-evidence',endpoint:root+'/export/builder-applications',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Retained request/proposal markers and latest durable receipt; older unrecorded/overwritten attempts unavailable; no Git recovery during export'},
       {id:'shared-authored-records',availability:'not_implemented',completion:'missing',note:'Requires current-scope attribution and privacy policy; not another member’s private data'},
       {id:'browser-drafts',availability:'client_only',completion:'external',note:'Not stored on the API host'}
     ],excluded:['credentials','BYOK keys','authorization grants','signing keys','other accounts private records']};

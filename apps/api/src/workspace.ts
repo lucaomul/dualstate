@@ -1,3 +1,4 @@
+import {applicationEvidence} from './builder-application-evidence.ts';
 import { requirementKey, testIntentSchema } from './test-intents.ts';
 import { ReviewQueue } from './review-queue.ts';
 import { PreviewStartBudget } from './preview-budget.ts';
@@ -752,6 +753,14 @@ export class Workspace {
     const files = await reviewBuilderChanges(this.repo(project), revision, changes);
     return { stale: this.archived(state) || head !== revision,
       files: files.map(({ kind, path, to, before, after }) => ({ kind, path, to, before, after })) };
+  }
+
+  exportBuilderApplication(project:string,state:string,proposal:string,base:string,actor:string){
+    this.requireProject(project);
+    const entry=this.db.prepare('SELECT receipt,completed FROM builder_applications WHERE project=? AND state=? AND proposal=?').get(project,state,proposal);
+    if(!entry)return null;
+    this.stateRow(project,state);
+    return applicationEvidence(entry.receipt,entry.completed,state,base,actor);
   }
 
   async builderReceipt(project: string, state: string, proposal: string): Promise<BuilderReceipt | null> {

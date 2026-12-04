@@ -294,3 +294,23 @@ it('exports retained personal Pip responses and memory audit without other users
  const memory=await call(a.token,'GET','/account/export/memory-history?limit=2');expect(memory.items).toHaveLength(2);expect(memory.next).toBeTruthy();expect((await call(a.token,'GET','/account/export/memory-history?cursor='+memory.next)).items).toHaveLength(1);await call(b.token,'GET','/account/export/memory-history?cursor='+memory.next,undefined,400);
  await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});await call(a.token,'GET',url+'?cursor='+first.next,undefined,404);
 });
+
+it('exports durable application evidence read-only with explicit incomplete, rejection and generation states',async()=>{
+ const {call,people,sql,restart,admin}=await fixture();const {a,b,project}=await people();const state=await call(a.token,'POST','/projects/'+project+'/states',{name:'Applications',owner:'Ari'});
+ const room=randomUUID(),db=sql('builder');db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(room,project,state.id,state.head,a.member.id,'assistant','Evidence');
+ const ids=[];for(const status of ['applied','draft','rejected','interrupted','applied'])ids.push(Number(db.prepare('INSERT INTO messages(room,actor,name,role,text,revision,status) VALUES(?,?,?,?,?,?,?)').run(room,a.member.id,'Builder','assistant','hidden prompt must not appear',state.head,status).lastInsertRowid));db.close();
+ const workspace=sql('workspace'),receipt={state:state.id,base:state.head,revision:state.head,actor:a.member.id,acceptedAt:new Date().toISOString(),files:[{kind:'update',path:'src/api.ts'}]};
+ const insert=workspace.prepare('INSERT INTO builder_applications VALUES(?,?,?,?,?)');insert.run(project,state.id,room+'-'+ids[0],JSON.stringify(receipt),1);insert.run(project,state.id,room+'-'+ids[1],JSON.stringify(receipt),0);
+ const snapshot=workspace.prepare('SELECT * FROM builder_applications ORDER BY proposal').all();
+ const url='/account/export/builder-applications',first=await call(a.token,'GET',url+'?limit=2');expect(first.items.map((row:{application:{status:string}})=>row.application.status)).toEqual(['completed','recorded_incomplete']);expect(first.items[1].application.recovery).toBe('requires_explicit_validation');
+ await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);await call(a.token,'GET',url+'?cursor='+first.next+'bad',undefined,400);await call(a.token,'GET','/account/export/conversations?cursor='+first.next,undefined,400);
+ expect(JSON.stringify(first)).not.toMatch(/hidden prompt|credentials|grant_json/);await restart();
+ const second=await call(a.token,'GET',url+'?cursor='+first.next);expect(second.items[0]).toMatchObject({proposalStatus:'rejected',application:{status:'not_recorded'}});expect(second.items[1]).toMatchObject({proposalStatus:'interrupted',interruptedStage:'builder_generation'});
+ const third=await call(a.token,'GET',url+'?cursor='+second.next);expect(third.items[0]).toMatchObject({proposalStatus:'applied',application:{status:'not_recorded'}});expect(third.next).toBeNull();
+ const transcript=await call(a.token,'GET','/projects/'+project+'/spaces/'+room+'/export');expect(transcript.items[1].application.status).toBe('recorded_incomplete');
+ expect(workspace.prepare('SELECT * FROM builder_applications ORDER BY proposal').all()).toEqual(snapshot);expect((await call(a.token,'GET','/projects/'+project)).states.find((row:{id:string})=>row.id===state.id).head).toBe(state.head);
+ workspace.prepare('UPDATE builder_applications SET receipt=? WHERE proposal=?').run(JSON.stringify({...receipt,actor:b.member.id}),room+'-'+ids[0]);await call(a.token,'GET',url,undefined,409);
+ workspace.prepare('UPDATE builder_applications SET receipt=? WHERE proposal=?').run('{bad',room+'-'+ids[0]);await call(a.token,'GET',url,undefined,409);
+ workspace.prepare('UPDATE builder_applications SET receipt=? WHERE proposal=?').run(JSON.stringify(receipt),room+'-'+ids[0]);
+ await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});await call(a.token,'GET','/projects/'+project+'/spaces/'+room+'/export',undefined,404);expect((await call(a.token,'GET',url+'?cursor='+first.next)).items).toEqual([]);workspace.close();
+});

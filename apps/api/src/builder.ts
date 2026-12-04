@@ -129,7 +129,7 @@ export function builderRoutes(
     if(selected.kind!=='assistant'||selected.owner!==req.access!.actor.id)throw new InputError('Private assistant conversation not found',404);
     const {after,limit}=z.object({after:z.coerce.number().int().nonnegative().safe().default(0),limit:z.coerce.number().int().min(1).max(4).default(4)}).strict().parse(req.query);
     const page=db.prepare('SELECT id,actor,name,role,text,path,revision,status FROM messages WHERE room=? AND id>? ORDER BY id LIMIT ?').all(selected.id,after,limit+1);
-    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null,attempt:db.prepare('SELECT a.request,a.model,a.draft,a.impact,c.paths,f.reason AS failure FROM builder_attempts a LEFT JOIN builder_change_scopes c ON c.response=a.response LEFT JOIN builder_failures f ON f.response=a.response WHERE a.response=?').get(message.id)??null}));
+    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null,application:message.role==='assistant'?workspace.exportBuilderApplication(selected.project,selected.state,selected.id+'-'+message.id,String(message.revision),selected.owner):null,attempt:db.prepare('SELECT a.request,a.model,a.draft,a.impact,c.paths,f.reason AS failure FROM builder_attempts a LEFT JOIN builder_change_scopes c ON c.response=a.response LEFT JOIN builder_failures f ON f.response=a.response WHERE a.response=?').get(message.id)??null}));
     authorize(req,selected.project,'reader');
     return {version:1,room:selected.id,project:selected.project,items,next:page.length>limit?Number(page[limit-1].id):null,consistency:'live-keyset'};
   });
@@ -619,6 +619,20 @@ export function builderRoutes(
   });
   return {
     organizationUsed: (organization: string) => usage.organizationUsed(organization),
+    applicationExportIndex(actor:string,scope:string,projects:string[],query:unknown){
+      const page=exportPagination.context(scope,'builder-applications',query);
+      const rows=db.prepare(`SELECT m.id,m.status,m.revision,r.id AS room,r.project,r.state FROM messages m JOIN rooms r ON r.id=m.room
+        WHERE r.owner=? AND r.kind='assistant' AND r.project IN (SELECT value FROM json_each(?)) AND m.role='assistant'
+        AND (m.status IN ('draft','rejected','applied','interrupted','failed','cancelled') OR EXISTS(SELECT 1 FROM builder_change_scopes c WHERE c.response=m.id))
+        AND m.id>? ORDER BY m.id LIMIT ?`).all(actor,JSON.stringify(projects),Number(page.after||0),page.limit+1);
+      const items=rows.slice(0,page.limit).map(row=>{
+        const proposal=String(row.room)+'-'+row.id;
+        const application=workspace.exportBuilderApplication(String(row.project),String(row.state),proposal,String(row.revision),actor);
+        return {...row,account:actor,proposal,sourceRevision:row.revision,application:application??{status:'not_recorded',receipt:null,recovery:'unknown'},
+          proposalStatus:row.status,interruptedStage:!application&&['interrupted','failed','cancelled'].includes(String(row.status))?'builder_generation':null};
+      });
+      return {version:1,items,next:rows.length>page.limit?page.next(String(rows[page.limit-1].id)):null,consistency:'live-keyset',coverage:'Retained proposal/request markers and latest durable receipt; unrecorded preflight failures and overwritten historical receipts cannot be reconstructed',readOnly:true};
+    },
     privateConversationIndex(actor:string,scope:string,projects:string[],query:unknown){
       const page=exportPagination.context(scope,'private-conversations',query);
       const rows=db.prepare(`SELECT id,project,state,revision,title FROM rooms WHERE owner=? AND kind='assistant' AND project IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id COLLATE BINARY LIMIT ?`).all(actor,JSON.stringify(projects),page.after,page.limit+1);
