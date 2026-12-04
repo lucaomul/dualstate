@@ -38,3 +38,15 @@ Show Passport freshness separately from historical results. An integrated record
 Shared interfaces live in `packages/shared/src/index.ts`. Present empty and unavailable states explicitly. Keep advisory maintainer feedback separate from local stable approval and GitHub's review requirements.
 
 For private developer conversations, hosted account config, personal request limits, historical checkpoints, retained output and ordered combinations, use the [review workbench contracts](REVIEW_WORKBENCH.md).
+
+## Multi-file Builder proposals
+
+In an owned assistant room, send the usual provider, model and prompt to `POST /api/projects/:project/spaces/:room/messages` with `changePaths` listing up to eight explicitly selected paths, including new files and rename destinations. Omit the single-file `path` and `draft` options. Supply `expectedRevision` when repeating a request. The server sends only selected existing files and the existing bounded conversation/analysis context. The same SSE endpoint handles the response. `BuilderAttempt` retains the selection and a safe failure code. Provider response text never supplies tools or permissions.
+
+| Method | Suffix under the room | Contract |
+| --- | --- | --- |
+| GET | `/proposals/:message` | Owner with current project access. Returns `BuilderProposalReview` with base revision, stale status, before/after text and operation for each file, and receipt after success. |
+| POST | `/proposals/:message/apply` | Owner with contributor access sends `{revision, confirm: true}`. Returns state, revision, receipt and `replayed`. |
+| POST | `/proposals/:message/disposition` | Existing reject/restore operation. Applied proposals return 409. |
+
+The server validates selected paths and file content, stages the complete change in an isolated Git worktree, then advances the selected development state in one fast-forward. Stable stays separate. Rejected, stale, conflicting and already-pending changes cannot mutate the state. A lost response can be retried with the same base revision. Git reachability recovers a pending receipt after an interruption. Only one successful application appears in the shared project timeline. Fetch the new state revision to refresh preview and analysis. Rename destinations must be free, and a batch may touch each path only once. The existing single-file draft and Studio workflow remain available.

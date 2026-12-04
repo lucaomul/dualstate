@@ -1,10 +1,19 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Project, SourceFile, WorkspaceAccess } from '../../../packages/shared/src/index';
-import type { BuilderAttempt } from '../../../packages/shared/src/builder';
+import type { BuilderAttempt, BuilderFailure } from '../../../packages/shared/src/builder';
 import { api } from './api';
 import { BuilderStream } from './BuilderStream';
 import { insertProposalDraft } from './drafts';
+import { BuilderProposal } from './BuilderProposal';
+
+const failures: Record<BuilderFailure, string> = {
+  rate_limited: 'The provider rate-limited this request. Wait before retrying.',
+  provider: 'The provider request did not complete.',
+  invalid_proposal: 'The provider did not return valid changes for the selected paths.',
+  timeout: 'The provider request timed out.',
+  interrupted: 'The service restarted before the request finished.',
+};
 
 type Room = { id: string; title: string; kind: 'discussion' | 'assistant' | 'direct'; recipient: string | null; owner: string; state: string; revision: string };
 type Message = {
@@ -23,11 +32,13 @@ export function Builder({
   open,
   initial,
   roomLink,
+  theme,
 }: {
   roomLink?: string;
   initial?: { room: string; request: string; path: string; revision: string; draft?: boolean };
   project: Project;
   access: WorkspaceAccess;
+  theme: string;
   open: (state: string, path: string, split?: boolean) => void;
 }) {
   const client = useQueryClient();
@@ -37,7 +48,8 @@ export function Builder({
     [model, setModel] = useState('');
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
-  const [retry, setRetry] = useState<{ room: string; response: number; request: string; path?: string; revision: string; draft: boolean; includeImpact: boolean }>();
+  const [retry, setRetry] = useState<{ room: string; response: number; request: string; path?: string; revision: string;
+    draft: boolean; includeImpact: boolean; changePaths?: string[] }>();
   const writable = access.admin || ['contributor', 'maintainer'].includes(access.roles[project.id]);
   const rooms = useQuery({
     queryKey: ['spaces', project.id, access.actor.id],
@@ -341,7 +353,8 @@ export function Builder({
             {thread.data?.messages.map((m) => (
               <article key={m.id} data-role={m.role}>
                 <strong>{m.name}</strong> · {m.status} · <code>{m.revision.slice(0, 8)}</code>
-                {m.attempt && <p>{m.attempt.model} · {m.attempt.draft ? 'Replacement proposal' : 'Review request'}</p>}
+                {m.attempt && <p>{m.attempt.model} · {m.attempt.changePaths ? 'Multi-file proposal' : m.attempt.draft ? 'Replacement proposal' : 'Review request'}</p>}
+                {m.attempt?.failure && <p role="status">{failures[m.attempt.failure]}</p>}
                 {m.path && (
                   <p>
                     <code>{m.path}</code>
@@ -349,7 +362,7 @@ export function Builder({
                 )}
                 {m.status === 'streaming' ? (
                   <BuilderStream key={m.id} endpoint={endpoint} fallback={m.text} />
-                ) : (
+                ) : (!m.attempt?.changePaths || !['draft', 'rejected', 'applied', 'failed'].includes(m.status)) && (
                   <pre className="patch">{m.text}</pre>
                 )}
                 {room.kind === 'assistant' && writable && m.attempt?.retryText && (
@@ -359,7 +372,7 @@ export function Builder({
                     setProvider(m.name);
                     setModel(attempt.model);
                     setRetry({ room: room.id, response: m.id, request: attempt.retryText, path: m.path ?? undefined,
-                      revision: m.revision, draft: attempt.draft, includeImpact: attempt.includeImpact });
+                      revision: m.revision, draft: attempt.draft, includeImpact: attempt.includeImpact, changePaths: attempt.changePaths });
                   }}>Prepare retry</button>
                 )}
                 {room.kind === 'assistant' && writable && (m.status === 'draft' || m.status === 'rejected') && (
@@ -369,6 +382,9 @@ export function Builder({
                     {m.status === 'draft' ? 'Reject proposal' : 'Restore proposal'}
                   </button>
                 )}
+                {m.attempt?.changePaths && ['draft', 'rejected', 'applied'].includes(m.status) &&
+                  <BuilderProposal endpoint={endpoint + '/proposals/' + m.id} revision={m.revision} theme={theme}
+                    busy={busy} writable={writable} act={act} open={open} />}
                 {m.status === 'draft' && m.path && writable && (
                   <button
                     disabled={busy}
@@ -406,12 +422,14 @@ export function Builder({
                 const form = e.currentTarget,
                   fields = new FormData(form);
                 void act(async () => {
+                  const changePaths = String(fields.get('changePaths') ?? '').split(/\r?\n/).map(path => path.trim()).filter(Boolean);
                   await api(endpoint + '/messages', 'POST', {
                     text: fields.get('text'),
                     path: fields.get('path') || undefined,
                     provider: room.kind === 'assistant' ? provider : undefined,
                     model: room.kind === 'assistant' ? selectedModel : undefined,
                     draft: fields.has('draft'),
+                    changePaths: changePaths.length ? changePaths : undefined,
                     includeImpact: fields.has('impact'),
                     mention: fields.get('mention') || undefined,
                     expectedRevision: prepared?.revision,
@@ -459,7 +477,12 @@ export function Builder({
                     <input type="checkbox" name="draft" defaultChecked={prepared?.draft ?? Boolean(fix)} />
                     Propose replacement for the selected file
                   </label>
-                  <p>Sending shares the request, recent conversation and selected file contents with {provider}.</p>
+                  <label>
+                    Multi-file proposal paths (optional)
+                    <textarea name="changePaths" rows={3} maxLength={1940} defaultValue={activeRetry?.changePaths?.join('\n')} />
+                  </label>
+                  <p>For a multi-file proposal, enter one path per line, including new files and rename destinations. Leave the single-file path and replacement option empty.</p>
+                  <p>Sending shares the request, recent conversation and selected existing file contents with {provider}.</p>
                 </>
               )}
               <button disabled={busy || running || (room.kind === 'assistant' && !canSend)}>

@@ -439,7 +439,7 @@ export function App() {
         <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
       {page === 'Join project' ? <Panel title="Use a project invitation"><JoinProject signIn={applyToken}
         open={id => navigate({ page: 'Live Workspace', project: id })} /><p className="muted">Already have an access token? <button className="link" onClick={() => go('Settings')}>Open access settings</button></p></Panel>
-      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={builderContext?.project===project.id?builderContext:undefined}/></Suspense>
+      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} theme={theme} open={openFile} initial={builderContext?.project===project.id?builderContext:undefined}/></Suspense>
       : page === 'Team' && access.data ? <div className="stack">
         {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
         {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')} compare={openPipAction} openSource={openFile}

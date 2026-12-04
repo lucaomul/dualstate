@@ -149,3 +149,63 @@ test('a failed provider request can be retried after reload and its proposal exp
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('reviews a multi-file proposal, applies it once, and opens an exact-revision preview', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'builder-batch-')),
+    token = randomBytes(24).toString('hex');
+  const app = await createApi({
+    root, token, webRoot: resolve('apps/web/dist'), builderKey: randomBytes(32).toString('base64'),
+    providerTransport: async url => {
+      if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled-model' }] });
+      const proposal = { changes: [
+        { kind: 'update', path: 'index.html', content: '<!doctype html><h1>Updated together</h1>' },
+        { kind: 'add', path: 'notes.txt', content: 'Reviewed application\n' },
+      ] };
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: JSON.stringify(proposal) } }] }) + '\n\ndata: [DONE]\n\n');
+    },
+  });
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const headers = { authorization: 'Bearer ' + token };
+    async function post(path: string, data: object) {
+      const response = await page.request.post(origin + '/api' + path, { headers, data });
+      expect(response.ok(), await response.text()).toBe(true);
+      return response.json();
+    }
+    const project = await post('/projects', { name: 'Batch review', files: [{ path: 'index.html', content: '<h1>Before review</h1>' }] });
+    const base = '/projects/' + project.id;
+    const state = await post(base + '/states', { name: 'Batch', owner: 'Engineer' });
+    const room = await post(base + '/spaces', { state: state.id, revision: state.head, title: 'Review two changes', kind: 'assistant' });
+    await page.addInitScript(key => sessionStorage.setItem('dualstate-token', key), token);
+    await page.goto(origin + '/#builder?project=' + project.id + '&room=' + room.id);
+    await page.getByLabel('Personal API key').fill(randomBytes(24).toString('hex'));
+    await page.getByRole('button', { name: 'Connect provider' }).click();
+    await page.getByLabel('Request', { exact: true }).fill('Update and document the application.');
+    await page.getByLabel('Multi-file proposal paths').fill('index.html\nnotes.txt');
+    await page.getByRole('button', { name: 'Send to provider' }).click();
+    await page.getByRole('button', { name: 'Review multi-file proposal' }).click();
+    await page.getByRole('button', { name: 'update index.html' }).click();
+    await expect(page.getByRole('button', { name: 'update index.html' })).toHaveAttribute('aria-pressed', 'true');
+    const apply = page.getByRole('button', { name: 'Apply all changes' });
+    await expect(apply).toBeDisabled();
+    const file = base + '/states/' + state.id + '/file?path=index.html';
+    const getFile = async () => (await page.request.get(origin + '/api' + file, { headers })).json();
+    expect((await getFile()).revision).toBe(state.head);
+    await page.getByLabel('I reviewed the changes').check();
+    await apply.click();
+    await expect(page.getByText('Applied in commit')).toBeVisible();
+    const changed = await getFile();
+    expect(changed.revision).not.toBe(state.head);
+    expect(changed.content).toContain('Updated together');
+    await page.reload();
+    await page.getByRole('button', { name: 'Review multi-file proposal' }).click();
+    await expect(page.getByText('Applied in commit')).toContainText(changed.revision);
+    await page.getByRole('button', { name: 'Open updated Code Studio and preview' }).click();
+    await expect(page).toHaveURL(/[?&]view=split/);
+    await expect(page.frameLocator('iframe[title$=" application output"]').getByText('Updated together')).toBeVisible();
+  } finally {
+    await page.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

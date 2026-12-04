@@ -64,6 +64,7 @@ const activityRoutes = new Map<string, ActivityAction>([
   ['POST /api/projects/:project/states', 'state_created'],
   ['PUT ' + stateRoute + '/file', 'file_saved'],
   ['POST ' + stateRoute + '/file-operation', 'file_changed'],
+  ['POST /api/projects/:project/spaces/:room/proposals/:message/apply', 'file_changed'],
   ['POST ' + sharedRoute + '/publish', 'file_saved'],
   ['POST ' + stateRoute + '/analysis-jobs', 'analysis_queued'],
   ['POST ' + stateRoute + '/checks', 'checks_queued'],
@@ -263,11 +264,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const action = activityRoutes.get(request.method + ' ' + request.routeOptions.url);
     const params = request.params as { project?: string; state?: string; report?: string } | undefined;
     if (!action || !params?.project || !request.access || reply.statusCode >= 300 || !payload || typeof payload !== 'object') return payload;
-    const result = payload as { id?: string; report?:string; reused?:boolean; revision?: string; head?: string; candidate?: string; status?: string };
+    const result = payload as { id?: string; state?: string; report?:string; reused?:boolean; replayed?:boolean; revision?: string; head?: string; candidate?: string; status?: string };
     const input = request.body as { path?: string; preview?: boolean; revision?: string } | undefined;
-    if (result.reused || input?.preview || (action === 'file_saved' && input?.revision === result.revision) ||
+    if (result.reused || result.replayed || input?.preview || (action === 'file_saved' && input?.revision === result.revision) ||
         (action === 'analysis_queued' && result.status !== 'queued')) return payload;
-    const state = params.state ?? (action === 'state_created' ? result.id : undefined);
+    const state = params.state ?? result.state ?? (action === 'state_created' ? result.id : undefined);
     const report = params.report ?? (action === 'candidate_built' ? result.id??result.report : undefined);
     const revision = result.revision ?? result.head ?? result.candidate;
     if (state && (action === 'file_saved' || action === 'file_changed')) scheduleAnalysis(params.project, state);

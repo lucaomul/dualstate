@@ -16,6 +16,8 @@ import { previewRuntime } from './preview-runtime.ts';
 import { repositoryProfile } from './repository-profile.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
+import { collectBuilderContext, reviewBuilderChanges } from './builder-changes.ts';
+import type { BuilderChange, BuilderReceipt } from '../../../packages/shared/src/builder.ts';
 import type { GitHubApp } from './github.ts';
 import { delta, fetchRemote, pushReview, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
 
@@ -97,6 +99,11 @@ export class Workspace {
       CREATE TABLE IF NOT EXISTS forecasts(project TEXT REFERENCES projects, cache_key TEXT, report TEXT REFERENCES integrations,
         created INTEGER NOT NULL, PRIMARY KEY(project,cache_key));
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
+      CREATE TABLE IF NOT EXISTS builder_applications (
+        project TEXT NOT NULL REFERENCES projects(id), state TEXT NOT NULL REFERENCES states(id),
+        proposal TEXT NOT NULL, receipt TEXT NOT NULL, completed INTEGER NOT NULL,
+        PRIMARY KEY(project,state,proposal)
+      );
 
     `);
     this.reviewQueue = new ReviewQueue(this.db);
@@ -656,6 +663,98 @@ export class Workspace {
         throw error;
       }
       return { path, revision: await this.revision(project, id), content };
+    });
+  }
+
+  async builderContext(project: string, state: string, revision: string, paths: string[]) {
+    this.requireStateAccess(project, state, true);
+    return collectBuilderContext(this.repo(project), revision, paths);
+  }
+
+  async builderReview(project: string, state: string, revision: string, changes: BuilderChange[]) {
+    const head = await this.revision(project, state);
+    const files = await reviewBuilderChanges(this.repo(project), revision, changes);
+    return { stale: this.archived(state) || head !== revision,
+      files: files.map(({ kind, path, to, before, after }) => ({ kind, path, to, before, after })) };
+  }
+
+  async builderReceipt(project: string, state: string, proposal: string): Promise<BuilderReceipt | null> {
+    this.stateRow(project, state);
+    const entry = this.db.prepare('SELECT receipt,completed FROM builder_applications WHERE project=? AND state=? AND proposal=?')
+      .get(project, state, proposal);
+    if (!entry) return null;
+    const receipt = JSON.parse(String(entry.receipt)) as BuilderReceipt;
+    if (!entry.completed) {
+      const current = await this.revision(project, state);
+      try { await git(this.repo(project), 'merge-base', '--is-ancestor', receipt.revision, current); }
+      catch (issue) {
+        if ((issue as { code?: number }).code === 1) return null;
+        throw issue;
+      }
+      this.db.prepare('UPDATE builder_applications SET completed=1 WHERE project=? AND state=? AND proposal=? AND receipt=?')
+        .run(project, state, proposal, String(entry.receipt));
+    }
+    return receipt;
+  }
+
+  async changeBuilderDisposition(project: string, state: string, proposal: string, change: () => void) {
+    return this.mutation(project, async () => {
+      if (await this.builderReceipt(project, state, proposal)) throw new InputError('The proposal was already applied', 409);
+      change();
+    });
+  }
+
+  async applyBuilderChanges(project: string, state: string, proposal: string, actor: string, base: string,
+    changes: BuilderChange[], authorize: (retry: boolean) => void) {
+    this.stateRow(project, state);
+    return this.mutation(project, async () => {
+      const existing = await this.builderReceipt(project, state, proposal);
+      authorize(Boolean(existing));
+      if (existing) return { receipt: existing, replayed: true };
+      this.requireActive(state);
+      const repo = this.repo(project);
+      if (await this.revision(project, state) !== base)
+        throw new InputError('The state advanced. Request a fresh proposal.', 409);
+      const folder = this.work(project, state);
+      if (await git(folder, 'status', '--porcelain', '--untracked-files=all'))
+        throw new InputError('The managed worktree has pending changes', 409);
+      const files = await reviewBuilderChanges(repo, base, changes);
+      const scratch = join(this.root, project, 'proposal-' + randomUUID());
+      await git(repo, 'worktree', 'add', '--detach', scratch, base);
+      let revision: string;
+      try {
+        for (const file of files) {
+          if (file.to || file.after === null) await rm(join(scratch, file.path));
+          if (file.after !== null) await this.write(scratch, file.to ?? file.path, file.after);
+        }
+        await git(scratch, 'add', '-f', '-A', '--', ...files.flatMap(file => file.to ? [file.path, file.to] : [file.path]));
+        for (const file of files) {
+          if (file.to && file.executable) await git(scratch, 'update-index', '--chmod=+x', '--', file.to);
+        }
+        await git(scratch, 'commit', '-m', 'Apply reviewed Builder proposal ' + proposal);
+        revision = await this.head(scratch, 'HEAD');
+      } finally {
+        await git(repo, 'worktree', 'remove', '--force', scratch);
+      }
+      authorize(false);
+      const receipt: BuilderReceipt = { state, base, revision, actor, acceptedAt: new Date().toISOString(),
+        files: files.map(({ kind, path, to }) => ({ kind, path, to })) };
+      this.db.prepare(`INSERT INTO builder_applications VALUES(?,?,?,?,0)
+        ON CONFLICT(project,state,proposal) DO UPDATE SET receipt=excluded.receipt,completed=0`)
+        .run(project, state, proposal, JSON.stringify(receipt));
+      // Git advances the managed worktree to one commit. A pending receipt can be recovered
+      // after interruption by checking whether that exact commit is reachable from the state.
+      try {
+        await git(folder, 'merge', '--ff-only', '--no-edit', revision);
+      } catch {
+        const applied = await this.builderReceipt(project, state, proposal);
+        if (applied) return { receipt: applied, replayed: false };
+        if (await this.revision(project, state) === base && await git(folder, 'status', '--porcelain', '--untracked-files=all'))
+          await git(folder, 'reset', '--hard', base);
+        throw new InputError('The proposal could not be applied to this state', 409);
+      }
+      this.db.prepare('UPDATE builder_applications SET completed=1 WHERE project=? AND state=? AND proposal=?').run(project, state, proposal);
+      return { receipt, replayed: false };
     });
   }
 

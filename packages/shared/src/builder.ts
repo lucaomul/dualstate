@@ -3,4 +3,39 @@ export interface BuilderAttempt {
   draft: boolean;
   includeImpact: boolean;
   retryText?: string;
+  changePaths?: string[];
+  failure?: BuilderFailure;
+}
+
+export type BuilderFailure = 'rate_limited' | 'provider' | 'invalid_proposal' | 'timeout' | 'interrupted';
+
+export type BuilderChange =
+  | { kind: 'add' | 'update'; path: string; content: string }
+  | { kind: 'delete'; path: string }
+  | { kind: 'rename'; path: string; to: string; content?: string };
+
+export interface BuilderFileReview {
+  kind: BuilderChange['kind'];
+  path: string;
+  to?: string;
+  before: string | null;
+  after: string | null;
+}
+
+export interface BuilderReceipt {
+  state: string;
+  base: string;
+  revision: string;
+  actor: string;
+  acceptedAt: string;
+  files: { kind: BuilderChange['kind']; path: string; to?: string }[];
+}
+
+export interface BuilderProposalReview {
+  revision: string;
+  state: string;
+  status: 'draft' | 'rejected' | 'applied';
+  stale: boolean;
+  files: BuilderFileReview[];
+  receipt: BuilderReceipt | null;
 }

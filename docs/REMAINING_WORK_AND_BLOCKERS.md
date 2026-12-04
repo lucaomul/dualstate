@@ -4,7 +4,7 @@ The requirement inventory tracks implementation, test evidence and remaining wor
 
 ## Backend work that can proceed locally
 
-1. Extend Builder proposals to atomic changes across multiple files. Preserve a revision-bound application receipt, individual file diffs, cancellation and human acceptance. Expand trusted skills and model-specific controls.
+1. Expand trusted Builder skills and model-specific controls. Atomic multi-file proposals now have an explicit acceptance gate and recoverable Git receipts. Extend proposal analysis, including additional rename patterns and multi-file checks before acceptance.
 2. Expand the isolated runner profiles and improve structured check artifacts, including per-test outcomes and durations. Extend source inspection to supported project layouts beyond the managed React entry. Add retention controls for preview artifacts and exact-revision history.
 3. Extend review and Intent Contract policies to the organization level. Broaden authenticated GitHub synchronization and repository connection lifecycle coverage. Add larger-repository and additional-language analysis evidence.
 4. Extend Pip's authorized job catalog, notification settings and long-running task recovery. Validate memory, project revocation and cleanup on a multi-instance deployment.

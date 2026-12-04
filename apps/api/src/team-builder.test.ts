@@ -1,28 +1,26 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as pause } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { createApi } from './server.ts';
 import { KeyVault } from './builder-provider.ts';
+import { git } from './git.ts';
 
 async function fixture(transport?: typeof fetch) {
   const root = await mkdtemp(join(tmpdir(), 'dualstate-team-'));
   const admin = randomBytes(24).toString('hex');
-  const api = await createApi({
-    root,
-    token: admin,
-    builderKey: randomBytes(32).toString('base64'),
-    providerTransport: transport,
-  });
+  const builderKey = randomBytes(32).toString('base64');
+  const start = () => createApi({ root, token: admin, builderKey, providerTransport: transport });
+  let api = await start();
   async function call(
     token: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
     path: string,
     body?: object,
-    status = 200,
+    status: number | number[] = 200,
   ) {
     const response = await api.inject({
       method,
@@ -30,7 +28,7 @@ async function fixture(transport?: typeof fetch) {
       headers: { authorization: 'Bearer ' + token },
       payload: body,
     });
-    expect(response.statusCode, response.body).toBe(status);
+    expect(Array.isArray(status) ? status : [status], response.body).toContain(response.statusCode);
     return response.json();
   }
   const starter = await call(admin, 'POST', '/projects', { name: 'Personal' });
@@ -39,6 +37,7 @@ async function fixture(transport?: typeof fetch) {
   return {
     listen: () => api.listen({ host: '127.0.0.1', port: 0 }),
     root,
+    restart: async () => { await api.close(); api = await start(); },
     admin,
     call,
     member,
@@ -299,4 +298,130 @@ it('cancels a streaming response on command and again when a contributor loses p
   } finally {
     await f.close();
   }
+});
+
+it('reviews four file operations and commits them atomically with a private recoverable receipt', async () => {
+  const changes = [
+    { kind: 'add', path: 'added.ts', content: 'export const added = 1;\n' },
+    { kind: 'update', path: 'main.ts', content: 'export const main = 2;\n' },
+    { kind: 'rename', path: 'from.ts', to: 'to.ts' },
+    { kind: 'delete', path: 'obsolete.ts' },
+  ];
+  const f = await fixture(async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled' }] });
+    const context = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+    expect(context.files.map((file: { path: string }) => file.path)).toEqual(['added.ts', 'main.ts', 'from.ts', 'to.ts', 'obsolete.ts']);
+    expect(context.files[0].content).toBeNull();
+    return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ changes }) } }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  const { call, admin } = f;
+  try {
+    const project = await call(admin, 'POST', '/projects', {
+      name: 'Atomic Builder', files: [{ path: 'main.ts', content: 'export const main = 1;\n' },
+        { path: 'from.ts', content: 'export const moved = 1;\n' }, { path: 'obsolete.ts', content: '// old\n' }],
+    });
+    const base = '/projects/' + project.id;
+    const owner = await call(admin, 'POST', base + '/members', { name: 'Proposer', role: 'contributor' });
+    const teammate = await call(admin, 'POST', base + '/members', { name: 'Teammate', role: 'contributor' });
+    const state = await call(owner.token, 'POST', base + '/states', { name: 'Review state', owner: 'Proposer' });
+    const room = await call(owner.token, 'POST', base + '/spaces', { state: state.id, revision: state.head, title: 'Changes', kind: 'assistant' });
+    const route = base + '/spaces/' + room.id;
+    const stateUrl = base + '/states/' + state.id;
+    await call(owner.token, 'PUT', '/builder/providers/openai', { key: randomBytes(24).toString('hex') });
+    const submit = async () => {
+      await call(owner.token, 'POST', route + '/messages', { provider: 'openai', model: 'controlled', text: 'Change all selected files',
+        changePaths: ['added.ts', 'main.ts', 'from.ts', 'to.ts', 'obsolete.ts'], expectedRevision: state.head });
+      let result;
+      await expect.poll(async () => {
+        result = (await call(owner.token, 'GET', route)).messages.at(-1);
+        return result.status;
+      }).toBe('draft');
+      return route + '/proposals/' + result!.id;
+    };
+    const proposal = await submit(), stale = await submit();
+    const review = await call(owner.token, 'GET', proposal);
+    const accept = { revision: state.head, confirm: true };
+    expect(review).toMatchObject({ status: 'draft', stale: false, receipt: null, files: [
+      { kind: 'add', before: null, after: changes[0].content },
+      { kind: 'update', before: 'export const main = 1;\n', after: changes[1].content },
+      { kind: 'rename', to: 'to.ts', before: 'export const moved = 1;\n', after: 'export const moved = 1;\n' },
+      { kind: 'delete', after: null },
+    ] });
+    await call(teammate.token, 'GET', proposal, undefined, 404);
+    await call(teammate.token, 'POST', proposal + '/apply', accept, 404);
+    await call(owner.token, 'POST', proposal + '/apply', { revision: state.head }, 400);
+    await call(owner.token, 'POST', proposal + '/disposition', { status: 'rejected' });
+    await call(owner.token, 'POST', proposal + '/apply', accept, 409);
+    await call(owner.token, 'POST', proposal + '/disposition', { status: 'draft' });
+
+    const folder = join(f.root, project.id, 'work', state.id);
+    const lockedIndex = resolve(folder, (await git(folder, 'rev-parse', '--git-path', 'index')).trim()) + '.lock';
+    await writeFile(lockedIndex, '', { flag: 'wx' });
+    try {
+      await call(owner.token, 'POST', proposal + '/apply', accept, 409);
+      expect((await call(owner.token, 'GET', proposal)).receipt).toBeNull();
+      expect((await git(folder, 'rev-parse', 'HEAD')).trim()).toBe(state.head);
+      expect(await git(folder, 'status', '--porcelain')).toBe('');
+      expect(await call(owner.token, 'GET', stateUrl + '/files')).toEqual(['from.ts', 'main.ts', 'obsolete.ts']);
+    } finally { await rm(lockedIndex, { force: true }); }
+
+    await call(admin, 'PATCH', base + '/members/' + owner.member.id, { role: 'reader' });
+    await call(owner.token, 'POST', proposal + '/apply', accept, 403);
+    await call(admin, 'PATCH', base + '/members/' + owner.member.id, { role: 'contributor' });
+    const attempts = await Promise.all([call(owner.token, 'POST', proposal + '/apply', accept, [200, 409]),
+      call(owner.token, 'POST', proposal + '/apply', accept, [200, 409])]);
+    expect(attempts.filter(result => result.replayed === false)).toHaveLength(1);
+    const applied = attempts.find(result => result.replayed === false);
+    expect(applied).toMatchObject({ state: state.id, replayed: false, receipt: { base: state.head, actor: owner.member.id } });
+    expect((await git(folder, 'rev-parse', 'HEAD^')).trim()).toBe(state.head);
+    expect(await call(owner.token, 'GET', stateUrl + '/files')).toEqual(['added.ts', 'main.ts', 'to.ts']);
+    expect((await call(owner.token, 'GET', stateUrl + '/file?path=to.ts')).content).toBe('export const moved = 1;\n');
+    expect((await call(owner.token, 'GET', base)).stable).toBe(project.stable);
+    expect((await call(owner.token, 'GET', stale)).stale).toBe(true);
+    await call(owner.token, 'POST', stale + '/apply', accept, 409);
+    await call(owner.token, 'POST', proposal + '/disposition', { status: 'rejected' }, 409);
+
+    // Reproduce a process interruption after the Git advance but before the receipt acknowledgement.
+    const db = new DatabaseSync(join(f.root, 'workspace.sqlite'));
+    db.prepare('UPDATE builder_applications SET completed=0').run();
+    db.close();
+    await f.restart();
+    expect((await call(owner.token, 'GET', proposal)).receipt).toEqual(applied.receipt);
+    expect(await call(owner.token, 'POST', proposal + '/apply', accept)).toMatchObject({ replayed: true, receipt: applied.receipt });
+  } finally { await f.close(); }
+});
+
+it('reports provider throttling and rejects out-of-scope or conflicting multi-file responses without publishing', async () => {
+  const results: (number | object)[] = [429,
+    { changes: [{ kind: 'delete', path: 'secret.ts' }] },
+    { changes: [{ kind: 'update', path: 'main.ts', content: 'changed' }, { kind: 'delete', path: 'main.ts' }] },
+    { changes: [{ kind: 'add', path: 'main.ts/child.ts', content: 'collision' }] }];
+  const f = await fixture(async url => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled' }] });
+    const next = results.shift();
+    return typeof next === 'number' ? new Response(null, { status: next })
+      : new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: JSON.stringify(next) } }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  try {
+    const { call, admin } = f;
+    const project = await call(admin, 'POST', '/projects', { name: 'Limits', files: [{ path: 'main.ts', content: 'original' }] });
+    const base = '/projects/' + project.id;
+    const state = await call(admin, 'POST', base + '/states', { name: 'Private draft', owner: 'Proposer' });
+    const room = await call(admin, 'POST', base + '/spaces', { state: state.id, revision: state.head, title: 'Rejected', kind: 'assistant' });
+    const route = base + '/spaces/' + room.id;
+    await call(admin, 'PUT', '/builder/providers/openai', { key: randomBytes(24).toString('hex') });
+    const send = { provider: 'openai', model: 'controlled', text: 'Update the selected files', changePaths: ['main.ts', 'main.ts/child.ts'] };
+    await call(admin, 'POST', route + '/messages', { ...send, changePaths: ['../outside.ts'] }, 400);
+    for (const reason of ['rate_limited', 'invalid_proposal', 'invalid_proposal', 'invalid_proposal']) {
+      await call(admin, 'POST', route + '/messages', send);
+      let result;
+      await expect.poll(async () => {
+        result = (await call(admin, 'GET', route)).messages.at(-1);
+        return result.status;
+      }).toBe('failed');
+      expect(result).toMatchObject({ revision: state.head, attempt: { failure: reason, changePaths: send.changePaths } });
+      await call(admin, 'POST', route + '/proposals/' + result!.id + '/apply', { revision: state.head, confirm: true }, 404);
+    }
+    expect(await call(admin, 'GET', base + '/states/' + state.id + '/file?path=main.ts')).toMatchObject({ revision: state.head, content: 'original' });
+  } finally { await f.close(); }
 });
