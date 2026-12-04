@@ -82,10 +82,19 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     const sha = createHash('sha256').update(archive.rawPayload).digest('hex');
     expect(archive.headers['x-content-sha256']).toBe(sha);
     expect((await inject('POST', workerEndpoint + '/result', { outcome: 'passed', revision: state.head, checksum: sha }, leased)).statusCode).toBe(409);
-    await ok('POST', workerEndpoint + '/result', { outcome: 'test', revision: report.candidate, checksum: sha }, leased);
+    const failedResult = { outcome: 'test', revision: report.candidate, checksum: sha, sandboxMs: 137 };
+    expect((await inject('POST', workerEndpoint + '/result', { ...failedResult, sandboxMs: -1 }, leased)).statusCode).toBe(400);
+    expect(await ok('POST', workerEndpoint + '/result', failedResult, leased)).toEqual({ accepted: true });
+    expect(await ok('POST', workerEndpoint + '/result', failedResult, leased)).toEqual({ accepted: true });
+    expect((await inject('POST', workerEndpoint + '/result', { ...failedResult, sandboxMs: 138 }, leased)).statusCode).toBe(409);
     expect((await approve()).statusCode).toBe(409);
     expect((await passport()).checks).toMatchObject({ availability: 'recorded',
-      check: { revision: report.candidate, status: 'failed', outcome: 'test' } });
+      check: { revision: report.candidate, status: 'failed', outcome: 'test', evidence: {
+        archiveSha256: sha, sandboxMs: 137, stages: [
+          { id: 'dependency_install', status: 'passed' }, { id: 'typecheck', status: 'passed' },
+          { id: 'build', status: 'passed' }, { id: 'test', status: 'failed' },
+        ],
+      } } });
     expect((await queue()).items).toMatchObject([{id:report.id,validation:'failed'}]);
     const failed = (await ok<PipSnapshot>('GET', base + '/pip')).findings.find(item => item.rule === 'check');
     expect(failed).toMatchObject({ severity: 'blocker', action: { kind: 'report', report: report.id },
@@ -95,6 +104,7 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
 
     const retry = await ok<CandidateCheck>('POST', endpoint + '/checks');
     expect(retry.id).not.toBe(queued.id);
+    expect(retry.evidence).toBeUndefined();
     const again = await ok<{ job: { id: string; lease: string } }>('POST', '/runner/claim', { profile }, runnerHeaders);
     const retryEndpoint = '/runner/jobs/' + retry.id;
     const retryHeaders = { ...runnerHeaders, 'x-dualstate-lease': again.job.lease };
@@ -108,7 +118,9 @@ it('binds required check approval to the runner, lease, snapshot, revision and p
     expect((await ok<Project>('GET', base)).stable).toBe(report.candidate);
     expect((await passport())).toMatchObject({ freshness: 'integrated',
       approval: { approved: true, decision: { revision: report.candidate }, checkEvidence: {
-        required: true, run: { id: retry.id, profile, status: 'passed', revision: report.candidate },
+        required: true, run: { id: retry.id, profile, status: 'passed', revision: report.candidate,
+          evidence: { archiveSha256: sha, sandboxMs: null, stages: [{ id: 'dependency_install', status: 'passed' },
+            { id: 'typecheck', status: 'passed' }, { id: 'build', status: 'passed' }, { id: 'test', status: 'passed' }] } },
       } } });
     const exported = await inject('GET', endpoint + '/passport?download=1');
     expect(exported.headers['content-disposition']).toBe('attachment; filename="dualstate-passport-' + report.id + '.json"');

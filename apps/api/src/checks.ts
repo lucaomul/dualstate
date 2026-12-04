@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { ApprovalCheckEvidence, CandidateCheck, CandidateCheckOutcome, CandidateCheckStatus } from '../../../packages/shared/src/index.ts';
+import type { ApprovalCheckEvidence, CandidateCheck, CandidateCheckOutcome, CandidateCheckStatus, CheckExecutionEvidence } from '../../../packages/shared/src/index.ts';
 import { InputError } from './git.ts';
 
 interface CheckRow {
@@ -18,10 +18,17 @@ interface CheckRow {
   lease: string | null;
   expires: number | null;
   checksum: string | null;
+  result_receipt: string | null;
 }
 
+interface ResultReceipt {
+  signature: string;
+  checksum: string | null;
+  sandboxMs: number | null;
+}
 const leaseMs = 5 * 60_000;
 const maxAttempts = 2;
+const stages = ['dependency_install', 'typecheck', 'build', 'test'] as const;
 
 export function stateCheckTarget(state: string, revision: string) { return 'state:' + state + ':' + revision; }
 
@@ -31,8 +38,16 @@ export function checkTarget(value: string) {
 }
 
 function publicCheck(row: CheckRow): CandidateCheck {
+  const receipt = row.result_receipt ? JSON.parse(row.result_receipt) as ResultReceipt : null;
+  const failed = row.outcome ? stages.findIndex(stage => stage === row.outcome) : -1;
+  const evidence: CheckExecutionEvidence | undefined = receipt ? {
+    archiveSha256: receipt.checksum, sandboxMs: receipt.sandboxMs,
+    stages: stages.map((id, index) => ({ id, status: row.outcome === 'passed' || (failed >= 0 && index < failed)
+      ? 'passed' : index === failed ? 'failed' : failed >= 0 || row.outcome === 'unsupported_source' ? 'skipped' : 'unknown' })),
+  } : undefined;
   return { id: row.id, revision: row.revision, profile: row.profile, status: row.status, outcome: row.outcome,
-    requestedAt: new Date(row.created).toISOString(), startedAt: row.started === null ? null : new Date(row.started).toISOString(), finishedAt: row.finished === null ? null : new Date(row.finished).toISOString() };
+    requestedAt: new Date(row.created).toISOString(), startedAt: row.started === null ? null : new Date(row.started).toISOString(), finishedAt: row.finished === null ? null : new Date(row.finished).toISOString(),
+    ...(evidence && { evidence }) };
 }
 
 export class CandidateChecks {
@@ -52,14 +67,16 @@ export class CandidateChecks {
       CREATE TABLE IF NOT EXISTS candidate_checks(
         id TEXT PRIMARY KEY, project TEXT NOT NULL, report TEXT NOT NULL, revision TEXT NOT NULL,
         profile TEXT NOT NULL, status TEXT NOT NULL, outcome TEXT, created INTEGER NOT NULL,
-        finished INTEGER, started INTEGER, attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, checksum TEXT,
+        finished INTEGER, started INTEGER, attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, checksum TEXT, result_receipt TEXT,
         UNIQUE (project, report, profile)
       );
       CREATE INDEX IF NOT EXISTS checks_dispatch ON candidate_checks(profile, status, created);
     `);
-    if (!this.db.prepare("PRAGMA table_info(candidate_checks)").all().some(column => column.name === 'started')) {
+    const columns = this.db.prepare("PRAGMA table_info(candidate_checks)").all();
+    if (!columns.some(column => column.name === 'started')) {
       this.db.exec('ALTER TABLE candidate_checks ADD COLUMN started INTEGER');
     }
+    if (!columns.some(column => column.name === 'result_receipt')) this.db.exec('ALTER TABLE candidate_checks ADD COLUMN result_receipt TEXT');
   }
 
   counts() {
@@ -120,7 +137,7 @@ export class CandidateChecks {
       const id = randomUUID();
       this.db.prepare(`INSERT INTO candidate_checks (id,project,report,revision,profile,status,created)
         VALUES (?,?,?,?,?,'queued',?) ON CONFLICT(project,report,profile) DO UPDATE SET
-        id=excluded.id,status='queued',outcome=NULL,created=excluded.created,finished=NULL,started=NULL,attempt=0,lease=NULL,expires=NULL,checksum=NULL`)
+        id=excluded.id,status='queued',outcome=NULL,created=excluded.created,finished=NULL,started=NULL,attempt=0,lease=NULL,expires=NULL,checksum=NULL,result_receipt=NULL`)
         .run(id, project, report, revision, profile, this.now());
       const state = checkTarget(report);
       if (state) this.db.prepare(`DELETE FROM candidate_checks WHERE project=? AND report LIKE ?
@@ -174,16 +191,30 @@ export class CandidateChecks {
     this.db.prepare('UPDATE candidate_checks SET checksum=? WHERE id=?').run(checksum, id);
   }
 
-  finish(id: string, lease: string, revision: string, checksum: string | null, outcome: CandidateCheckOutcome) {
-    const row = this.leased(id, lease);
+  finish(id: string, lease: string, revision: string, checksum: string | null, outcome: CandidateCheckOutcome, sandboxMs: number | null = null) {
+    const row = this.db.prepare('SELECT * FROM candidate_checks WHERE id=? AND profile=?').get(id, this.requireProfile()) as
+      unknown as CheckRow | undefined;
+    const signature = createHash('sha256').update(JSON.stringify([id, lease, revision, checksum, outcome, sandboxMs])).digest('hex');
+    const previous = row?.result_receipt && JSON.parse(row.result_receipt) as ResultReceipt;
+    if (previous && previous.signature === signature) {
+      this.lastActivity = this.now();
+      return { replayed: true } as const;
+    }
+    if (!row || row.status !== 'running' || row.lease !== lease || row.expires === null || row.expires <= this.now()) {
+      throw new InputError('Check lease is no longer active', 409);
+    }
     const infrastructure = outcome === 'runner_error' || outcome === 'unsupported_source';
-    if (row.revision !== revision || (checksum !== null && row.checksum !== checksum) || (!infrastructure && !checksum)) {
+    if (row.revision !== revision || (checksum !== null && row.checksum !== checksum) ||
+      ((!infrastructure || sandboxMs !== null) && !checksum)) {
       throw new InputError('Result does not match the leased candidate archive', 409);
     }
     const status = outcome === 'passed' ? 'passed' : infrastructure ? 'error' : 'failed';
-    this.db.prepare('UPDATE candidate_checks SET status=?,outcome=?,finished=?,lease=NULL,expires=NULL WHERE id=?')
-      .run(status, outcome, this.now(), id);
-    return { accepted: true };
+    const receipt: ResultReceipt = { signature, checksum, sandboxMs };
+    const update = this.db.prepare(`UPDATE candidate_checks SET status=?,outcome=?,finished=?,lease=NULL,expires=NULL,result_receipt=?
+      WHERE id=? AND lease=? AND status='running' AND expires>?`).run(status, outcome, this.now(), JSON.stringify(receipt), id, lease, this.now());
+    if (!update.changes) throw new InputError('Check lease is no longer active', 409);
+    this.lastActivity = this.now();
+    return { replayed: false, row } as const;
   }
 
   approvalEvidence(project: string, report: string, revision: string): ApprovalCheckEvidence {

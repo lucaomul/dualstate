@@ -1021,10 +1021,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/runner/jobs/:job/result', runnerRoute, request => {
     const { job } = z.object({ job: id }).parse(request.params);
     const lease = id.parse(request.headers['x-dualstate-lease']);
-    const payload = z.object({ revision, checksum: z.string().regex(/^[0-9a-f]{64}$/).nullable(), outcome: checkOutcome }).strict()
+    const payload = z.object({ revision, checksum: z.string().regex(/^[0-9a-f]{64}$/).nullable(), outcome: checkOutcome,
+      sandboxMs: z.number().int().min(0).max(300_000).nullable().optional() }).strict()
       .parse(request.body);
-    const row = checks.leased(job, lease);
-    const result = checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome);
+    const result = checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome, payload.sandboxMs);
+    if (result.replayed) return { accepted: true };
+    const { row } = result;
     const target = checkTarget(row.report);
     events.publish({ project: row.project });
     try {
@@ -1032,7 +1034,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       timeline.add({ project: row.project, actor: 'Isolated runner', action: 'checks_finished',
         state: target?.state, report: target ? undefined : row.report, revision: row.revision });
     } catch (issue) { console.error('DualState activity record failed', issue instanceof Error ? issue.name : 'UnknownError'); }
-    return result;
+    return { accepted: true };
   });
   function requireActiveSession(request: FastifyRequest) {
     const current=request.principal && auth.access(request.principal);

@@ -223,3 +223,7 @@ The Coordinator regression verifies that a different contributor cannot finish a
 ## Atomic Builder proposals
 
 The clean starting checkpoint reproduced 40 Chromium journeys and green push and PR checks. The focused Builder run passed 7 API/integration tests and 3 Chromium journeys. The API tests use real Git and SQLite with a controlled OpenAI streaming response. They cover mixed operations in one commit, a held worktree index lock, mismatched/stale revisions, rejection and restore, revocation, retry and receipt recovery after restart. The browser reviews a change and addition, requires explicit confirmation, reloads the receipt and opens the updated application in Code Studio's split view.
+
+## Validation receipts and delivery recovery
+
+The full atomic Builder checkpoint passed 113 Vitest cases across 31 files and 41 local Chromium journeys. Lint, TypeScript, and the production build passed. The isolated checks checkpoint passed both focused API cases. The real gVisor smoke passed the successful, deliberately failing, and cancelled candidate checks using the offline Node profile. With `--retry-result`, the server dropped the first acknowledgment after writing the result. The controller retried the same payload. The smoke verified the archived digest, elapsed time and stage evidence for the actual worker runs and kept approval blocked for the failed and cancelled candidates.

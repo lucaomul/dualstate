@@ -13,6 +13,7 @@ const outcomeText: Record<CandidateCheckOutcome, string> = {
 };
 
 const stages = [['dependency_install', 'Offline dependencies'], ['typecheck', 'Type check'], ['build', 'Build'], ['test', 'Tests']] as const;
+const stageStatus = { passed: 'Passed', failed: 'Failed', skipped: 'Not reached', unknown: 'Unavailable' };
 
 export function CandidateChecks({ data, loading, error, disabled, cancelDisabled, run, cancel, state = false }: {
   data?: CandidateCheckStatus; loading: boolean; error?: string; disabled: boolean; cancelDisabled: boolean; run: () => void; cancel: () => void; state?: boolean;
@@ -48,9 +49,16 @@ export function CandidateChecks({ data, loading, error, disabled, cancelDisabled
           </button>}
       </div>}
       {check?.outcome && <details className="check-stages"><summary>Check stages</summary><ul className="file-list">
-        {stages.map(([id, label], index) => <li key={id}>{label} · {check.outcome === 'passed' || (failureStage >= 0 && index < failureStage)
-          ? 'Passed' : failureStage === index ? 'Failed' : failureStage >= 0 ? 'Not reached' : 'Unavailable'}</li>)}
-      </ul></details>}
+        {stages.map(([id, label], index) => {
+          const observed = check.evidence?.stages.find(stage => stage.id === id);
+          const status = observed ? stageStatus[observed.status] : check.outcome === 'passed' || (failureStage >= 0 && index < failureStage)
+            ? 'Passed' : failureStage === index ? 'Failed' : failureStage >= 0 ? 'Not reached' : 'Unavailable';
+          return <li key={id}>{label} · {status}</li>;
+        })}
+      </ul>{check.evidence && <>
+        {check.evidence.sandboxMs !== null && <p>Isolated execution · {(check.evidence.sandboxMs / 1000).toFixed(2)} s</p>}
+        {check.evidence.archiveSha256 && <p>Source archive SHA-256 <code>{check.evidence.archiveSha256}</code></p>}
+      </>}</details>}
       {data.configured && data.runnerLastSeen && <small>Last runner activity <time dateTime={data.runnerLastSeen}>
         {new Date(data.runnerLastSeen).toLocaleTimeString()}</time></small>}
       {check && <small>Checked revision <code>{check.revision.slice(0, 8)}</code>{check.finishedAt &&

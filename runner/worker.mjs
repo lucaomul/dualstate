@@ -117,6 +117,19 @@ async function watchLease(config, base, lease, signal, revoked) {
   }
 }
 
+async function submitResult(config, path, payload, lease) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await request(config, path, payload, lease, AbortSignal.timeout(10_000));
+      if (attempt === 2 || (response.status < 500 && response.status !== 429)) return response;
+      await response.body?.cancel();
+    } catch (issue) {
+      if (attempt === 2) throw issue;
+    }
+    await pause(250 * 2 ** attempt);
+  }
+}
+
 async function work(config, signal) {
   const response = await request(config, '/api/runner/claim', { profile: config.profile });
   if (!response.ok) throw new Error('Runner claim rejected (' + response.status + ')');
@@ -129,6 +142,7 @@ async function work(config, signal) {
   const base = '/api/runner/jobs/' + job.id;
   let outcome = 'runner_error';
   let checksum = null;
+  let sandboxMs = null;
   try {
     const archive = await download(await request(config, base + '/archive', undefined, job.lease));
     if (archive.bytes) {
@@ -136,9 +150,11 @@ async function work(config, signal) {
       const revoked = new AbortController();
       const monitored = new AbortController();
       const watcher = watchLease(config, base, job.lease, AbortSignal.any([signal, monitored.signal]), revoked);
+      const start = performance.now();
       try {
         outcome = await run(config.profile, archive.bytes, AbortSignal.any([signal, revoked.signal]));
       } finally {
+        sandboxMs = Math.round(performance.now() - start);
         monitored.abort();
         await watcher;
       }
@@ -146,7 +162,7 @@ async function work(config, signal) {
   } catch {
     // Infrastructure failures never become a passing check.
   }
-  const result = await request(config, base + '/result', { revision: job.revision, checksum, outcome }, job.lease);
+  const result = await submitResult(config, base + '/result', { revision: job.revision, checksum, outcome, sandboxMs }, job.lease);
   if (result.status === 409) {
     console.log(job.id + ' lease closed before result submission');
     return true;

@@ -139,6 +139,11 @@ export interface RebasePreview {
 
 export type CandidateCheckOutcome =
   'passed' | 'dependency_install' | 'typecheck' | 'build' | 'test' | 'unsupported_source' | 'timeout' | 'runner_error';
+export interface CheckExecutionEvidence {
+  archiveSha256: string | null;
+  sandboxMs: number | null;
+  stages: { id: 'dependency_install' | 'typecheck' | 'build' | 'test'; status: 'passed' | 'failed' | 'skipped' | 'unknown' }[];
+}
 export interface CandidateCheck {
   id: string;
   revision: string;
@@ -148,6 +153,7 @@ export interface CandidateCheck {
   requestedAt: string;
   startedAt?: string | null;
   finishedAt: string | null;
+  evidence?: CheckExecutionEvidence;
 }
 export interface CandidateCheckStatus {
   configured: boolean;

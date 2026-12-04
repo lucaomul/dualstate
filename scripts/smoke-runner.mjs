@@ -40,6 +40,18 @@ for (const dependency of ${JSON.stringify(dependencies)}) await import(dependenc
 
 const root = await mkdtemp(join(tmpdir(), 'dualstate-runner-smoke-'));
 const api = await createApi({ root, token, runner: { token: runnerToken, profile, required: true } });
+let resultPosts = 0;
+const dropFirstResult = process.argv.includes('--retry-result');
+api.addHook('onSend', async (request, reply, payload) => {
+  if (request.routeOptions.url === '/api/runner/jobs/:job/result' && reply.statusCode === 200) {
+    resultPosts++;
+    if (dropFirstResult && resultPosts === 1) {
+      reply.hijack();
+      reply.raw.destroy();
+    }
+  }
+  return payload;
+});
 
 try {
   const origin = await api.listen({ host: '127.0.0.1', port: 0 });
@@ -109,6 +121,11 @@ try {
     const { check } = await call(report + '/checks');
     assert.equal(check.status, shouldPass ? 'passed' : outcome === 'cancelled' ? 'cancelled' : 'failed', stdout);
     assert.equal(check.outcome, outcome === 'cancelled' ? null : outcome);
+    if (outcome !== 'cancelled') {
+      assert.match(check.evidence.archiveSha256, /^[0-9a-f]{64}$/);
+      assert.ok(check.evidence.sandboxMs > 0);
+      assert.equal(check.evidence.stages.at(-1).status, shouldPass ? 'passed' : outcome === 'timeout' ? 'unknown' : 'failed');
+    }
     const pipBefore = await call(base + '/pip');
     const finding = pipBefore.findings.find(item => item.rule === 'check');
     if (outcome === 'test' || outcome === 'timeout') {
@@ -119,6 +136,7 @@ try {
     if (shouldPass) assert.equal((await call(base + '/pip')).findings.some(item => item.rule === 'integrated'), true);
     assert.equal((await call(base)).stable, shouldPass ? candidate.candidate : project.stable);
   }
+  if (dropFirstResult) assert.equal(resultPosts, scenarios.filter(scenario => scenario.outcome !== 'cancelled').length + 1);
   console.log('gVisor smoke passed: ' + scenarios.map(scenario => scenario.outcome).join(', ') +
     ' results bound to exact candidates, with enforced approval rules and Pip evidence.');
 } finally {
