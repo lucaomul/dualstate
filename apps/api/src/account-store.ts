@@ -58,6 +58,9 @@ export class AccountStore {
           'SELECT o.id,o.name,(o.owner=p.actor) AS owner FROM organizations o JOIN org_people p ON p.org=o.id WHERE p.actor=? ORDER BY o.id',
         )
         .all(actor.id),
+      ownershipTransfers: this.db.prepare(`SELECT org, CASE WHEN sender=? THEN 'outgoing' ELSE 'incoming' END direction, expires
+        FROM org_transfers WHERE (sender=? OR recipient=?) AND expires>? ORDER BY expires,org LIMIT 100`)
+        .all(actor.id, actor.id, actor.id, Date.now()),
       teams: this.db
         .prepare(
           'SELECT t.org,t.id,t.name FROM teams t JOIN team_people p ON p.org=t.org AND p.team=t.id WHERE p.actor=? ORDER BY t.org,t.id',
