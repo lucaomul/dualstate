@@ -1,6 +1,7 @@
 import { builderControls, controlCapabilities, providerControls } from './builder-controls.ts';
 import { streamToolChat } from './builder-native.ts';
 import type { AgentTools } from './agent-tools.ts';
+import {ExportPagination} from './export-pagination.ts';
 import { ToolReceipts } from './builder-tool-receipts.ts';
 import type { BuilderAttempt, BuilderFailure, BuilderProposalReview } from '../../../packages/shared/src/builder.ts';
 import { approvedBuilderPaths, changePaths, parseBuilderChanges } from './builder-changes.ts';
@@ -87,6 +88,7 @@ export function builderRoutes(
     CREATE TABLE IF NOT EXISTS credentials(actor TEXT,provider TEXT,cipher TEXT,PRIMARY KEY(actor,provider));
     UPDATE messages SET status='interrupted' WHERE status='streaming';`);
   const toolReceipts = new ToolReceipts(db);
+  const exportPagination=new ExportPagination(db);
   type Run = {
     subscribers: Map<PassThrough, () => void>;
     controller: AbortController;
@@ -617,6 +619,11 @@ export function builderRoutes(
   });
   return {
     organizationUsed: (organization: string) => usage.organizationUsed(organization),
+    privateConversationIndex(actor:string,scope:string,projects:string[],query:unknown){
+      const page=exportPagination.context(scope,'private-conversations',query);
+      const rows=db.prepare(`SELECT id,project,state,revision,title FROM rooms WHERE owner=? AND kind='assistant' AND project IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id COLLATE BINARY LIMIT ?`).all(actor,JSON.stringify(projects),page.after,page.limit+1);
+      return {version:1,items:rows.slice(0,page.limit).map(row=>({...row,export:'/api/projects/'+row.project+'/spaces/'+row.id+'/export'})),next:rows.length>page.limit?page.next(String(rows[page.limit-1].id)):null,consistency:'live-keyset'};
+    },
     personalData(identity: string) {
       return {
         connectedProviders: db.prepare('SELECT provider FROM credentials WHERE actor=? ORDER BY provider').all(identity).map(r=>String(r.provider)),

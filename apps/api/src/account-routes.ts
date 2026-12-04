@@ -1,4 +1,5 @@
 import type {IdentityEraser} from './account-erasure.ts';
+import {ExportPagination} from './export-pagination.ts';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -38,6 +39,7 @@ const profile = z
   })
   .strict();
 interface Services {
+  privateConversationIndex:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
   identityErasure?:IdentityEraser;
   members: WorkspaceMembers;
   companion: CompanionStore;
@@ -49,6 +51,7 @@ interface Services {
 export function accountRoutes(api: FastifyInstance, services: Services) {
   const { members, companion, personalData, erase, changed } = services;
   const store = members.accounts;
+  const pagination=new ExportPagination(companion.db);
   const challenges = new Map<string, { actor: string; nonce: string; expires: number }>();
   const root = '/api/account',
     route = { config: { personalAccount: true } };
@@ -91,6 +94,28 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
     changed(result.id);
     return result;
   });
+  const authorizedProjects=(actor:{id:string;name:string})=>Object.keys(members.session(actor).roles).sort();
+  api.get(root+'/export/conversations',route,req=>{
+    const {actor,identity}=self(req);return services.privateConversationIndex(actor.id,personalScope(identity),authorizedProjects(actor),req.query);
+  });
+  api.get(root+'/export/projects',route,req=>{
+    const {actor,identity}=self(req),page=pagination.context(personalScope(identity),'export-projects',req.query);
+    const rows=authorizedProjects(actor).filter(project=>project>page.after).slice(0,page.limit+1);
+    return {version:1,items:rows.slice(0,page.limit).map(project=>({project,pip:'/api/projects/'+project+'/pip/jobs/export'})),next:rows.length>page.limit?page.next(rows[page.limit-1]):null,consistency:'live-keyset'};
+  });
+  api.get(root+'/export/manifest',route,req=>{
+    self(req);return {version:1,completion:'partial',consistency:'live-keyset',collections:[
+      {id:'account-summary',endpoint:root+'/export',availability:'available',completion:'partial',note:'Summary arrays retain their documented bounds and truncation flags'},
+      {id:'authorized-projects',endpoint:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor'},
+      {id:'private-conversations',endpoint:root+'/export/conversations',availability:'available',completion:'complete',pagination:'signed-cursor',transcripts:'Follow each item export link; current project access required'},
+      {id:'provider-usage',endpoint:'/api/builder/usage/export',availability:'available',completion:'complete',retentionDays:30,pagination:'after-uuid'},
+      {id:'pip-tasks-and-preferences',discovery:root+'/export/projects',availability:'available',completion:'partial',note:'Retained task metadata/history and current private preferences; raw diagnostic/result text excluded'},
+      {id:'personal-memory',endpoint:'/api/pip/memories',availability:'available',completion:'complete',maximumRecords:100},
+      {id:'personal-pip-responses',availability:'not_implemented',completion:'missing'},
+      {id:'shared-authored-records',availability:'not_implemented',completion:'missing',note:'Requires current-scope attribution and privacy policy; not another member’s private data'},
+      {id:'browser-drafts',availability:'client_only',completion:'external',note:'Not stored on the API host'}
+    ],excluded:['credentials','BYOK keys','authorization grants','signing keys','other accounts private records']};
+  });
   api.get(root + '/export', route, (req, reply) => {
     const { actor, identity } = self(req);
     const scope = personalScope(identity);
@@ -101,6 +126,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
     return {
       version: 1,
       exportedAt: new Date().toISOString(),
+      manifest:root+'/export/manifest',
       ...store.export(actor),
       ...companion.notifications.export(scope),
       briefingPreferences: preferences.slice(0, 100),

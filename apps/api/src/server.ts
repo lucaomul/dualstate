@@ -964,7 +964,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     },
   });
   accountRoutes(api,{identityErasure:options.identityErasure,
-    members,companion,personalData:builder.personalData,
+    members,companion,personalData:builder.personalData,privateConversationIndex:builder.privateConversationIndex,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
     erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
   });

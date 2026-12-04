@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { AccountStore, accountIdentity, personalScope } from './account-store.ts';
 import { createApi } from './server.ts';
 import { SupabaseAuth } from './supabase-auth.ts';
@@ -37,7 +37,7 @@ async function fixture(hosted = false) {
   }
   async function call(
     token: string,
-    method: 'POST' | 'GET' | 'PUT' | 'DELETE',
+    method: 'POST' | 'GET' | 'PUT' | 'DELETE' | 'PATCH',
     path: string,
     payload?: object,
     status = 200,
@@ -256,4 +256,23 @@ it('exports usage beyond the summary limit without another account’s receipts 
  expect(result.map((row:{id:string})=>row.id)).toEqual(ids.sort());expect((await call(b.token,'GET',url)).items).toHaveLength(1);
  expect(JSON.stringify(result)).not.toMatch(/owner|cipher|authorization/);
  await call(a.token,'GET',url+'?after=invalid',undefined,400);await call(a.token,'GET',url+'?limit=21',undefined,400);
+});
+
+it('discovers and exports more than 100 authorized private rooms with bound restart-safe index cursors',async()=>{
+ const {call,people,sql,restart,admin}=await fixture();const {a,b,project}=await people();const projects=[project];
+ for(let i=0;i<2;i++){const p=await call(admin,'POST','/projects',{name:'Export '+i});projects.push(p.id);await call(admin,'PATCH','/projects/'+p.id+'/members/'+a.member.id,{role:'reader'});}
+ const db=sql('builder'),insert=db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)'),ids=[];
+ for(const p of projects)for(let i=0;i<40;i++){const id=randomUUID();ids.push(id);insert.run(id,p,'state','revision',a.member.id,'assistant','Private');}
+ insert.run(randomUUID(),project,'state','revision',b.member.id,'assistant','Other owner');insert.run(randomUUID(),project,'state','revision',a.member.id,'direct','Shared');
+ const inaccessible=await call(admin,'POST','/projects',{name:'Other tenant'});insert.run(randomUUID(),inaccessible.id,'state','revision',a.member.id,'assistant','Inaccessible');db.close();
+ const manifest=await call(a.token,'GET','/account/export/manifest');expect(manifest.completion).toBe('partial');expect(manifest.collections.map((r:{id:string})=>r.id)).toContain('provider-usage');expect((await call(a.token,'GET','/account/export')).manifest).toBe('/api/account/export/manifest');
+ const url='/account/export/conversations';const first=await call(a.token,'GET',url+'?limit=20');expect(first.items).toHaveLength(20);expect(first.next).toBeTruthy();
+ await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);await call(a.token,'GET',url+'?cursor='+first.next+'x',undefined,400);await call(a.token,'GET',url+'?cursor='+first.next+'&limit=19',undefined,400);
+ await call(a.token,'GET','/account/export/projects?cursor='+first.next,undefined,400);
+ const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now()+3600001);try{await call(a.token,'GET',url+'?cursor='+first.next,undefined,400);}finally{clock.mockRestore();}
+ await restart();const result=[...first.items];let cursor=first.next;while(cursor){const page=await call(a.token,'GET',url+'?cursor='+cursor);result.push(...page.items);cursor=page.next;}
+ expect(result.map((r:{id:string})=>r.id)).toEqual(ids.sort());expect(JSON.stringify(result)).not.toMatch(/cipher|secret|grant_json/);
+ await call(admin,'PATCH','/projects/'+projects[1]+'/members/'+a.member.id,{role:null});const page=await call(a.token,'GET',url+'?cursor='+first.next);expect(page.items.every((r:{project:string})=>r.project!==projects[1])).toBe(true);
+ const index=await call(a.token,'GET','/account/export/projects');expect(index.items.map((r:{project:string})=>r.project)).not.toContain(projects[1]);
+ const challenge=await call(a.token,'POST','/account/closure');await call(a.token,'DELETE','/account',{challenge:challenge.challenge,confirmation:'CLOSE'});await call(a.token,'GET',url+'?cursor='+first.next,undefined,401);
 });
