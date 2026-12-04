@@ -119,6 +119,21 @@ it('binds two independent developers to actual Coordinator work and Pip overlap 
       [b.id, change.revision, ['src/main.ts']],
     ]),
   );
+  const unrelated = await call('POST', endpoint, { ...input, paths: ['src/main.test.ts'], name: 'Test suite' }, owner.token);
+  const aSave = await call('PUT', base + '/states/' + a.id + '/file',
+    { path: 'src/main.ts', revision: a.head, content: 'export const start=2;' }, owner.token);
+  const bSave = await call('PUT', base + '/states/' + b.id + '/file',
+    { path: 'src/main.ts', revision: change.revision, content: 'export const start=3;' }, other.token);
+  const radar = await call('GET', endpoint + '/radar', undefined, peer.token);
+  expect(radar.coverage.changedStates).toBe(2);
+  expect(radar.features[unrelated.id]).toEqual([]);
+  expect(radar.features[feature.id]).toHaveLength(1);
+  expect(radar.features[feature.id][0].evidence).toEqual(expect.arrayContaining([
+    expect.objectContaining({ state: a.id, revision: aSave.revision, paths: ['src/main.ts'] }),
+    expect.objectContaining({ state: b.id, revision: bSave.revision, paths: ['src/main.ts'] }),
+  ]));
+  const privateProject = await call('POST', '/projects', { name: 'No reader grant' });
+  await call('GET', '/projects/' + privateProject.id + '/features/radar', undefined, peer.token, 404);
   await call(
     'PUT',
     base + '/pip/tasks/' + work.id,

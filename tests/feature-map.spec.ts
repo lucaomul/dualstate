@@ -64,12 +64,28 @@ test('contributors confirm source evidence and claim two states before inspectin
     await page.getByText(/Confirmed source ·/).click();
     await page.getByRole('button',{name:'src/main.ts',exact:true}).click();
     await expect(page.locator('pre').filter({hasText:'export const start = 1;'})).toBeVisible();
+    for (const [member, state, value] of [[a, desktop, 2], [b, mobile, 3]] as const) {
+      const save = await first.request.put(origin + '/api' + base + '/states/' + state.id + '/file', {
+        headers: { authorization: 'Bearer ' + member.token },
+        data: { path: 'src/main.ts', revision: state.head, content: 'export const start = ' + value + ';' },
+      });
+      expect(save.status(), await save.text()).toBe(200);
+    }
+    await page.reload();
+    await page.getByText('Feature map and work ownership', { exact: true }).click();
+    await page.getByText('State Radar', { exact: true }).click();
+    await expect(page.getByText(/Both states changed 1 file|Both states modified the same exported declarations/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Compare current states' })).toBeEnabled();
     if (process.env.DUALSTATE_REVIEW_SCREENSHOTS) {
       const dir = process.env.DUALSTATE_REVIEW_SCREENSHOTS;
       await mkdir(dir, { recursive: true });
       await page.getByRole('heading', { name: 'Launch screen' }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(dir, 'feature-ownership.png'), animations: 'disabled' });
     }
+    await page.getByRole('button', { name: 'Compare current states' }).click();
+    await expect(page).toHaveURL(/[?&]compare=/);
+    await page.goBack();
+    await page.getByText('Feature map and work ownership', { exact: true }).click();
     await page
       .getByRole('article')
       .filter({ has: page.getByRole('heading', { name: 'Launch screen' }) })

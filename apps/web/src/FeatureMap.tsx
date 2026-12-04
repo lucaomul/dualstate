@@ -1,17 +1,20 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Project, RepositoryProfile, SourceFile, WorkspaceAccess } from '../../../packages/shared/src/index';
-import type { FeatureDirectory } from '../../../packages/shared/src/feature-map';
+import type { PipAction } from '../../../packages/shared/src/pip';
+import type { FeatureDirectory, FeatureRadar } from '../../../packages/shared/src/feature-map';
 import { api } from './api';
 
 export default function FeatureMap({
   project,
   access,
   coordinator,
+  compare,
 }: {
   project: Project;
   access: WorkspaceAccess;
   coordinator: () => void;
+  compare: (action: Extract<PipAction, {kind: 'comparison'}>) => void;
 }) {
   const root = '/projects/' + project.id,
     client = useQueryClient();
@@ -35,6 +38,12 @@ export default function FeatureMap({
     enabled: expanded,
     refetchInterval: expanded ? 6000 : false,
   });
+  const radar = useQuery({
+    queryKey: ['pip', 'feature-radar', project.id, access.actor.id, states.map(s => s.head)],
+    queryFn: () => api<FeatureRadar>(root + '/features/radar'),
+    enabled: expanded && Boolean(directory.data?.features.length),
+    refetchInterval: expanded ? 15000 : false,
+  });
   const profile = useQuery({
     queryKey: ['feature-signals', project.id, access.actor.id, state, revision],
     queryFn: () => api<RepositoryProfile>(root + '/states/' + state + '/repository-profile?revision=' + revision),
@@ -53,6 +62,7 @@ export default function FeatureMap({
     try {
       await work();
       await client.invalidateQueries({ queryKey: ['confirmed-features', project.id] });
+      await client.invalidateQueries({ queryKey: ['pip', 'feature-radar', project.id] });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -126,6 +136,30 @@ export default function FeatureMap({
                 ) : (
                   <p>No work claimed.</p>
                 )}
+                <details>
+                  <summary>State Radar</summary>
+                  {radar.error ? <p role="alert">{radar.error.message}</p> : radar.data ? <>
+                    <p>Current static reports for {radar.data.coverage.currentReports} of {radar.data.coverage.changedStates} changed states.</p>
+                    {!radar.data.features[f.id]?.length && <p>No matching cross-state findings in current evidence.</p>}
+                    {radar.data.features[f.id]?.map(finding => {
+                      const action = finding.action;
+                      if (action.kind !== 'comparison') return null;
+                      const current = finding.evidence.every(item =>
+                        states.some(state => state.id === item.state && state.head === item.revision));
+                      return <div key={finding.id}>
+                        <p>{finding.conclusion}</p>
+                        <ul>
+                          {finding.evidence.map(item => <li key={item.entity}>
+                            {item.label} · <code>{item.revision?.slice(0, 8)}</code>
+                            {item.paths?.map(path => <div key={path}><code>{path}</code></div>)}
+                          </li>)}
+                        </ul>
+                        <button disabled={!current} onClick={() => compare(action)}>Compare current states</button>
+                        {!current && <small>State revisions changed. Refresh project evidence before comparing.</small>}
+                      </div>;
+                    })}
+                  </> : <p role="status">Loading cross-state evidence…</p>}
+                </details>
                 {edit && states.length > 0 && (
                   <form
                     className="actions"

@@ -32,6 +32,7 @@ import { lockWorkspace } from './maintenance.ts';
 import { WorkspaceEvents } from './events.ts';
 import { InputError, sourcePath } from './git.ts';
 import { Collaboration } from './collaboration.ts';
+import type { FeatureRadar } from '../../../packages/shared/src/feature-map.ts';
 import type { PipSnapshot } from '../../../packages/shared/src/pip.ts';
 import { evaluatePip } from './pip-rules.ts';
 import { CompanionStore } from './companion-store.ts';
@@ -809,6 +810,20 @@ export async function createApi(options: { root: string; token?: string; webRoot
     members,companion,personalData:builder.personalData,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
     erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
+  });
+  api.get('/api/projects/:project/features/radar', async (request): Promise<FeatureRadar> => {
+    const { project } = projectParams.parse(request.params);
+    const snapshot = await pipSnapshot(project, request.access!.actor.id);
+    requireCurrentRole(request, project, 'reader');
+    const findings = snapshot.findings.filter(finding => finding.action.kind === 'comparison');
+    const features: FeatureRadar['features'] = {};
+    for (const feature of pip.features.list(project)) {
+      const confirmed = new Set(feature.evidence.map(signal => signal.path));
+      features[feature.id] = findings.filter(finding =>
+        finding.evidence.some(evidence => evidence.paths?.some(path => confirmed.has(path))));
+    }
+    const { currentReports, changedStates } = snapshot.coverage;
+    return { coverage: { currentReports, changedStates }, features };
   });
   api.get(pipRoute, request => pipSnapshot(projectParams.parse(request.params).project, request.access!.actor.id));
   api.put(pipResponseRoute, async request => {

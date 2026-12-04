@@ -1,4 +1,5 @@
 import type { RepositoryProfile } from './index.ts';
+import type { PipFinding, PipSnapshot } from './pip.ts';
 
 export interface ConfirmedFeature {
   id: string;
@@ -20,4 +21,9 @@ export interface FeatureWork {
 }
 export interface FeatureDirectory {
   features: (ConfirmedFeature & { work: FeatureWork[] })[];
+}
+
+export interface FeatureRadar {
+  coverage: Pick<PipSnapshot['coverage'], 'currentReports' | 'changedStates'>;
+  features: Record<string, PipFinding[]>;
 }

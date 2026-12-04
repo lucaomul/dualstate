@@ -434,7 +434,7 @@ export function App() {
       : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
       : page === 'Team' && access.data ? <div className="stack">
         {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
-        {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')}/></Suspense>}
+        {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')} compare={openPipAction}/></Suspense>}
         <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
       </div>
       : page === 'Settings' ? <div className="stack">

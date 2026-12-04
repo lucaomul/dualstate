@@ -21,3 +21,9 @@ To work independently, select a development state and choose **Claim work in thi
 Feature metadata is persisted alongside Coordinator tasks in the existing Pip SQLite database. The per-project limit is 100 confirmed features. Signal discovery runs on demand and is cached in the reference client per project, actor, state and exact revision. A feature can link several source files. The work claim starts with one implementation target. Automatic classification of business features, arbitrary repository-wide semantic clustering and bulk assignment are outside this milestone.
 
 [Desktop feature map from the two-contributor browser journey](screenshots/review/feature-ownership.png)
+
+## Feature State Radar
+
+Expand **State Radar** on a confirmed feature to see existing Pip comparisons whose evidence references a confirmed path. The card includes affected files, both development revisions and a link to the current comparison. Findings cover potential overlap, shared symbols and dependencies. Current report coverage shows how many changed states have completed static analysis.
+
+`GET /api/projects/:project/features/radar` requires project reader access. It returns `FeatureRadar` with bounded evidence grouped by feature ID and project-wide static report coverage. Membership is checked again after loading project evidence. Paths match by exact repository-relative name. This uses the existing Pip snapshot limits and the latest reports, so an empty result reflects the available evidence. The comparison link opens the live view and is disabled when the loaded state heads differ from the evidence.
