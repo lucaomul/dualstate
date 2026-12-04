@@ -822,6 +822,18 @@ export async function createApi(options: { root: string; token?: string; webRoot
     }));
     const integrations = workspace.integrations(projectId);
     const results = checks.candidateResults(projectId, integrations.filter(report => !report.approved).map(report => report.id));
+    const intentPolicy = organizationIntentPolicy(projectId);
+    const organizationIntents = new Map<string, string[]>();
+    if (intentPolicy?.paths.length) {
+      const current = new Map(project.states.filter(state => !state.archived).map(state => [state.id, state.head]));
+      for (const candidate of integrations) {
+        if (candidate.approved || !candidate.candidate || candidate.stable !== project.stable ||
+          candidate.states.some(input => current.get(input.id) !== input.head)) continue;
+        const evidence = await workspace.organizationIntentEvidence(projectId, candidate.id, intentPolicy);
+        const paths = evidence?.files.filter(file => file.status === 'changed').map(file => file.path);
+        if (paths?.length) organizationIntents.set(candidate.id, paths);
+      }
+    }
     const pendingPeerReviews = new Map<string, 'changes_requested' | 'needs_reviewer'>();
     if (requiredPeerPolicy(projectId)) {
       const maintainers = members.projectMaintainers(projectId);
@@ -834,7 +846,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const tasks = pip.tasks(projectId);
     const milestones = pip.milestones(projectId);
     const findings = evaluatePip({ project, observedAt: new Date().toISOString(), reports, integrations,
-      checks: results, checksRequired: options.runner?.required === true, peerReview: pendingPeerReviews, tasks, milestone: milestones.find(item => item.status === 'active') });
+      checks: results, checksRequired: options.runner?.required === true, peerReview: pendingPeerReviews, organizationIntents, tasks, milestone: milestones.find(item => item.status === 'active') });
     const dispositions = pip.dispositions(projectId, actor);
     return { findings: findings.map(finding => ({ ...finding, disposition: dispositions.get(finding.id) })),
       tasks, milestones, history: pip.history(projectId, actor), people: [adminActor, ...members.projectPeople(projectId)], activity: timeline.list(projectId),
@@ -953,12 +965,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report } = reportParams.parse(request.params);
     const { download } = z.object({ download: z.enum(['0', '1']).default('0') }).parse(request.query);
     const passport = await workspace.passport(project, report);
+    const organizationIntents = await workspace.organizationIntentEvidence(project, report, organizationIntentPolicy(project));
     requireCurrentRole(request, project, 'reader');
     const status = checks.status(project, report);
     const check = passport.merge.revision && status.check?.revision === passport.merge.revision ? status.check : null;
     const availability = !passport.merge.revision ? 'no_candidate' : !status.configured ? 'unavailable' : check ? 'recorded' : 'not_requested';
     if (download === '1') reply.header('Content-Disposition', 'attachment; filename="dualstate-passport-' + report + '.json"');
-    return { ...passport, checks: { ...status, check, availability } };
+    return { ...passport, ...(organizationIntents && { organizationIntents }), checks: { ...status, check, availability } };
   });
   api.post('/api/projects/:project/integrations', request => {
     const { project } = projectParams.parse(request.params);
@@ -998,10 +1011,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const policy = members.organizations.reviewPolicy(org);
     if (policy.requirePeerReview) return { scope: 'organization', organization: org, version: policy.version };
   }
-  api.get('/api/projects/:project/integrations/:report/checks', request => {
+  function organizationIntentPolicy(project: string) {
+    const organization = members.organizations.projectOrganization(project);
+    return organization ? { organization, ...members.organizations.intentPolicy(organization) } : undefined;
+  }
+  api.get('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
     const candidate = workspace.integrationReport(project, report);
-    const status = checks.status(project, report);
+    const organizationIntents = await workspace.organizationIntentEvidence(project, report, organizationIntentPolicy(project));
+    requireCurrentRole(request, project, 'reader');
+    const status = { ...checks.status(project, report), ...(organizationIntents && { organizationIntents }) };
     const policy = requiredPeerPolicy(project);
     if (!policy || candidate.approved) return status;
     const review = peerReview(candidate, request.access!.actor.id, members.projectMaintainers(project));
@@ -1111,7 +1130,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       if (review.status === 'changes_requested') throw new InputError('Resolve the maintainer request for changes before approval', 409);
       if (!review.peer) throw new InputError('A different active project maintainer must review this candidate before approval', 409);
       return { policy, review: review.peer };
-    });
+    }, () => organizationIntentPolicy(project));
   });
   if (webhookKeys.size) {
     await registerGitHubWebhooks(api, webhookKeys, (installation,delivery, repo, branch, revision) => {

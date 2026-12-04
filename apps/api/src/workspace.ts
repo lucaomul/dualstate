@@ -19,6 +19,8 @@ import { remoteSource, validateRemoteTree } from './remote.ts';
 import { collectBuilderContext, reviewBuilderChanges } from './builder-changes.ts';
 import type { BuilderChange, BuilderReceipt } from '../../../packages/shared/src/builder.ts';
 import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
+import type { OrganizationIntentEvidence } from '../../../packages/shared/src/intent-policy.ts';
+import { inspectOrganizationIntents, type ActiveIntentPolicy } from './intent-evidence.ts';
 import type { GitHubApp } from './github.ts';
 import { delta, fetchRemote, pushReview, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
 
@@ -29,6 +31,7 @@ interface IntegrationRecord extends Integration {
   approvalIntent?: IntegrationApproval;
   approvalChecks?: ApprovalCheckEvidence;
   approvalReview?: IntegrationReview;
+  approvalIntents?: OrganizationIntentEvidence;
   createdAt?: string;
   resolutions?: Record<string, ConflictResolution[]>;
 }
@@ -53,8 +56,8 @@ function publicRebase({ resolutions, ...report }: RebaseRecord): RebasePreview {
   return report;
 }
 
-function publicIntegration({ resolutions, approvalIntent, approvalChecks, approvalReview, createdAt, ...report }: IntegrationRecord): Integration {
-  void resolutions; void approvalIntent; void approvalChecks; void approvalReview; void createdAt;
+function publicIntegration({ resolutions, approvalIntent, approvalChecks, approvalReview, approvalIntents, createdAt, ...report }: IntegrationRecord): Integration {
+  void resolutions; void approvalIntent; void approvalChecks; void approvalReview; void approvalIntents; void createdAt;
   return report;
 }
 
@@ -68,6 +71,7 @@ export class Workspace {
   private analyses = 0;
   private blobs = new Map<string, string>();
   private changes = new Map<string, Awaited<ReturnType<typeof delta>>>();
+  private intentCache = new Map<string, Promise<OrganizationIntentEvidence>>();
   private cachedPaths = 0;
 
   private fetchSource: typeof fetchRemote;
@@ -1142,6 +1146,23 @@ export class Workspace {
     }, 429);
   }
 
+  async organizationIntentEvidence(project: string, reportId: string, policy?: ActiveIntentPolicy) {
+    const report = this.integration(project, reportId);
+    if (report.approved) return report.approvalIntents;
+    if (!report.candidate || !policy?.paths.length) return;
+    const key = [project, report.stable, report.candidate, policy.organization, policy.version].join(':');
+    let evidence = this.intentCache.get(key);
+    if (!evidence) {
+      if (this.intentCache.size >= 64) this.intentCache.delete(this.intentCache.keys().next().value!);
+      evidence = inspectOrganizationIntents(this.repo(project), report.stable, report.candidate, policy).catch(issue => {
+        this.intentCache.delete(key);
+        throw issue;
+      });
+      this.intentCache.set(key, evidence);
+    }
+    return evidence;
+  }
+
   requireProjectAccess(project: string) { this.requireProject(project); }
 
   requireStateAccess(project: string, id: string, writable = false) {
@@ -1504,7 +1525,8 @@ export class Workspace {
 
   async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'],
     verifyApproval?: () => ApprovalCheckEvidence,
-    verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined) {
+    verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined,
+    intentPolicy?: () => ActiveIntentPolicy | undefined) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -1521,11 +1543,19 @@ export class Workspace {
       if (!recovering) {
         if (stable !== report.stable) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
         await this.requireCurrentInputs(project, report);
+        const policy = intentPolicy?.();
+        const intents = policy?.paths.length ? await this.organizationIntentEvidence(project, id, policy) : undefined;
+        const currentPolicy = intentPolicy?.();
+        if (policy?.organization !== currentPolicy?.organization || policy?.version !== currentPolicy?.version)
+          throw new InputError('Organization Intent Contracts changed. Review the current policy first.', 409);
+        if (intents?.files.some(file => file.status === 'changed'))
+          throw new InputError('The candidate changes an organization-protected file. Review the Intent Contracts.', 409);
         const checkEvidence = verifyApproval?.();
         const latest = this.integration(project, id);
         const peer = verifyReview?.(latest);
         latest.approvalReview = peer?.review;
         latest.approvalChecks = checkEvidence;
+        latest.approvalIntents = intents;
         latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate, peerPolicy: peer?.policy };
         this.update(project, latest);
         if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);

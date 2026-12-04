@@ -20,9 +20,11 @@ export const pipRules: Record<PipRule, { id: string; version: number; input: str
 };
 const order = { blocker: 0, warning: 1, suggestion: 2, info: 3 };
 type Input = { project: Project; observedAt: string; reports: ReadonlyMap<string, Impact>; integrations: Integration[];
-  checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome'>>; checksRequired: boolean; peerReview?: ReadonlyMap<string, 'changes_requested' | 'needs_reviewer'>; tasks: PipTask[]; milestone?: PipMilestone };
+  checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome'>>; checksRequired: boolean;
+  peerReview?: ReadonlyMap<string, 'changes_requested' | 'needs_reviewer'>; organizationIntents?: ReadonlyMap<string, string[]>;
+  tasks: PipTask[]; milestone?: PipMilestone };
 
-export function evaluatePip({ project, observedAt, reports, integrations, checks, checksRequired, peerReview, tasks, milestone }: Input) {
+export function evaluatePip({ project, observedAt, reports, integrations, checks, checksRequired, peerReview, organizationIntents, tasks, milestone }: Input) {
   const findings: PipFinding[] = [];
   function evidence(source: PipEvidence['source'], entity: string, label: string, revision?: string, paths?: string[], state?: string): PipEvidence {
     return { source, project: project.id, entity, label, revision, paths, state, observedAt, status: 'verified' };
@@ -108,7 +110,9 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
     if (report.conflicts.length) add('conflict', report.id, {
       severity: 'blocker', conclusion: 'Git recorded ' + report.conflicts.length + ' unresolved conflict paths.', action, evidence: items,
     });
-    const violated = report.pathIntents?.filter(intent => intent.status === 'changed' && intent.revision === report.candidate).map(intent => intent.path).sort() ?? [];
+    const violated = [...new Set([...(report.pathIntents ?? [])
+      .filter(intent => intent.status === 'changed' && intent.revision === report.candidate).map(intent => intent.path),
+      ...(organizationIntents?.get(report.id) ?? [])])].sort();
     if (violated.length) add('intent', [report.id, report.candidate, violated], {
       severity: 'blocker', conclusion: 'The candidate changed a file required to remain identical to stable.',
       action, evidence: [evidence('integration', report.id, 'File preservation requirement', report.candidate!, violated)],

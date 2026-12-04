@@ -15,3 +15,11 @@ Candidate file-preservation constraints, bounded combinations, historical checkp
 Set `DUALSTATE_REQUIRE_PEER_REVIEW=1` on an authenticated deployment to require a positive review from a different named maintainer. At approval, the server rechecks current project roles and the exact candidate revision. A current maintainer request for changes blocks approval until the feedback changes or the team creates a fresh candidate. A lost maintainer grant removes the review from eligibility. Existing check and revision gates still apply. The deployment defaults to advisory feedback.
 
 The authenticated `GET .../integrations/:report/checks` response can include `peerReview.status` with `needs_reviewer`, `changes_requested` or `ready`. Eligibility depends on the viewer. Integration Sandbox shows this gate and permits maintainers to submit feedback there. Approved Passports retain the independent review at `approval.peerReview`, even if the reviewer later changes roles.
+
+## Organization-wide Intent Contracts
+
+An organization owner can preserve up to 16 exact Git paths across the organization's projects. Use **Team → Organization Intent Contracts** or `PUT /api/organizations/:org/intent-policy` with `{version, paths, confirm: true}`. Organization members can read the policy with GET. Each mutation carries the current policy version. Order-only changes preserve the version.
+
+Integration evaluates each protected path against the candidate's frozen stable tree. Existing files must retain both Git blob ID and file mode. A path absent from stable is listed as absent and does not block the candidate. Existing candidate-specific contracts apply independently. Pip reports confirmed changed paths without a model call. Approval rechecks current policy and saves exact policy, base, candidate and per-file evidence in the Passport. Later policy changes leave historical evidence intact.
+
+This policy verifies files, not arbitrary business assertions or runtime guarantees. Project-specific test-backed invariants remain separate work.

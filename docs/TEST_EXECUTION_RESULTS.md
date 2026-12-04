@@ -239,3 +239,7 @@ The focused run passed 16 Vitest cases across the companion and isolated check f
 ## Stripe billing and organization allowance
 
 The focused billing and preview tests passed, including signed bad/expired event rejection, mode separation, durable event deduplication, live-owner checks, authoritative cancellation, unknown plan handling and allowance consumption across the preview dispatch boundary. Chromium verified that an organization member can see usage and only the owner can explicitly continue to checkout. The transport and browser checkout destination were controlled fixtures. No Stripe charge, hosted event or real payment method was used.
+
+## Organization-wide Intent Contracts
+
+Lint, strict TypeScript, the production build, 11 focused API/rule tests and 7 Chromium journeys passed. Real Git fixtures evaluated changed, preserved and absent paths, prevented approval of a protected change, allowed a safe candidate, and retained policy evidence after the owner changed settings and the service restarted. The browser exercised owner editing and member read-only access. A full preceding Chromium run had a timeout in the existing narrow-screen companion journey. Three focused repeats of that journey passed.

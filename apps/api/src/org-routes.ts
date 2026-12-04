@@ -80,6 +80,20 @@ export function organizationRoutes(
     if (result.version !== input.version) policyChanged(org);
     return { ...result, workspaceRequiresPeerReview };
   });
+  const intentPolicy = root + '/:org/intent-policy';
+  api.get(intentPolicy, routeOptions, req => {
+    const { org } = orgParams.parse(req.params);
+    orgs.requireMember(org, identity(req).id);
+    return orgs.intentPolicy(org);
+  });
+  api.put(intentPolicy, routeOptions, req => {
+    const { org } = orgParams.parse(req.params);
+    const input = z.object({ version: z.number().int().nonnegative().safe(),
+      paths: z.array(z.string().trim().min(1).max(240)).max(16), confirm: z.literal(true) }).strict().parse(req.body);
+    const result = orgs.setIntentPolicy(org, identity(req).id, input.version, input.paths);
+    if (result.version !== input.version) policyChanged(org);
+    return result;
+  });
   const transferPath = root + '/:org/ownership';
   const offerParams = orgParams.extend({offer:id});
   function requireDisconnected(org:string) {

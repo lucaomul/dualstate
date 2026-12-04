@@ -188,9 +188,11 @@ export function App() {
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.check?.status ?? '') ? 1_500 : false,
   });
   const peerReview = checkStatus.data?.peerReview?.status;
+  const organizationIntents = checkStatus.data?.organizationIntents;
   const checksPassed = checkStatus.data?.check?.status === 'passed';
   const canApprove = Boolean(canIntegrate && integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
-    !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') && !stale && (page !== 'Integration Sandbox' ||
+    !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') &&
+    !organizationIntents?.files.some(file => file.status === 'changed') && !stale && (page !== 'Integration Sandbox' ||
       (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed) && (!peerReview || peerReview === 'ready'))));
   const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
   const quickFiles = useQuery({ queryKey: ['quick-files', tokenEpoch, project?.id, quickBranch, state?.head, project?.stable],
@@ -651,6 +653,13 @@ export function App() {
           extra={<span className="badge">{integration.approved ? 'Integrated' : integration.conflicts.length ? 'Conflicts found' : 'Pending approval'}</span>}>
           <p>Stable <code>{short(integration.stable)}</code> · Candidate <code>{short(integration.candidate ?? undefined)}</code></p>
           <p>State revisions {integration.states.map(row => short(row.head)).join(', ')}</p>
+          {organizationIntents && <details>
+            <summary>Organization Intent Contracts · Policy {organizationIntents.version}</summary>
+            <ul className="file-list">{organizationIntents.files.map(file => <li key={file.path}>
+              <code>{file.path}</code> · {file.status === 'preserved' ? 'Preserved' :
+                file.status === 'changed' ? 'Approval blocked' : 'Absent from stable'}
+            </li>)}</ul>
+          </details>}
           {page === 'Integration Sandbox' && integration.candidate && <details>
             <summary>File preservation requirements ({integration.pathIntents?.length ?? 0})</summary>
             {integration.pathIntents?.map(item => <p key={item.path}><strong>{item.status === 'preserved' ? 'Preserved' : 'Approval blocked'}</strong> · <code>{item.path}</code> · {item.description} · recorded by {item.actor.name}</p>)}

@@ -35,6 +35,10 @@ test('organization owners share one project through a team and two browser sessi
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Require organization peer review' }).click();
     await expect(page.getByText('A second active maintainer must review candidates for these projects.')).toBeVisible();
+    await page.getByText('Organization Intent Contracts', { exact: true }).click();
+    await page.getByLabel('Protected paths, one per line').fill('contract.ts');
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Save organization Intent Contracts' }).click();
     await page.getByRole('button', { name: 'Create invitation' }).click();
     const invite = page.getByLabel(/Share once/);
     await expect(invite).toBeVisible();
@@ -45,6 +49,9 @@ test('organization owners share one project through a team and two browser sessi
     await second.getByText('Organization review policy', { exact: true }).click();
     await expect(second.getByText('A second active maintainer must review candidates for these projects.')).toBeVisible();
     await expect(second.getByRole('button', { name: 'Turn off organization peer review' })).toHaveCount(0);
+    await second.getByText('Organization Intent Contracts', { exact: true }).click();
+    await expect(second.getByText('contract.ts', { exact: true })).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Save organization Intent Contracts' })).toHaveCount(0);
     await page.getByLabel('Team name').fill('Engineers');
     await page.getByRole('button', { name: 'Create team', exact: true }).click();
     await page.getByLabel('Reviewer', { exact: true }).click();

@@ -4,6 +4,7 @@ import { MemoryNotebook } from './CompanionMemory';
 import { TeamChannels } from './TeamChannels';
 import { GitHubDevice } from './GitHubDevice';
 import { OrganizationBilling } from './OrganizationBilling';
+import { OrganizationIntentPolicy } from './OrganizationIntentPolicy';
 import { api } from './api';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index';
 import type { OrganizationReviewPolicy } from '../../../packages/shared/src/review-policy';
@@ -140,6 +141,7 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
           </details></section>}
           {owner && <OrganizationGitHub key={org.id} base={base} imported={() => client.invalidateQueries()} />}
           <OrganizationBilling key={org.id} endpoint={base + '/billing'} actor={access.actor.id} />
+          <OrganizationIntentPolicy key={'intent:' + org.id} endpoint={base + '/intent-policy'} actor={access.actor.id} owner={owner} />
           <section className="panel"><details onToggle={event => setShowPolicy(event.currentTarget.open)}>
             <summary>Organization review policy</summary>
             {showPolicy && policy.isPending && <p role="status">Loading review policy…</p>}

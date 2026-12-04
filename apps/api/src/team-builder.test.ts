@@ -477,3 +477,54 @@ it('enforces a changed organization review policy on existing candidates and rec
     expect((await call(peer, 'GET', target + '/passport')).approval.decision.peerPolicy).toEqual(policy);
   } finally { await f.close(); }
 });
+
+it('applies versioned organization file preservation to every candidate and retains approval evidence', async () => {
+  const f = await fixture();
+  try {
+    const { call } = f;
+    const owner = await f.member('Owner'), peer = await f.member('Peer');
+    const orgId = (await call(owner, 'POST', '/organizations', { name: 'Shared contracts' })).id;
+    const org = '/organizations/' + orgId;
+    const invite = await call(owner, 'POST', org + '/invitations');
+    await call(peer, 'POST', '/organizations/join', { code: invite.code });
+    const ownerId = (await call(owner, 'GET', '/access/session')).actor.id;
+    const peerId = (await call(peer, 'GET', '/access/session')).actor.id;
+    const team = org + '/teams/' + (await call(owner, 'POST', org + '/teams', { name: 'Maintainers' })).id;
+    for (const actor of [ownerId, peerId]) await call(owner, 'PUT', team + '/members', { actor, enabled: true });
+    const p = await call(owner, 'POST', org + '/projects', { name: 'API service' });
+    await call(owner, 'PUT', team + '/projects/' + p.id, { role: 'maintainer' });
+    const base = '/projects/' + p.id;
+    async function candidate(name: string, path: string, content: string) {
+      const state = await call(peer, 'POST', base + '/states', { name, owner: 'Maintainer' });
+      await call(peer, 'PUT', base + '/states/' + state.id + '/file', { path, content, revision: state.head });
+      const report = await call(peer, 'POST', base + '/integrations', { states: [state.id] });
+      return { revision: report.candidate, url: base + '/integrations/' + report.id };
+    }
+    const bootstrap = await candidate('Initial contract', 'contract.txt', 'v1');
+    await call(peer, 'POST', bootstrap.url + '/approve', { candidate: bootstrap.revision });
+    const altered = await candidate('Changes contract', 'contract.txt', 'v2');
+    const safe = await candidate('Updates docs', 'docs.txt', 'No interface changes');
+    const policy = { version: 0, paths: ['contract.txt', 'absent.txt'], confirm: true };
+    const endpoint = org + '/intent-policy';
+    await call(peer, 'PUT', endpoint, policy, 403);
+    await call(owner, 'PUT', endpoint, { ...policy, paths: ['../contract.txt'] }, 400);
+    await call(owner, 'PUT', endpoint, { ...policy, paths: ['contract.txt', 'Contract.txt'] }, 422);
+    expect(await call(owner, 'PUT', endpoint, policy)).toEqual({ version: 1, paths: ['absent.txt', 'contract.txt'] });
+    await call(owner, 'PUT', endpoint, policy, 409);
+    expect((await call(peer, 'GET', altered.url + '/checks')).organizationIntents).toMatchObject({
+      organization: orgId, version: 1, base: bootstrap.revision, candidate: altered.revision,
+      files: [{ path: 'absent.txt', status: 'absent_from_base' }, { path: 'contract.txt', status: 'changed' }],
+    });
+    const warning = (await call(peer, 'GET', base + '/pip')).findings.find((finding: { rule: string }) => finding.rule === 'intent');
+    expect(warning).toMatchObject({ severity: 'blocker', evidence: [{ paths: ['contract.txt'], revision: altered.revision }] });
+    await call(peer, 'POST', altered.url + '/approve', { candidate: altered.revision }, 409);
+    expect((await call(peer, 'GET', base)).stable).toBe(bootstrap.revision);
+    await call(peer, 'POST', safe.url + '/approve', { candidate: safe.revision });
+    await call(owner, 'PUT', endpoint, { ...policy, version: 1, paths: [] });
+    await f.restart();
+    expect((await call(peer, 'GET', safe.url + '/passport')).organizationIntents).toMatchObject({
+      version: 1, base: bootstrap.revision, candidate: safe.revision,
+      files: [{ path: 'absent.txt', status: 'absent_from_base' }, { path: 'contract.txt', status: 'preserved' }],
+    });
+  } finally { await f.close(); }
+});

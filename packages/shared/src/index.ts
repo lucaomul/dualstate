@@ -1,5 +1,6 @@
 import type {SharedPublicationEvidence} from './publication-evidence.ts';
 import type { RequiredPeerPolicy } from './review-policy.ts';
+import type { OrganizationIntentEvidence } from './intent-policy.ts';
 export interface Change { path: string; status: string }
 export interface State {
   id: string;
@@ -95,6 +96,7 @@ export interface IntegrationPassport {
   project: string;
   report: string;
   pathIntents?: PathIntent[];
+  organizationIntents?: OrganizationIntentEvidence;
   previousReport: string | null;
   createdAt: string | null;
   observedAt: string;
@@ -161,6 +163,7 @@ export interface CandidateCheckStatus {
   required: boolean;
   runnerLastSeen: string | null;
   peerReview?: { status: 'needs_reviewer' | 'changes_requested' | 'ready'; policy?: RequiredPeerPolicy };
+  organizationIntents?: OrganizationIntentEvidence;
   check: CandidateCheck | null;
 }
 
