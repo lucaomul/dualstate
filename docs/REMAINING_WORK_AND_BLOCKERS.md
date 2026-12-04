@@ -18,6 +18,7 @@ The requirement inventory tracks implementation, test evidence and remaining wor
 | GitHub App | With a scoped installation on a disposable protected repository, verify authorized private import, fetch, branch advancement, controlled PR publication, provider check and review reads, and revoked installation access. Verify the review ref contains the approved candidate revision. |
 | BYOK providers | With authorized staging credentials, exercise model discovery, streaming and cancellation, failure reporting, account-specific capabilities and key rotation for each supported provider. |
 | Isolated runner and storage | Deploy approved worker images on an operator-managed gVisor host. Validate capacity, artifact retention, isolation, restart and cleanup under concurrent workloads. |
+| Vercel | Bind a real staging project and team, read status for a known Git SHA and verify revoked access and an empty revision. |
 | Billing | Configure a payment-provider test account and verify subscription lifecycle events, entitlement propagation and replay handling without charging customers. |
 
 The local reference client exercises the development workflow with signed identities, Git and isolated execution. Controlled provider fixtures cover transport behavior. [Commands and test evidence](TEST_EXECUTION_RESULTS.md)

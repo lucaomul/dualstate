@@ -16,6 +16,7 @@ import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
 import { FileVersions } from './FileVersions';
 import { GitHubImport, GitHubProject, GitHubPublish } from './GitHub';
+import { VercelDeploymentStatus } from './VercelDeploymentStatus';
 import { FolderImport } from './FolderImport';
 import { ConflictReview } from './ConflictReview';
 import { ReviewQueue } from './ReviewQueue';
@@ -506,7 +507,9 @@ export function App() {
           accessBlocked={githubCapabilities.data.accessBlocked}
           owner={access.data?.actor.name ?? "Project member"} theme={theme}
           changed={async () => { await refresh(); await githubCapabilities.refetch(); }}
-          open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
+          open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}
+          <VercelDeploymentStatus project={project.id} endpoint={base + '/states/stable'} revision={project.stable} identity={identity} />
+        </div>}
         </div> : page === 'Sources & Imports' && access.data?.admin ? <div className="source-layout">
           <SourceChoices selected={sourceMode} select={showSource} />
           {(sourceMode === 'create' || sourceMode === 'archive') && <Panel title={sourceMode === 'archive' ? 'Import a ZIP archive' : 'Create a project'}>
@@ -657,6 +660,8 @@ export function App() {
           extra={<span className="badge">{integration.approved ? 'Integrated' : integration.conflicts.length ? 'Conflicts found' : 'Pending approval'}</span>}>
           <p>Stable <code>{short(integration.stable)}</code> · Candidate <code>{short(integration.candidate ?? undefined)}</code></p>
           <p>State revisions {integration.states.map(row => short(row.head)).join(', ')}</p>
+          {page === 'Integration Sandbox' && integration.candidate && <VercelDeploymentStatus
+            project={project.id} identity={identity} endpoint={base + '/integrations/' + integration.id} revision={integration.candidate} />}
           {organizationIntents && <details>
             <summary>Organization Intent Contracts · Policy {organizationIntents.version}</summary>
             <ul className="file-list">{organizationIntents.files.map(file => <li key={file.path}>

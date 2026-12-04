@@ -251,3 +251,7 @@ Seven GitHub API and Git tests and the focused Chromium publication journey pass
 ## Operational readiness
 
 Five focused access and readiness cases passed with lint and TypeScript. The API tests distinguish liveness from 503 readiness, keep diagnostics privileged, and verify recovery after an authenticated runner heartbeat. Additional checks exercise low disk, missing storage, a failed database read, worker staleness and drain behavior.
+
+## Revision-bound Vercel evidence
+
+Lint, TypeScript, the production build, one scoped API integration test and one Chromium journey passed. The fixture verifies the published API's exact-SHA and team/project query, cross-tenant access denial, stale revisions, response scope, access revocation during I/O and safe build URLs. No hosted deployment was created or queried.

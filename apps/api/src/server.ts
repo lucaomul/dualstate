@@ -20,6 +20,7 @@ import { personalScope } from './account-store.ts';
 import { builderRoutes } from './builder.ts';
 import { billingConfig, registerStripeBilling, StripeBilling, stripeWebhookRoute, type StripeBillingConfig } from './billing.ts';
 import { readinessOptions, WorkspaceReadiness, type ReadinessOptions } from './readiness.ts';
+import { readVercelBindings, registerVercel, VercelDeployments, type VercelBinding } from './vercel.ts';
 import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
 import { organizationRoutes } from './org-routes.ts';
 import { Workspace } from './workspace.ts';
@@ -129,6 +130,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   billing?: StripeBillingConfig;
   billingTransport?: typeof fetch;
   readiness?: ReadinessOptions;
+  vercel?: readonly VercelBinding[];
+  vercelTransport?: typeof fetch;
   githubWebhookSecret?: string;
   runner?: { token: string; profile: string; required?: boolean };
 }) {
@@ -141,6 +144,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const csp=hostedAccount?productionCsp.replace("connect-src 'self'","connect-src 'self' "+new URL(hostedAccount.issuer).origin):productionCsp;
   const membershipEnabled = Boolean(options.token || options.supabase);
   if (options.billing && !membershipEnabled) throw new Error('Stripe billing requires workspace authentication');
+  if (options.vercel?.length && !membershipEnabled) throw new Error('Vercel deployments require workspace authentication');
+  const vercel = new VercelDeployments(options.vercel ?? [], options.vercelTransport);
   if (options.requirePeerReview && !membershipEnabled) throw new Error('Named project members are required when peer review is enforced');
   if(options.previewBroker && (!membershipEnabled || options.previewBroker.token.length<32 || !Number.isInteger(options.previewBroker.port) ||
     options.previewBroker.port<1 || options.previewBroker.port>65535 || [options.token,options.runner?.token].includes(options.previewBroker.token))) throw new Error('Configure authentication and a separate loopback preview credential');
@@ -379,6 +384,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   await registerStripeBilling(api, billing, members.organizations, requireActiveSession,
     org => workspace.previewStartBudget.used('', org),
     org => { for (const project of members.organizations.projectIds(org)) events.publish({ project }); }, liveStartsPerDay);
+  registerVercel(api, workspace, vercel, (req, project) => requireCurrentRole(req, project, 'reader'));
   api.get('/api/access/session', request => request.access);
   api.get('/api/projects', request => workspace.list(request.access?.admin ? undefined : new Set(Object.keys(request.access?.roles ?? {}))));
   api.get('/api/projects/:project/members', request => {
@@ -1187,6 +1193,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const api = await createApi({
     liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
     billing: billingConfig(process.env),
+    vercel: await readVercelBindings(process.env),
     readiness: {
       minFreeBytes: process.env.DUALSTATE_READINESS_MIN_FREE_BYTES ? Number(process.env.DUALSTATE_READINESS_MIN_FREE_BYTES) : undefined,
       runnerMaxAgeMs: process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS ? Number(process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS) : undefined,

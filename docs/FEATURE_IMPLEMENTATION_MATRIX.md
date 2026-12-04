@@ -26,4 +26,5 @@
 | Compatibility Forecast | Implemented and tested | Revision-keyed, ordered combinations of two to four states, cached reports, conflict detection and quota. [Workflows and API](REVIEW_WORKBENCH.md) |
 | Builder usage limits | Implemented and tested | Per-user UTC budgets, actual byte counts, cancellation/failure accounting and restart persistence. |
 | Organization billing and preview entitlements | Implemented but requiring live validation | Operator-configured Stripe Checkout and Customer Portal, signed and idempotent reconciliation, organization-scoped allowance. Seat billing and other meters remain open. [Billing](BILLING_OPERATIONS.md) |
-| Vercel integration and production multi-instance operations | Designed but not implemented | No production deployment was performed. |
+| Vercel deployment status | Implemented but requiring live validation | Project-scoped, read-only exact-SHA evidence tested with a controlled transport. [Setup](VERCEL_INTEGRATION.md) |
+| Production multi-instance operations | Designed but not implemented | The Git workspace remains single-writer. No production deployment was performed. |
