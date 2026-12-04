@@ -31,7 +31,12 @@ test('first-run home keeps creation, import and invitation paths clear at phone 
   await expect(page.getByRole('heading', { name: 'Know what changes before you merge.' })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  // The landing page has no embedded documents. Keep the whole-page scan on this page.
+  expect(page.frames()).toHaveLength(1);
+  const results = await new AxeBuilder({ page })
+    .setLegacyMode()
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
   expect(results.violations).toEqual([]);
 
   await page.getByRole('button', { name: 'Import repository' }).click();

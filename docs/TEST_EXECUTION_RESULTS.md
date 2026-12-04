@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Firefox mobile accessibility scan
+
+Two hosted Firefox runs at `7a1b24f` completed 36 of 37 journeys. Both crashed inside axe's partial-frame analysis on the first-run mobile page. The journey now asserts a single frame and audits the full document with axe's single-page mode. It retains the same WCAG tags and mobile navigation assertions. [Initial Firefox result](https://github.com/lucaomul/dualstate/actions/runs/47227564123)
+
 ## Cross-browser verification for the review inbox
 
 At application commit `4c019b076fb97503bb1ad3a2ffb2b6a6ce872edb`, the hosted Linux WebKit run passed all 37 journeys, including the phone layout, after the local download restriction recorded below. The GitHub push and PR checks both passed. Playwright WebKit exercises a second engine. A physical iPhone Safari session remains a staging check. [WebKit job](https://github.com/lucaomul/dualstate/actions/runs/47226847125) · [Chromium push job](https://github.com/lucaomul/dualstate/actions/runs/47226832292) · [PR verification](https://github.com/lucaomul/dualstate/actions/runs/47226840180)
