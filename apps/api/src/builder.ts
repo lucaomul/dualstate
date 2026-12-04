@@ -496,10 +496,11 @@ export function builderRoutes(
     }, 500);
     run.done = (async () => {
       let status = 'complete';
+      let receipt: Awaited<ReturnType<typeof streamChat>> = null;
       let failure: BuilderFailure | undefined;
       const timeout = AbortSignal.timeout(60000);
       try {
-        await streamChat(
+        receipt = await streamChat(
           input.provider!,
           credential,
           input.model!,
@@ -544,7 +545,7 @@ export function builderRoutes(
         for (const stream of run.subscribers.keys()) stream.end();
         db.prepare('UPDATE messages SET text=?,status=? WHERE id=?').run(run.text, status, responseId);
         if (failure && status === 'failed') db.prepare('INSERT INTO builder_failures VALUES(?,?)').run(responseId, failure);
-        usage.finish(usageId, status, Buffer.byteLength(run.text));
+        usage.finish(usageId, status, Buffer.byteLength(run.text), receipt);
         runs.delete(row.id);
       }
     })();
