@@ -129,7 +129,7 @@ export function builderRoutes(
     if(selected.kind!=='assistant'||selected.owner!==req.access!.actor.id)throw new InputError('Private assistant conversation not found',404);
     const {after,limit}=z.object({after:z.coerce.number().int().nonnegative().safe().default(0),limit:z.coerce.number().int().min(1).max(4).default(4)}).strict().parse(req.query);
     const page=db.prepare('SELECT id,actor,name,role,text,path,revision,status FROM messages WHERE room=? AND id>? ORDER BY id LIMIT ?').all(selected.id,after,limit+1);
-    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null}));
+    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null,attempt:db.prepare('SELECT a.request,a.model,a.draft,a.impact,c.paths,f.reason AS failure FROM builder_attempts a LEFT JOIN builder_change_scopes c ON c.response=a.response LEFT JOIN builder_failures f ON f.response=a.response WHERE a.response=?').get(message.id)??null}));
     authorize(req,selected.project,'reader');
     return {version:1,room:selected.id,project:selected.project,items,next:page.length>limit?Number(page[limit-1].id):null,consistency:'live-keyset'};
   });

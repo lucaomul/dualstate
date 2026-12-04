@@ -118,6 +118,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       {id:'personal-memory',endpoint:'/api/pip/memories',availability:'available',completion:'complete',maximumRecords:100},
       {id:'personal-pip-responses',discovery:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor',note:'Current-scope retained dispositions and personal acknowledgment/dismissal history'},
       {id:'personal-memory-audit',endpoint:root+'/export/memory-history',availability:'available',completion:'complete',pagination:'signed-cursor',retentionDays:30},
+      {id:'builder-application-evidence',availability:'not_implemented',completion:'missing',note:'Account export does not yet include durable workspace proposal-application receipts'},
       {id:'shared-authored-records',availability:'not_implemented',completion:'missing',note:'Requires current-scope attribution and privacy policy; not another member’s private data'},
       {id:'browser-drafts',availability:'client_only',completion:'external',note:'Not stored on the API host'}
     ],excluded:['credentials','BYOK keys','authorization grants','signing keys','other accounts private records']};

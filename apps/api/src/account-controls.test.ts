@@ -235,11 +235,15 @@ it('exports every private conversation page without another owner or revoked pro
  const room=randomUUID();db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(room,project,'state','revision',a.member.id,'assistant','Private export');
  const insert=db.prepare('INSERT INTO messages(room,actor,name,role,text,revision,status) VALUES(?,?,?,?,?,?,?)');
  for(let i=0;i<5;i++)insert.run(room,a.member.id,'Author','user','Private '+i,'revision','complete');
+ const messages=db.prepare('SELECT id FROM messages WHERE room=? ORDER BY id').all(room);
+ db.prepare('INSERT INTO builder_attempts VALUES(?,?,?,?,?)').run(messages[1].id,messages[0].id,'controlled-model',1,1);
+ db.prepare('INSERT INTO builder_failures VALUES(?,?)').run(messages[1].id,'stale_revision');
+ db.prepare('INSERT INTO builder_change_scopes VALUES(?,?)').run(messages[1].id,JSON.stringify(['src/api.ts']));
  db.close();await restart();
  await call(a.token,'GET','/operations/account-deletions',undefined,403);
  await call(a.token,'GET','/operations/account-deletions/'+room,undefined,403);
  const route='/projects/'+project+'/spaces/'+room+'/export';
- const first=await call(a.token,'GET',route);expect(first.items).toHaveLength(4);expect(first.next).toBeGreaterThan(0);
+ const first=await call(a.token,'GET',route);expect(first.items).toHaveLength(4);expect(first.items[1].attempt).toMatchObject({model:'controlled-model',draft:1,impact:1,failure:'stale_revision',paths:JSON.stringify(['src/api.ts'])});expect(first.next).toBeGreaterThan(0);
  const second=await call(a.token,'GET',route+'?after='+first.next);expect(second.items.map((row:{text:string})=>row.text)).toEqual(['Private 4']);expect(second.next).toBeNull();
  await call(b.token,'GET',route,undefined,404);
  await call(a.token,'GET',route+'?limit=100',undefined,400);
