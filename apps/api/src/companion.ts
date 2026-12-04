@@ -1,3 +1,4 @@
+import {CompanionExport} from './companion-export.ts';
 import { taskKinds } from './companion-notifications.ts';
 import { accountIdentity, personalScope } from './account-store.ts';
 import { createHash } from 'node:crypto';
@@ -46,6 +47,7 @@ interface Options {
 export function companionRoutes(api: FastifyInstance, o: Options) {
   const { store, timeline, members, workspace } = o,
     jobs = new CompanionJobs(store.db);
+  const exporter=new CompanionExport(store.db);
   const adminEpoch = createHash('sha256')
     .update('Pip scheduled analysis:' + (o.localToken ?? 'local-loopback'))
     .digest('hex');
@@ -306,6 +308,12 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
     const project=projectId(req);o.requireRole(req,project,'contributor');
     const input=z.object({revision,action:z.enum(['pause','resume','cancel']),confirm:z.literal(true)}).strict().parse(req.body);
     return jobs.controlSeries(project,owner(req),z.object({series:id}).parse(req.params).series,input.revision,input.action,g=>allowed(g,project));
+  });
+  api.get(base+'/jobs/export',req=>{
+    const project=projectId(req);o.requireRole(req,project,'reader');
+    const identity=owner(req),page=exporter.page(project,identity,req.query);
+    o.requireRole(req,project,'reader');
+    return {...page,preferences:{notifications:store.notifications.get(project,identity),briefing:store.db.prepare('SELECT start,end,snooze FROM inbox WHERE project=? AND actor=?').get(project,identity)??{start:0,end:0,snooze:0}}};
   });
   api.get(base + '/jobs', (req) => jobs.list(projectId(req), owner(req)));
   api.get(base + '/jobs/:job/history', (req) =>

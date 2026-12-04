@@ -517,3 +517,24 @@ it('filters the trusted task catalog, enforces selected-team grants despite othe
  expect((await call(admin,'GET',route)).enabledKinds).toHaveLength(3);
  }finally{await f.close();}
 },30000);
+
+it('exports bounded private task/history pages with restart-stable signed cursors and current authorization',async()=>{
+ const f=await session(),{call,a,b,base,admin}=f;
+ try{
+ const state=await call(a.token,'POST',base+'/states',{name:'Exports',owner:'Luca'});
+ for(let i=0;i<5;i++){const job=await call(a.token,'POST',base+'/pip/jobs',{state:state.id,revision:state.head,delaySeconds:3600,requestKey:crypto.randomUUID()});await call(a.token,'DELETE',base+'/pip/jobs/'+job.id);}
+ await call(b.token,'POST',base+'/pip/jobs',{state:state.id,revision:state.head,delaySeconds:3600});
+ const url=base+'/pip/jobs/export';const first=await call(a.token,'GET',url+'?limit=2');expect(first.items).toHaveLength(2);expect(first.items[0].history.map((h:{status:string})=>h.status)).toEqual(['queued','cancelled']);
+ expect(JSON.stringify(first)).not.toMatch(/grant_json|epoch|issuer|subject|authorizationExpires/);
+ await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);
+ await call(a.token,'GET',url+'?cursor='+first.next+'x',undefined,400);
+ await call(a.token,'GET',url+'?cursor='+first.next+'&limit=3',undefined,400);
+ await call(a.token,'GET',url+'?limit=21',undefined,400);
+ await f.restart();let cursor=first.next;const ids=first.items.map((row:{id:string})=>row.id);
+ while(cursor){const page=await call(a.token,'GET',url+'?cursor='+cursor);ids.push(...page.items.map((row:{id:string})=>row.id));cursor=page.next;}
+ expect(ids).toHaveLength(5);expect(new Set(ids).size).toBe(5);expect(ids).toEqual([...ids].sort());
+ expect((await call(b.token,'GET',url)).items).toHaveLength(1);
+ await call(admin,'PATCH',base+'/members/'+a.member.id,{role:null});
+ await call(a.token,'GET',url+'?cursor='+first.next,undefined,404);
+ }finally{await f.close();}
+},30000);
