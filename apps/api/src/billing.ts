@@ -47,8 +47,12 @@ export class StripeBilling {
   private active = new Set<string>();
   private origin: string;
   private live: boolean;
+  private transport: typeof fetch;
+  private clock: () => number;
   readonly config: StripeBillingConfig;
-  constructor(file: string, value: StripeBillingConfig, private transport = fetch, private clock = Date.now) {
+  constructor(file: string, value: StripeBillingConfig, transport = fetch, clock = Date.now) {
+    this.transport = transport;
+    this.clock = clock;
     const checked = configSchema.safeParse(value);
     if (!checked.success || new Set(value.plans.map(plan => plan.id)).size !== value.plans.length ||
       new Set(value.plans.map(plan => plan.price)).size !== value.plans.length) throw new Error('Invalid Stripe billing configuration');

@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
 
@@ -8,7 +8,9 @@ const digestPattern = /^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_ARCHIVE = 40 * 1024 * 1024;
 const MAX_RUN_MS = 150_000;
-const outcomes = { 0: 'passed', 21: 'dependency_install', 22: 'typecheck', 23: 'build', 24: 'test', 25: 'unsupported_source' };
+const outcomes = { 0: 'passed', 21: 'dependency_install', 22: 'typecheck', 23: 'build', 24: 'test', 25: 'unsupported_source', 124: 'timeout' };
+const scopeLabel = 'io.dualstate.check-scope';
+const deadlineLabel = 'io.dualstate.check-deadline';
 
 function config() {
   const origin = new URL(process.env.DUALSTATE_RUNNER_URL ?? 'http://127.0.0.1:3001');
@@ -22,13 +24,27 @@ function config() {
   if (!token || token.length < 24 || !profile || profile.length > 255 || !digestPattern.test(profile)) {
     throw new Error('Configure a runner token and an immutable check image digest');
   }
-  return { origin, token, profile };
+  const scope = createHmac('sha256', token).update(JSON.stringify([origin.origin, profile])).digest('hex');
+  return { origin, token, profile, scope };
 }
 
 async function ensureRuntime(profile) {
   const { stdout } = await exec('docker', ['info', '--format', '{{json .Runtimes}}'], { timeout: 10_000 });
   if (!Object.hasOwn(JSON.parse(stdout), 'runsc')) throw new Error('Docker must offer the gVisor runsc runtime');
   await exec('docker', ['image', 'inspect', '--format', '{{.Id}}', profile], { timeout: 10_000 });
+}
+
+async function removeExpired(scope) {
+  const { stdout } = await exec('docker', ['ps', '-a', '--filter', 'label=' + scopeLabel + '=' + scope,
+    '--format', '{{.ID}}|{{.Names}}|{{.Label "' + deadlineLabel + '"}}'], { timeout: 5000, maxBuffer: 128 * 1024 });
+  const now = Date.now();
+  const expired = stdout.trim().split('\n').map(line => line.split('|')).filter(([id, name, deadline]) =>
+    /^[a-f0-9]{12,64}$/.test(id) && name.startsWith('dualstate-check-') &&
+    uuidPattern.test(name.slice('dualstate-check-'.length)) && /^\d{13}$/.test(deadline) && Number(deadline) <= now);
+  for (const [id] of expired.slice(0, 16)) {
+    // Docker may have auto-removed this container since listing it.
+    await exec('docker', ['rm', '-f', id], { timeout: 5000 }).catch(() => undefined);
+  }
 }
 
 function request({ origin, token }, path, body, lease, signal) {
@@ -68,7 +84,7 @@ async function download(response) {
   return checksum === expected ? { bytes, checksum } : { outcome: 'runner_error' };
 }
 
-async function run(profile, bytes, signal) {
+async function run({ profile, scope }, bytes, signal) {
   const name = 'dualstate-check-' + randomUUID();
   const controller = new AbortController();
   const deadline = AbortSignal.timeout(MAX_RUN_MS);
@@ -80,13 +96,14 @@ async function run(profile, bytes, signal) {
     const code = await new Promise(resolve => {
       const child = spawn('docker', [
         'run', '--rm', '--name', name, '--runtime', 'runsc', '--pull', 'never',
+        '--label', scopeLabel + '=' + scope, '--label', deadlineLabel + '=' + (Date.now() + MAX_RUN_MS),
         '--network', 'none', '--ipc', 'none', '--read-only', '--init',
         '--user', '65532:65532', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
         '--pids-limit', '128', '--memory', '768m', '--memory-swap', '768m', '--cpus', '1',
         '--ulimit', 'nofile=1024:1024', '--log-driver', 'none',
         '--tmpfs', '/work:rw,nosuid,nodev,size=512m,uid=65532,gid=65532,mode=0700,exec',
         '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
-        '--entrypoint', '/bin/sh', '-i', profile, '/opt/dualstate/check.sh',
+        '--entrypoint', '/usr/bin/timeout', '-i', profile, '--kill-after=5s', '140s', '/bin/sh', '/opt/dualstate/check.sh',
       ], { stdio: ['pipe', 'ignore', 'ignore'], signal: controller.signal });
       // Docker can close stdin on launch failure. The container/CLI exit is the result.
       child.stdin.on('error', () => {});
@@ -152,7 +169,7 @@ async function work(config, signal) {
       const watcher = watchLease(config, base, job.lease, AbortSignal.any([signal, monitored.signal]), revoked);
       const start = performance.now();
       try {
-        outcome = await run(config.profile, archive.bytes, AbortSignal.any([signal, revoked.signal]));
+        outcome = await run(config, archive.bytes, AbortSignal.any([signal, revoked.signal]));
       } finally {
         sandboxMs = Math.round(performance.now() - start);
         monitored.abort();
@@ -180,8 +197,13 @@ async function main() {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
   console.log('Candidate runner ready (gVisor)');
   let delay = 2_000;
+  let nextCleanup = 0;
   do {
     try {
+      if (Date.now() >= nextCleanup) {
+        await removeExpired(settings.scope);
+        nextCleanup = Date.now() + 30_000;
+      }
       if (await work(settings, shutdown.signal)) delay = 2_000;
     } catch (issue) {
       if (once) throw issue;

@@ -255,3 +255,11 @@ Five focused access and readiness cases passed with lint and TypeScript. The API
 ## Revision-bound Vercel evidence
 
 Lint, TypeScript, the production build, one scoped API integration test and one Chromium journey passed. The fixture verifies the published API's exact-SHA and team/project query, cross-tenant access denial, stale revisions, response scope, access revocation during I/O and safe build URLs. No hosted deployment was created or queried.
+
+## Completion checkpoint regression
+
+The final local regression passed 120 Vitest cases across 34 files and 44 Chromium journeys, with zero failures or skips. Lint, TypeScript, the production build and the production dependency audit passed. Vite retained its existing Monaco bundle-size warning. The binding, billing, readiness and tenancy cases are covered by the same run. The older narrow-screen timeout did not recur.
+
+The standalone smoke initially caught a Node strip-only syntax error in newly added services. The services now use erasable syntax, the API TypeScript configuration enforces it, and importing the TypeScript server directly with Node passed.
+
+The gVisor check fixture passed success, intentional test failure, sandbox timeout and cancellation. The first acknowledgment was dropped to verify a single durable result despite retransmission. An expired container was recovered from the same runner scope, and an unrelated scope's container survived. Run `node scripts/smoke-runner.mjs <offline-image-id> --retry-result --recover-orphan --cancel --timeout` on a configured gVisor host.

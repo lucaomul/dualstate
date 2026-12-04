@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,6 +42,7 @@ const root = await mkdtemp(join(tmpdir(), 'dualstate-runner-smoke-'));
 const api = await createApi({ root, token, runner: { token: runnerToken, profile, required: true } });
 let resultPosts = 0;
 const dropFirstResult = process.argv.includes('--retry-result');
+const orphanNames = [];
 api.addHook('onSend', async (request, reply, payload) => {
   if (request.routeOptions.url === '/api/runner/jobs/:job/result' && reply.statusCode === 200) {
     resultPosts++;
@@ -55,6 +56,15 @@ api.addHook('onSend', async (request, reply, payload) => {
 
 try {
   const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+  if (process.argv.includes('--recover-orphan')) {
+    const scope = createHmac('sha256', runnerToken).update(JSON.stringify([origin, profile])).digest('hex');
+    for (const label of [scope, randomBytes(32).toString('hex')]) {
+      const name = 'dualstate-check-' + randomUUID();
+      await exec('docker', ['create', '--runtime', 'runsc', '--name', name, '--label', 'io.dualstate.check-scope=' + label,
+        '--label', 'io.dualstate.check-deadline=' + (Date.now() - 1000), profile]);
+      orphanNames.push(name);
+    }
+  }
   async function call(path, method = 'GET', body, status = 200) {
     const headers = { Authorization: 'Bearer ' + token };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -136,10 +146,16 @@ try {
     if (shouldPass) assert.equal((await call(base + '/pip')).findings.some(item => item.rule === 'integrated'), true);
     assert.equal((await call(base)).stable, shouldPass ? candidate.candidate : project.stable);
   }
+  if (orphanNames.length) {
+    await assert.rejects(() => exec('docker', ['container', 'inspect', '--format', '{{.Id}}', orphanNames[0]]));
+    const unrelated = await exec('docker', ['container', 'inspect', '--format', '{{.Name}}', orphanNames[1]]);
+    assert.equal(unrelated.stdout.trim(), '/' + orphanNames[1]);
+  }
   if (dropFirstResult) assert.equal(resultPosts, scenarios.filter(scenario => scenario.outcome !== 'cancelled').length + 1);
   console.log('gVisor smoke passed: ' + scenarios.map(scenario => scenario.outcome).join(', ') +
     ' results bound to exact candidates, with enforced approval rules and Pip evidence.');
 } finally {
+  for (const name of orphanNames) await exec('docker', ['rm', '-f', name]).catch(() => undefined);
   await api.close();
   await rm(root, { recursive: true, force: true });
 }

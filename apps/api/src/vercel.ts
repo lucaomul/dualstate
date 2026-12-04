@@ -63,7 +63,9 @@ export class VercelDeployments {
   private projects = new Map<string, VercelBinding>();
   private cache = new Map<string, { expires: number; status: DeploymentStatus }>();
   private inflight = new Map<string, Promise<DeploymentStatus>>();
-  constructor(bindings: readonly VercelBinding[], private transport = fetch) {
+  private transport: typeof fetch;
+  constructor(bindings: readonly VercelBinding[], transport = fetch) {
+    this.transport = transport;
     const remote = new Set<string>();
     for (const entry of bindings) {
       const result = binding.extend({ token: tokenShape }).safeParse(entry);

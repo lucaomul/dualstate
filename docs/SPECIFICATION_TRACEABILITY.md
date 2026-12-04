@@ -60,3 +60,18 @@ Additional acceptance checks separate independently verifiable features from the
 | Production staging and Shay integration | EXTERNAL BLOCKER | Requires the separate frontend, scoped credentials, workers and a protected disposable repository. |
 
 Provider validation requires two staging accounts, an installation scoped to a disposable protected repository, an authorized key for each supported model provider, and an isolated runner configured with known images. Exercise successful and revoked access, an invalidated candidate, check and review provenance, and explicit PR publication on that repository. Validate the reference and Shay clients independently against the same source revisions. No provider fixture is evidence that a live installation or hosted deployment passed.
+
+## Completion measurement
+
+Use the 25 acceptance-check rows above as the package denominator. The parent table supplies implementation context and is excluded to avoid counting the same behavior twice. For strict implementation coverage, only COMPLETE rows count. For local verification, use the same COMPLETE numerator and exclude EXTERNAL BLOCKER rows from the denominator. This counts packages with their complete behavior verified. Individual tests within PARTIAL packages still provide useful evidence.
+
+External integration validation uses the six service rows in [remaining work](REMAINING_WORK_AND_BLOCKERS.md#external-validation), each requiring a successful live staging case. The production-readiness denominator has six separate gates:
+
+1. A recoverable, pushed branch and integration handoff.
+2. A green local and hosted regression with isolated execution evidence.
+3. Full assigned implementation and security acceptance.
+4. Qualified live staging integrations.
+5. Production monitoring, capacity, continuity and restore validation.
+6. Shay's integrated production frontend and a separately authorized release.
+
+These are unweighted counts, not time estimates or measures of the percentage of code written.

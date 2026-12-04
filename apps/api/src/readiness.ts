@@ -15,9 +15,20 @@ export class WorkspaceReadiness {
   private cached?: { expires: number; snapshot: Storage };
   private probing?: Promise<Storage>;
   private draining = false;
+  private root: string;
+  private config: z.output<typeof readinessOptions>;
+  private readDatabase: () => void;
+  private runnerLastSeen: () => string | null;
+  private clock: () => number;
 
-  constructor(private root: string, private config: z.output<typeof readinessOptions>,
-    private readDatabase: () => void, private runnerLastSeen: () => string | null, private clock = Date.now) {}
+  constructor(root: string, config: z.output<typeof readinessOptions>, readDatabase: () => void,
+    runnerLastSeen: () => string | null, clock = Date.now) {
+    this.root = root;
+    this.config = config;
+    this.readDatabase = readDatabase;
+    this.runnerLastSeen = runnerLastSeen;
+    this.clock = clock;
+  }
 
   stop() { this.draining = true; }
 
