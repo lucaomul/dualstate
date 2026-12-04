@@ -34,6 +34,7 @@ import { readSupabaseConfig, SupabaseAuth } from './supabase-auth.ts';
 import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
 import { AnalysisQueue } from './jobs.ts';
 import { lockWorkspace } from './maintenance.ts';
+import { workspaceGateway } from './workspace-gateway.ts';
 import { WorkspaceEvents } from './events.ts';
 import { InputError, sourcePath } from './git.ts';
 import { Collaboration } from './collaboration.ts';
@@ -1187,43 +1188,51 @@ export async function createApi(options: { root: string; token?: string; webRoot
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077);
   const host = process.env.DUALSTATE_HOST ?? '127.0.0.1';
-  const token = process.env.DUALSTATE_TOKEN || undefined;
-  const supabaseConfig = readSupabaseConfig(process.env);
-  if ((!['127.0.0.1', '::1'].includes(host) && !token && !supabaseConfig) || (token && token.length < 24)) {
-    throw new Error('Set a high-entropy DUALSTATE_TOKEN of at least 24 characters for network access');
+  if (process.env.DUALSTATE_WORKSPACE_WRITER) {
+    const gateway = workspaceGateway(process.env.DUALSTATE_WORKSPACE_WRITER);
+    gateway.listen(Number(process.env.DUALSTATE_PORT ?? 3001), host);
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(signal, () => { gateway.close(); gateway.closeAllConnections(); });
+    }
+  } else {
+    const token = process.env.DUALSTATE_TOKEN || undefined;
+    const supabaseConfig = readSupabaseConfig(process.env);
+    if ((!['127.0.0.1', '::1'].includes(host) && !token && !supabaseConfig) || (token && token.length < 24)) {
+      throw new Error('Set a high-entropy DUALSTATE_TOKEN of at least 24 characters for network access');
+    }
+    const runnerToken = process.env.DUALSTATE_RUNNER_TOKEN;
+    const runnerProfile = process.env.DUALSTATE_CHECK_PROFILE;
+    const requireChecks = process.env.DUALSTATE_REQUIRE_CHECKS === '1';
+    if ((runnerToken || runnerProfile || requireChecks) && (!runnerToken || !runnerProfile)) {
+      throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
+    }
+    const api = await createApi({
+      liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
+      billing: billingConfig(process.env),
+      vercel: await readVercelBindings(process.env),
+      readiness: {
+        minFreeBytes: process.env.DUALSTATE_READINESS_MIN_FREE_BYTES ? Number(process.env.DUALSTATE_READINESS_MIN_FREE_BYTES) : undefined,
+        runnerMaxAgeMs: process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS ? Number(process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS) : undefined,
+      },
+      liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
+      previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
+      builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,
+      supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),
+      publicAuthKey:process.env.DUALSTATE_SUPABASE_PUBLISHABLE_KEY || undefined,
+      authProviders:z.array(z.enum(['github','google'])).parse((process.env.DUALSTATE_SUPABASE_LOGIN_PROVIDERS??'').split(',').map(p=>p.trim()).filter(Boolean)),
+      githubConnect:await readConnectConfig(process.env),
+      installations: await organizationInstallations(process.env.DUALSTATE_INSTALLATIONS_FILE),
+      github: await configuredGitHub(process.env),
+      requirePeerReview: process.env.DUALSTATE_REQUIRE_PEER_REVIEW === '1',
+      githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
+      githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,
+      requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),
+      runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks } : undefined,
+      root: resolve(process.env.DUALSTATE_DATA ?? '../../.dualstate'),
+      token, webRoot: process.env.DUALSTATE_WEB_ROOT ? resolve(process.env.DUALSTATE_WEB_ROOT) : undefined,
+    });
+    const address = await api.listen({ host, port: Number(process.env.DUALSTATE_PORT ?? 3001) });
+    console.log('DualState API listening at ' + address);
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void api.close(); });
   }
-  const runnerToken = process.env.DUALSTATE_RUNNER_TOKEN;
-  const runnerProfile = process.env.DUALSTATE_CHECK_PROFILE;
-  const requireChecks = process.env.DUALSTATE_REQUIRE_CHECKS === '1';
-  if ((runnerToken || runnerProfile || requireChecks) && (!runnerToken || !runnerProfile)) {
-    throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
-  }
-  const api = await createApi({
-    liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
-    billing: billingConfig(process.env),
-    vercel: await readVercelBindings(process.env),
-    readiness: {
-      minFreeBytes: process.env.DUALSTATE_READINESS_MIN_FREE_BYTES ? Number(process.env.DUALSTATE_READINESS_MIN_FREE_BYTES) : undefined,
-      runnerMaxAgeMs: process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS ? Number(process.env.DUALSTATE_READINESS_RUNNER_MAX_AGE_MS) : undefined,
-    },
-    liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
-    previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
-    builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,
-    supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),
-    publicAuthKey:process.env.DUALSTATE_SUPABASE_PUBLISHABLE_KEY || undefined,
-    authProviders:z.array(z.enum(['github','google'])).parse((process.env.DUALSTATE_SUPABASE_LOGIN_PROVIDERS??'').split(',').map(p=>p.trim()).filter(Boolean)),
-    githubConnect:await readConnectConfig(process.env),
-    installations: await organizationInstallations(process.env.DUALSTATE_INSTALLATIONS_FILE),
-    github: await configuredGitHub(process.env),
-    requirePeerReview: process.env.DUALSTATE_REQUIRE_PEER_REVIEW === '1',
-    githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
-    githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,
-    requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),
-    runner: runnerToken && runnerProfile ? { token: runnerToken, profile: runnerProfile, required: requireChecks } : undefined,
-    root: resolve(process.env.DUALSTATE_DATA ?? '../../.dualstate'),
-    token, webRoot: process.env.DUALSTATE_WEB_ROOT ? resolve(process.env.DUALSTATE_WEB_ROOT) : undefined,
-  });
-  const address = await api.listen({ host, port: Number(process.env.DUALSTATE_PORT ?? 3001) });
-  console.log('DualState API listening at ' + address);
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void api.close(); });
 }

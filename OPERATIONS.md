@@ -37,3 +37,9 @@ Collaboration runs inside the existing API. Keep the whole data directory in the
 Treat project invitations as private credentials. An owner creates them under Settings, and a collaborator redeems them through Home. Revoke a pending code if it is shared with the wrong person. Remove the project grant or rotate the issued member credential to revoke access after redemption.
 
 Static HTML previews require no runtime service. In Code Studio, the Tests view can use the same configured runner as Integration. Candidate approval continues to consult the exact candidate's validation record.
+
+## Multiple serving instances and one workspace writer
+
+An API process with `DUALSTATE_WORKSPACE_WRITER` set to a fixed HTTP(S) origin runs as a stateless edge. Set `DUALSTATE_HOST` and `DUALSTATE_PORT` to configure the listener. Route all edges to the same trusted writer. Use TLS outside loopback and restrict direct writer access to trusted networks. Run the filesystem and SQLite workspace at the writer only. Edges stream requests, browser events and downloads while the writer performs authorization, Git mutations, lease reconciliation and durable state storage. The existing workspace lock still rejects a second writer.
+
+On a writer outage edges return 502. Reconnect after the writer restarts on the same local volume. Runners retain the existing bounded lease timeout and retry count. Their last heartbeat is stored across API restarts. This topology does not provide active-active Git writers, external durable event replay or automatic cross-host failover.

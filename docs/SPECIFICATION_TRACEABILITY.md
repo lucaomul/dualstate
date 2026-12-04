@@ -46,7 +46,7 @@ Additional acceptance checks separate independently verifiable features from the
 | Interactive React/Vite preview and managed-entry HMR | COMPLETE | Real Chromium in offline gVisor with exact-revision HMR. Additional profiles are tracked separately. |
 | Additional isolated framework and language profiles | PARTIAL | Offline React and Vue 3 single-file component previews and constrained Node checks are verified. Profiles beyond these frameworks remain open. |
 | Team preview gallery, context-linked messages and review threads | COMPLETE | Named collaborator fixtures and browser journeys. |
-| Multi-instance sync, lifecycle-safe membership updates and notification delivery | PARTIAL | Shared editing and permission checks work locally. Implement shared transport and durable delivery where required. |
+| Multi-instance sync, lifecycle-safe membership updates and notification delivery | PARTIAL | Stateless serving instances share one durable Git writer, access grants, streams and persistent runner heartbeats. Active-active Git writers, durable event replay and cross-host failover remain open. |
 | State Radar, Future State candidate and deterministic Git conflicts | COMPLETE | Compiler findings and isolated merge, browser compares both apps and frozen stable. |
 | Visual Impact for supported JSX | COMPLETE | Browser selects a real element and resolves verified source at its revision. |
 | Intent Contracts, additional deterministic invariants and organization review policy | PARTIAL | Versioned organization and candidate file preservation and independent review are enforced with approval evidence. Add general test-backed invariants. |

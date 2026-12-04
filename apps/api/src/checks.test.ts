@@ -208,3 +208,28 @@ it('retains partial interrupted test evidence until the artifact expires', async
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it('coordinates two runner connections and persists heartbeat across a controller restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-check-coordination-'));
+  const storage = join(root, 'checks.sqlite');
+  let now = 0;
+  const first = new CandidateChecks(storage, { profile, now: () => now });
+  const second = new CandidateChecks(storage, { profile, now: () => now });
+  try {
+    first.enqueue('project', 'one', 'revision');
+    const original = first.claim(profile)!;
+    expect(second.lastSeen()).toBe(new Date(now).toISOString());
+    expect(second.claim(profile)).toBeNull();
+    now += 5 * 60_000 + 1;
+    const recovered = second.claim(profile)!;
+    expect(recovered.id).toBe(original.id);
+    expect(() => first.recordArchive(original.id, original.lease, 'a'.repeat(64))).toThrow('lease');
+    second.recordArchive(recovered.id, recovered.lease, 'b'.repeat(64));
+    expect(first.leased(recovered.id, recovered.lease).checksum).toBe('b'.repeat(64));
+    expect(() => first.recordArchive(recovered.id, recovered.lease, 'c'.repeat(64))).toThrow('changed');
+  } finally {
+    first.close();
+    second.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});

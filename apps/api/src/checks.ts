@@ -58,7 +58,7 @@ export class CandidateChecks {
   private now: () => number;
   readonly profile?: string;
   readonly required: boolean;
-  private lastActivity?: number;
+
 
   constructor(database: string, options: { profile?: string; required?: boolean; now?: () => number }) {
     this.profile = options.profile;
@@ -73,6 +73,7 @@ export class CandidateChecks {
         finished INTEGER, started INTEGER, attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, checksum TEXT, result_receipt TEXT,
         UNIQUE (project, report, profile)
       );
+      CREATE TABLE IF NOT EXISTS runner_heartbeats(profile TEXT PRIMARY KEY, seen INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS checks_dispatch ON candidate_checks(profile, status, created);
       CREATE TABLE IF NOT EXISTS check_artifacts(
         id TEXT PRIMARY KEY, project TEXT NOT NULL, report TEXT NOT NULL,
@@ -182,7 +183,16 @@ export class CandidateChecks {
     this.db.prepare('DELETE FROM scheduled_check_dispatches WHERE created<?').run(this.now() - 31 * 86_400_000);
   }
 
-  lastSeen() { return this.lastActivity === undefined ? null : new Date(this.lastActivity).toISOString(); }
+  private heartbeat() {
+    this.db.prepare(`INSERT INTO runner_heartbeats VALUES(?,?) ON CONFLICT(profile)
+      DO UPDATE SET seen=max(seen,excluded.seen)`).run(this.requireProfile(), this.now());
+  }
+
+  lastSeen() {
+    if (!this.profile) return null;
+    const seen = this.db.prepare('SELECT seen FROM runner_heartbeats WHERE profile=?').get(this.profile)?.seen;
+    return seen === undefined ? null : new Date(Number(seen)).toISOString();
+  }
 
   cancel(project: string, report: string) {
     const profile = this.requireProfile();
@@ -196,7 +206,7 @@ export class CandidateChecks {
 
   claim(profile: string) {
     if (this.requireProfile() !== profile) throw new InputError('Runner image does not match the configured profile', 409);
-    this.lastActivity = this.now();
+    this.heartbeat();
     this.reclaim();
     const lease = randomUUID();
     const row = this.db.prepare(`UPDATE candidate_checks SET status='running', attempt=attempt+1, lease=?, expires=?, started=?, checksum=NULL
@@ -210,14 +220,17 @@ export class CandidateChecks {
     const row = this.db.prepare(`SELECT * FROM candidate_checks WHERE id=? AND lease=? AND
       status='running' AND expires>? AND profile=?`).get(id, lease, this.now(), this.requireProfile()) as unknown as CheckRow | undefined;
     if (!row) throw new InputError('Check lease is no longer active', 409);
-    this.lastActivity = this.now();
+    this.heartbeat();
     return row;
   }
 
   recordArchive(id: string, lease: string, checksum: string) {
     const row = this.leased(id, lease);
     if (row.checksum && row.checksum !== checksum) throw new InputError('Candidate archive changed during the lease', 409);
-    this.db.prepare('UPDATE candidate_checks SET checksum=? WHERE id=?').run(checksum, id);
+    const updated = this.db.prepare(`UPDATE candidate_checks SET checksum=?
+      WHERE id=? AND lease=? AND expires>? AND status='running' AND (checksum IS NULL OR checksum=?)`)
+      .run(checksum, id, lease, this.now(), checksum);
+    if (!updated.changes) throw new InputError('Candidate archive or lease changed', 409);
   }
 
   finish(id: string, lease: string, revision: string, checksum: string | null, outcome: CandidateCheckOutcome, sandboxMs: number | null = null, testReport?: TestReport) {
@@ -226,7 +239,7 @@ export class CandidateChecks {
     const signature = createHash('sha256').update(JSON.stringify([id, lease, revision, checksum, outcome, sandboxMs, ...(testReport ? [testReport] : [])])).digest('hex');
     const previous = row?.result_receipt && JSON.parse(row.result_receipt) as ResultReceipt;
     if (previous && previous.signature === signature) {
-      this.lastActivity = this.now();
+      this.heartbeat();
       return { replayed: true } as const;
     }
     if (!row || row.status !== 'running' || row.lease !== lease || row.expires === null || row.expires <= this.now()) {
@@ -263,7 +276,7 @@ export class CandidateChecks {
       if (!update.changes) throw new InputError('Check lease is no longer active', 409);
       this.db.exec('COMMIT');
     } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
-    this.lastActivity = this.now();
+    this.heartbeat();
     return { replayed: false, row } as const;
   }
 
