@@ -104,6 +104,16 @@ export class CandidateChecks {
       .map(row => [String(row.status), Number(row.total)]));
   }
 
+  health() {
+    const now = this.now();
+    const row = this.db.prepare(`SELECT count(*) FILTER(WHERE status='running' AND expires<=?) AS expired,
+      count(*) FILTER(WHERE status='error') AS errors, COALESCE(sum(max(0,attempt-1)),0) AS retries,
+      min(created) FILTER(WHERE status='queued') AS oldest FROM candidate_checks WHERE profile=?`)
+      .get(now, this.profile ?? '');
+    return { expiredLeases: Number(row?.expired), failedJobs: Number(row?.errors), retainedRetries: Number(row?.retries),
+      oldestQueuedMs: typeof row?.oldest === 'number' ? Math.max(0, now - row.oldest) : null };
+  }
+
   private pruneArtifacts() { this.db.prepare('DELETE FROM check_artifacts WHERE expires<=?').run(this.now()); }
   close() { clearInterval(this.artifactSweep); this.db.close(); }
 

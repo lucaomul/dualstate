@@ -378,12 +378,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return reply.type('text/event-stream; charset=utf-8').header('X-Accel-Buffering', 'no')
       .header('Cache-Control', 'no-store').header(eventLineageHeader, events.lineage).send(stream);
   });
-  api.get('/api/operations', async (request): Promise<OperationsStatus> => {
+  api.get('/api/operations', async (request, reply): Promise<OperationsStatus> => {
     if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
+    reply.header('Cache-Control', 'no-store');
     const { status, reasons, freeBytes } = await readiness.status();
     return { since, responses: { ...responses }, ...workspace.counts(),
       freeBytes, ...(writerEpoch !== undefined && { writerEpoch }), workspaceEvents: events.stats(), analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
-      checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen(), readiness: { status, reasons } };
+      checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen(), readiness: { status, reasons },
+      writer: { mode: writerEpoch === undefined ? 'local' : 'fenced', credentialBound: Boolean(options.writerCredential) },
+      runnerQueue: { ...checks.health(), activeArchiveRequests: archiveResponses.size, archiveLimit: 2 },
+      liveSandbox: liveDiagnostics() };
   });
   api.get('/api/operations/readiness', request => {
     if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
@@ -394,7 +398,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (organization && billing) return { organization, limit: Math.min(liveStartsPerDay ?? Infinity, billing.allowance(organization)) };
     if (liveStartsPerDay !== undefined) return { organization, limit: liveStartsPerDay };
   }
-  livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveBudget);
+  const liveDiagnostics = livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveBudget);
   reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
   if (billing) members.organizations.configureSeatLimit(org => billing.seats(org));
   const builder = builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{

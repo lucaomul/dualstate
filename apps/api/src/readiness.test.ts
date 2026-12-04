@@ -24,7 +24,16 @@ it('separates public readiness from liveness and scopes workspace diagnostics', 
       headers: { authorization: 'Bearer ' + runner.token } });
     expect(claim.statusCode).toBe(200);
     expect((await api.inject('/api/ready')).json()).toEqual({ status: 'ready' });
-    expect((await api.inject({ url: '/api/operations', headers })).json().readiness).toEqual({ status: 'ready', reasons: [] });
+    const operations = await api.inject({ url: '/api/operations', headers });
+    expect(operations.headers['cache-control']).toBe('no-store');
+    expect(operations.json()).toMatchObject({
+      readiness: { status: 'ready', reasons: [] },
+      writer: { mode: 'local', credentialBound: false },
+      liveSandbox: { configured: false, active: 0, limit: 2, cleanupFailures: 0 },
+      runnerQueue: { expiredLeases: 0, oldestQueuedMs: null, retainedRetries: 0, activeArchiveRequests: 0 },
+      workspaceEvents: { replayLag: 0 },
+    });
+    expect(operations.body).not.toContain(runner.token);
   } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
 });
 

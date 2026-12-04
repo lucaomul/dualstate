@@ -69,6 +69,7 @@ type Session = {
   expires: number;
   verify: () => void;
 };
+const maxLiveSessions = 2;
 export function livePreviewRoutes(
   api: FastifyInstance,
   workspace: Workspace,
@@ -77,6 +78,7 @@ export function livePreviewRoutes(
   budget: (project: string) => { limit: number; organization?: string } | undefined,
 ) {
   const sessions = new Map<string, Session>();
+  const counters = { capacityRejected: 0, brokerUnavailable: 0, cleanupFailures: 0 };
   async function remote(path: string, method: string, body?: Uint8Array<ArrayBuffer> | object) {
     if (!broker) throw new InputError('Isolated live browser is unavailable', 503);
     const binary = body instanceof Uint8Array;
@@ -90,11 +92,15 @@ export function livePreviewRoutes(
       redirect: 'error',
       signal: AbortSignal.timeout(35000),
     }).catch(() => {
+      counters.brokerUnavailable++;
       throw new InputError('Live browser worker is unavailable', 503);
     });
     if (!res.ok) {
       if (res.status === 404) throw new InputError('Live browser expired. Start a new session.', 404);
-      if (res.status === 429) throw new InputError('Live browser capacity reached.', 429);
+      if (res.status === 429) {
+        counters.capacityRejected++;
+        throw new InputError('Live browser capacity reached.', 429);
+      }
       const failure = brokerFailure.safeParse(await res.json().catch(() => undefined));
       throw new InputError(failure.success ? messages[failure.data.code] : 'Browser build or action failed', res.status);
     }
@@ -103,7 +109,13 @@ export function livePreviewRoutes(
   async function stop(id: string) {
     const s = sessions.get(id);
     sessions.delete(id);
-    if (s?.remote) await remote('/' + s.remote, 'DELETE').catch(() => undefined);
+    if (s?.remote) await cleanup(s.remote);
+  }
+  async function cleanup(id: string) {
+    try { await remote('/' + id, 'DELETE'); }
+    catch (error) {
+      if (!(error instanceof InputError) || error.statusCode !== 404) counters.cleanupFailures++;
+    }
   }
   const sweep = setInterval(() => {
     for (const [id, s] of sessions) {
@@ -126,7 +138,10 @@ export function livePreviewRoutes(
       const p = previewTarget(req.params),
         { revision } = z.object({ revision: rev }).parse(req.body),
         actor = req.access!.actor.id;
-      if (sessions.size >= 2) throw new InputError('Stop an existing live browser first', 429);
+      if (sessions.size >= maxLiveSessions) {
+        counters.capacityRejected++;
+        throw new InputError('Stop an existing live browser first', 429);
+      }
       const id = randomUUID(),
         ref = p.ref;
       const s: Session = {
@@ -152,7 +167,7 @@ export function livePreviewRoutes(
         s.remote = data.id;
         s.expires = data.expires;
         if (!sessions.has(id)) {
-          await remote('/' + data.id, 'DELETE');
+          await cleanup(data.id);
           throw new InputError('Session ended', 409);
         }
         s.verify();
@@ -218,4 +233,5 @@ export function livePreviewRoutes(
       s.syncing = false;
     }
   });
+  return () => ({ configured: Boolean(broker), active: sessions.size, limit: maxLiveSessions, ...counters });
 }

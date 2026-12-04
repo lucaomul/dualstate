@@ -202,6 +202,10 @@ export interface OperationsStatus {
   states: number;
   freeBytes: number | null;
   writerEpoch?: number;
+  writer?: { mode: 'local' | 'fenced'; credentialBound: boolean };
+  runnerQueue?: { expiredLeases: number; failedJobs: number; retainedRetries: number; oldestQueuedMs: number | null;
+    activeArchiveRequests: number; archiveLimit: number };
+  liveSandbox?: { configured: boolean; active: number; limit: number; capacityRejected: number; brokerUnavailable: number; cleanupFailures: number };
   workspaceEvents?: { retained: number; subscribers: number; replayLag?: number; resets?: number; duplicateEffects?: number; failures?: number };
   analysisJobs: Record<string, number>;
   candidateChecks: Record<string, number>;
