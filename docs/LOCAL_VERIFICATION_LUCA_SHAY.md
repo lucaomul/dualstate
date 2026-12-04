@@ -1,6 +1,6 @@
 # Local verification handoff for Luca and Shay
 
-Run this later on a provisioned Linux runner. The constrained Work environment is for continued development; nobody needs to run the heavy checks now. Do not merge PR #8 based on a lightweight exit code.
+Run this later on a provisioned Linux runner. The constrained Work environment is for continued development; nobody needs to run the heavy checks now. PR #8 has been merged into the authorized development branch; full staging and production release remain unapproved.
 
 ## Storage and prerequisites
 
@@ -19,7 +19,23 @@ export PLAYWRIGHT_CHROMIUM=/usr/bin/chromium
 
 A supported copy-on-write storage driver can reduce amplification, but no lower capacity has been validated. Do not change application code or isolation limits to fit a smaller runner.
 
-## Revisions and recovery
+## After the authorized development consolidation
+
+PR #8 merged normally at `86448a2d626e30e8db6781bf651eb502dcd5abf0` with the exact original A/B parents. The verified tree was `760462408566655ae95e1f3557e927e6b58c74e8`. Batch 05 implementation is pinned at `46595efdb281a7cbff25d68aa12af401683760fc` on `feat/dualstate-account-controls`. Original A was `72733125b72a7939ea664f01b48bbb770b023413`; original B was `e5af173b0897d1577c0298bb0843db67ca3bf4fd`. Recovery tags `recovery/pre-integration-a-7273312` and `recovery/pre-integration-b-e5af173` preserve them remotely. A later report-only commit may update this handoff; use its exact reviewed SHA or the pinned implementation, never silently substitute a branch tip. To validate unified development directly later:
+
+```bash
+# Pinned five-task implementation. Substitute a later exact reviewed SHA explicitly.
+export DUALSTATE_UNIFIED_REVISION=46595efdb281a7cbff25d68aa12af401683760fc
+git fetch origin "$DUALSTATE_UNIFIED_REVISION"
+git worktree add --detach ../dualstate-unified-review "$DUALSTATE_UNIFIED_REVISION"
+cd ../dualstate-unified-review
+npm ci
+PLAYWRIGHT_CHROMIUM=/usr/bin/chromium DUALSTATE_VALIDATION_OUTPUT="$PWD/../unified-evidence" npm run validate:full
+```
+
+The original two-head recovery script remains available to reproduce historical evidence. Development consolidation does not remove any pending live workflow or permit a production release.
+
+## Historical revisions and recovery
 
 Preserve both branches: `feat/dualstate-account-controls` and `feat/dualstate-parallel-batch03`. The previously verified immutable inputs are:
 
@@ -99,20 +115,4 @@ The profile writes per-step logs, Chromium JSON and failed traces, and `summary.
 
 Success requires all requested steps exit zero and full summary PASSED, zero unexpected/flaky browser cases, no unexplained retained fixture containers, and exact candidate/image provenance. An expected failure/timeout/cancellation scenario counts as successful only when the smoke's assertions pass. Any unexecuted check remains PENDING. Record storage-blocked live-browser, Vue, Svelte and simultaneous-preview workflows exactly as **ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER**. Never classify them as application failures or passes.
 
-Report results on PR #8 with exact A/B/candidate/tree, runner specification and storage peak, immutable images, command/exit-code table, browser counts, artifact location/checksums and failed traces or blockers. Keep the PR draft and unmerged until combined verification and review finish. Hosted Supabase, vendor BYOK, GitHub protection/revocation, Vercel and Stripe tests still need authorized staging access. Shay's production frontend remains separate and unchanged.
-
-## After the authorized development consolidation
-
-PR #8 merged normally at `86448a2d626e30e8db6781bf651eb502dcd5abf0` with the exact original A/B parents. The verified tree was `760462408566655ae95e1f3557e927e6b58c74e8`. Later Batch 05 commits continue on `feat/dualstate-account-controls`; use the exact final reviewed SHA recorded in the batch report, not a moving branch name. To validate unified development directly later:
-
-```bash
-# Set this to the exact SHA from the development review report.
-: "${DUALSTATE_UNIFIED_REVISION:?Set the exact reviewed unified development SHA}"
-git fetch origin "$DUALSTATE_UNIFIED_REVISION"
-git worktree add --detach ../dualstate-unified-review "$DUALSTATE_UNIFIED_REVISION"
-cd ../dualstate-unified-review
-npm ci
-PLAYWRIGHT_CHROMIUM=/usr/bin/chromium DUALSTATE_VALIDATION_OUTPUT="$PWD/../unified-evidence" npm run validate:full
-```
-
-The original two-head recovery script remains available to reproduce historical evidence. Development consolidation does not remove any pending live workflow or permit a production release.
+Report results for PR review with exact A/B/unified revision/tree, runner specification and storage peak, immutable images, command/exit-code table, browser counts, artifact location/checksums and failed traces or blockers. PR #8 is already development-merged; these results support later staging review. Do not merge PR #7 or release/deploy without separate authorization. Hosted Supabase, vendor BYOK, GitHub protection/revocation, Vercel and Stripe tests still need authorized staging access. Shay's production frontend remains separate and unchanged.
