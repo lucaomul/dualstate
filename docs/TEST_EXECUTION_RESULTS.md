@@ -8,6 +8,10 @@ The API tests cover exact-revision feature matching, unrelated confirmed paths a
 
 The baseline recheck confirmed the previous hosted Firefox accessibility fix and the Chromium checks succeeded. [Firefox](https://github.com/lucaomul/dualstate/actions/runs/47240676850) · [Chromium](https://github.com/lucaomul/dualstate/actions/runs/47240936155)
 
+## Browser access fixture teardown
+
+One local full Chromium run passed 36 journeys and timed out in the existing member-enrollment journey. The two access tests that use the default page fixture now close its browser context before stopping their private API server. This closes the attached request client as well as the page. Three consecutive runs passed all nine access journeys against the clean patched install. [Earlier GitHub push verification for the combined-candidate feature](https://github.com/lucaomul/dualstate/actions/runs/47265240640) · [Earlier PR verification](https://github.com/lucaomul/dualstate/actions/runs/47265246282)
+
 ## Monaco dependency audit
 
 Updated the existing Monaco transitive DOMPurify override to 3.5.0 following the new high-severity advisory. A clean `npm ci` installed 3.5.0, the production build and all 109 Vitest tests passed, and `npm audit --omit=dev` reported zero vulnerabilities. Five focused Chromium journeys passed across feature ownership, state comparison, Builder and application previews. [Dependency advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j)
