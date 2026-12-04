@@ -25,14 +25,23 @@ export class SavedPreviews {
       CREATE INDEX IF NOT EXISTS frame_expiration ON frames(expires);`);
     this.clean();
     // Preserve the five-column frames table for older writers and offline rollback.
-    this.db.exec(`CREATE TABLE IF NOT EXISTS frame_integrity(project TEXT, revision TEXT, sha256 TEXT, legacy INTEGER,
-      PRIMARY KEY(project,revision));
-      CREATE TRIGGER IF NOT EXISTS frame_deleted AFTER DELETE ON frames BEGIN
-        DELETE FROM frame_integrity WHERE project=old.project AND revision=old.revision; END;`);
-    const legacy = this.db.prepare(`SELECT f.project,f.revision,f.output FROM frames f LEFT JOIN frame_integrity i
-      USING(project,revision) WHERE i.sha256 IS NULL AND length(CAST(f.output AS BLOB))<=524288 LIMIT 128`).iterate();
-    const insert = this.db.prepare('INSERT OR IGNORE INTO frame_integrity VALUES(?,?,?,1)');
-    for (const row of legacy) insert.run(row.project, row.revision, digest(String(row.output)));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const firstMigration = this.db.prepare('PRAGMA user_version').get()?.user_version === 0 &&
+        !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='frame_integrity'").get();
+      this.db.exec(`CREATE TABLE IF NOT EXISTS frame_integrity(project TEXT, revision TEXT, sha256 TEXT, legacy INTEGER,
+        PRIMARY KEY(project,revision));
+        CREATE TRIGGER IF NOT EXISTS frame_deleted AFTER DELETE ON frames BEGIN
+          DELETE FROM frame_integrity WHERE project=old.project AND revision=old.revision; END;`);
+      if (firstMigration) {
+        const legacy = this.db.prepare(`SELECT project,revision,output FROM frames
+          WHERE length(CAST(output AS BLOB))<=524288 ORDER BY saved DESC,rowid DESC LIMIT 128`).iterate();
+        const insert = this.db.prepare('INSERT INTO frame_integrity VALUES(?,?,?,1)');
+        for (const row of legacy) insert.run(row.project, row.revision, digest(String(row.output)));
+      }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 0) this.db.exec('PRAGMA user_version=1');
+      this.db.exec('COMMIT');
+    } catch (issue) { this.db.exec('ROLLBACK'); this.db.close(); throw issue; }
     this.purgeTimer = setInterval(() => this.clean(), 3600000).unref();
   }
   close() {
@@ -55,11 +64,12 @@ export class SavedPreviews {
       WHERE project=? AND expires>? ORDER BY saved DESC, frames.rowid DESC LIMIT 16`).all(project, Date.now());
   }
   lookup(project: string, revision: string) {
-    const row = this.db.prepare(`SELECT output,saved,expires,sha256,legacy FROM frames LEFT JOIN frame_integrity USING(project,revision)
+    const row = this.db.prepare(`SELECT CASE WHEN length(CAST(output AS BLOB))<=524288 THEN output END AS output,
+      saved,expires,sha256,legacy FROM frames LEFT JOIN frame_integrity USING(project,revision)
       WHERE project=? AND revision=? AND expires>?`).get(project, revision, Date.now());
     if (!row) throw new InputError('No saved render is available for that revision', 404);
-    const raw = String(row.output);
-    if (Buffer.byteLength(raw) <= 524288 && digest(raw) === row.sha256) {
+    const raw = row.output;
+    if (typeof raw === 'string' && digest(raw) === row.sha256) {
       try {
         const output = outputSchema.parse(JSON.parse(raw));
         if (output.revision === revision) return { output, legacy: !!row.legacy, saved: Number(row.saved), expires: Number(row.expires), sha256: String(row.sha256) };
