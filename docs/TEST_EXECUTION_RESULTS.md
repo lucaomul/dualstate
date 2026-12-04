@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Builder draft to live application
+
+Baseline at `420aa46` passed lint, type checks, production build, 109 Vitest tests and 37 Chromium journeys. Four focused Builder and Pip browser journeys passed after the change. The isolated live-browser smoke used an authenticated controlled provider request and a real gVisor Chromium/Vite session. It observed the original output while the replacement was a draft, then verified the accepted Git commit, updated output, HMR and the unchanged stable revision. The first run exposed an ambiguous label locator. The test passed after the update status was given its own element.
+
 ## Feature ownership to review
 
 Two independently authenticated contributors claimed a confirmed feature, edited the same source file, inspected both commit IDs in State Radar and opened their comparison. The browser then built the combined report, observed a real Git conflict, and verified the source states and stable base. It opened Code Studio at the claimed path and started a private Builder room. The other contributor's direct read returned 404. The planning prompt remained unsent. Related Builder and Pip browser journeys still exercised reviewed replacement drafts using controlled providers.

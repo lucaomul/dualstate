@@ -274,7 +274,7 @@ export function App() {
     if (current.page !== page || (current.project && current.project !== project?.id)) return;
     navigate({ ...current, project: project?.id, report });
   }
-  function openFile(id: string, path: string) { navigate({ page: 'Code Studio', project: project?.id, state: id, file: path || undefined }); }
+  function openFile(id: string, path: string, split = false) { navigate({ page: 'Code Studio', project: project?.id, state: id, file: path || undefined, split }); }
   function setStateId(id: string) { navigate({ page, project: project?.id, state: id,
     preview: location.preview, split: location.split, shared: location.shared, testing: id !== 'stable' && location.testing }); }
   function setSelectedFile(path: string) { navigate({ ...location, project: project?.id, state: stateId || state?.id || 'stable', file: path || undefined }); }
@@ -1099,7 +1099,7 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
   const [original, setOriginal] = useState(prior?.original ?? (isNew ? '' : source.content));
   const [text, setText] = useState(prior?.text ?? source.content);
   const [revision, setRevision] = useState(prior?.revision ?? source.revision);
-  const [compare, setCompare] = useState(false);
+  const [compare, setCompare] = useState(Boolean(prior?.proposal));
   const [paste, setPaste] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [operation, setOperation] = useState<'rename' | 'delete' | null>(null);

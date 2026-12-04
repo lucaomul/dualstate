@@ -20,17 +20,18 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     staleTime: Infinity });
   const runtime = useQuery({ queryKey: ['preview-runtime', target.url, target.revision],
     queryFn: () => api<PreviewRuntimeAvailability>(target.url + '/application-preview/runtime?revision=' + encodeURIComponent(target.revision)),
-    staleTime: 30_000, retry: false });
+    staleTime: 30_000, retry: false, placeholderData: previous => previous });
+  const available = runtime.isPlaceholderData ? undefined : runtime.data;
   type ReactOutput = { document: string; entry: string; revision: string };
   const reactUrl = target.url + '/react-preview';
   const component = useQuery({
-    queryKey: ['react-render', target.url, target.revision, runtime.data?.canRenderReact, mode, mode === 'saved' && runtime.data?.savedRenderExpires],
-    enabled: renderReact && !!runtime.data,
+    queryKey: ['react-render', target.url, target.revision, available?.canRenderReact, mode, mode === 'saved' && available?.savedRenderExpires],
+    enabled: renderReact && !!available,
     retry: false,
     staleTime: mode === 'saved' ? 0 : Infinity,
     queryFn: () => {
       if (mode === 'saved') return api<ReactOutput>(reactUrl + '/saved?revision=' + target.revision);
-      if (runtime.data?.canRenderReact) return api<ReactOutput>(reactUrl, 'POST', { revision: target.revision });
+      if (available?.canRenderReact) return api<ReactOutput>(reactUrl, 'POST', { revision: target.revision });
       return api<ReactOutput>(reactUrl + '?revision=' + target.revision);
     },
   });
@@ -55,24 +56,24 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision} dailyLimit={runtime.data.liveStartsPerDay}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
     <div className="actions">
-      {runtime.data?.reactRendererConfigured && <button aria-pressed={mode === 'react'}
+      {available?.reactRendererConfigured && <button aria-pressed={mode === 'react'}
         onClick={() => setMode(mode === 'react' ? 'static' : 'react')}>
-        {mode === 'react' ? 'Show static HTML' : runtime.data.canRenderReact ? 'Render React component' : 'View shared React output'}
+        {mode === 'react' ? 'Show static HTML' : available.canRenderReact ? 'Render React component' : 'View shared React output'}
       </button>}
-      {runtime.data?.savedRenderExpires && <>
+      {available?.savedRenderExpires && <>
         <button aria-pressed={mode === 'saved'} onClick={() => setMode(mode === 'saved' ? 'static' : 'saved')}>
-          {mode === 'saved' ? 'Close saved render' : 'View saved render'} · expires {new Date(runtime.data.savedRenderExpires).toLocaleDateString()}
+          {mode === 'saved' ? 'Close saved render' : 'View saved render'} · expires {new Date(available.savedRenderExpires).toLocaleDateString()}
         </button>
-        {runtime.data.canRemoveSavedRender && <button disabled={saving} onClick={() => void retain('DELETE')}>Remove saved render</button>}
+        {available.canRemoveSavedRender && <button disabled={saving} onClick={() => void retain('DELETE')}>Remove saved render</button>}
       </>}
-      {mode === 'react' && component.data && runtime.data?.canRenderReact && <button disabled={saving} onClick={() => void retain('POST')}>
-        {runtime.data.savedRenderExpires ? 'Renew saved render' : 'Save this render for seven days'}
+      {mode === 'react' && component.data && available?.canRenderReact && <button disabled={saving} onClick={() => void retain('POST')}>
+        {available.savedRenderExpires ? 'Renew saved render' : 'Save this render for seven days'}
       </button>}
     </div>
     {message && <p role="status">{message}</p>}
-    {renderReact && (component.isFetching ? <p role="status">{mode === 'saved' ? 'Loading saved render…' : runtime.data?.canRenderReact ? 'Rendering in the isolated worker…' : 'Loading shared output…'}</p> : component.error ? <p role="alert">{component.error.message}</p> :
+    {renderReact && (component.isFetching ? <p role="status">{mode === 'saved' ? 'Loading saved render…' : available?.canRenderReact ? 'Rendering in the isolated worker…' : 'Loading shared output…'}</p> : component.error ? <p role="alert">{component.error.message}</p> :
       component.data && <><p>{component.data.entry} · server-rendered at {component.data.revision.slice(0,8)}</p><div className="preview-viewport" tabIndex={0} role="region" aria-label={target.label+' React viewport'}><iframe sandbox="" referrerPolicy="no-referrer" style={{'--viewport-width':viewports[viewport]+'px'} as CSSProperties} title={target.label+' React output'} srcDoc={component.data.document}/></div></>)}
-    {!runtime.data?.reactRendererConfigured && runtime.data?.status === 'worker_unavailable' && <p className="notice">{runtime.data.framework} detected. Live execution requires an isolated preview worker.{!runtime.data.lockfile && ' No root npm lockfile was found.'}</p>}
+    {!available?.reactRendererConfigured && available?.status === 'worker_unavailable' && <p className="notice">{available.framework} detected. Live execution requires an isolated preview worker.{!available.lockfile && ' No root npm lockfile was found.'}</p>}
     {!renderReact && report.isPending && <p role="status">Preparing static preview…</p>}
     {!renderReact && report.error && <p role="alert" className="notice error">{report.error.message}</p>}
     {!renderReact && report.data && <>
@@ -98,7 +99,7 @@ export default function ApplicationPreview({ current, alternatives = [] }: { cur
   }, [expanded]);
   const comparison = alternatives.find(target => target.url === compare);
   const content = <div className={'preview-frames' + (comparison ? ' comparison' : '')}>
-    <PreviewFrame target={current} entry={entry} viewport={viewport} expanded={expanded} />{comparison && <PreviewFrame target={comparison} entry={entry} viewport={viewport} expanded={expanded} />}
+    <PreviewFrame key={current.url} target={current} entry={entry} viewport={viewport} expanded={expanded} />{comparison && <PreviewFrame key={comparison.url} target={comparison} entry={entry} viewport={viewport} expanded={expanded} />}
   </div>;
   return <div className="application-preview">
     <div className="preview-toolbar">

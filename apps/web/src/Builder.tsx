@@ -26,7 +26,7 @@ export function Builder({
   initial?: { room: string; request: string; path: string; revision: string; draft?: boolean };
   project: Project;
   access: WorkspaceAccess;
-  open: (state: string, path: string) => void;
+  open: (state: string, path: string, split?: boolean) => void;
 }) {
   const client = useQueryClient();
   const base = '/projects/' + project.id + '/spaces';
@@ -358,8 +358,9 @@ export function Builder({
                           text: m.text,
                           revision: m.revision,
                           newFile: false,
+                          proposal: true,
                         });
-                        open(room.state, path);
+                        open(room.state, path, true);
                       })
                     }
                   >

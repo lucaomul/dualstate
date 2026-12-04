@@ -135,11 +135,12 @@ export function LiveBrowser({ url, revision, dailyLimit }: { url: string; revisi
         <>
           <div className="actions">
             <strong>Isolated Chromium</strong>
-            <code>{session.frame.revision.slice(0, 8)}</code>
+            <code title={session.frame.revision}>{session.frame.revision.slice(0, 8)}</code>
+            {session.frame.revision !== revision && <span role="status">Updating to {revision.slice(0, 8)}…</span>}
             {session.frame.update === 'vite-hmr'
-              ? 'Hot update'
+              ? <span>Hot update</span>
               : session.frame.update === 'reload'
-                ? 'Reloaded commit'
+                ? <span>Reloaded commit</span>
                 : ''}
             <button aria-pressed={inspect} onClick={() => setInspect(!inspect)}>
               Inspect source

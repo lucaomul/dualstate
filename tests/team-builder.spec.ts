@@ -111,6 +111,8 @@ test('a provider replacement goes through Monaco analysis and an explicit state 
     await page.getByLabel('Propose replacement for the selected file').check();
     await page.getByRole('button', { name: 'Send to provider' }).click();
     await page.getByRole('button', { name: 'Review draft in Code Studio' }).click();
+    await expect(page).toHaveURL(/[?&]view=split/);
+    await expect(page.getByRole('button', { name: 'Draft diff' })).toHaveAttribute('aria-pressed', 'true');
     const file = async () =>
       (
         await page.request.get(origin + '/api' + base + '/states/' + state.id + '/file?path=contract.ts', { headers })

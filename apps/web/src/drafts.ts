@@ -3,6 +3,7 @@ export interface EditorDraft {
   text: string;
   revision: string;
   newFile: boolean;
+  proposal?: boolean;
 }
 
 interface StoredDraft extends EditorDraft { workspace: string; path: string }
