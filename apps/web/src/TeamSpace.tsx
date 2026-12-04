@@ -5,6 +5,7 @@ import { TeamChannels } from './TeamChannels';
 import { GitHubDevice } from './GitHubDevice';
 import { api } from './api';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index';
+import type { OrganizationReviewPolicy } from '../../../packages/shared/src/review-policy';
 
 type Named = { id: string; name: string };
 interface Directory {
@@ -24,7 +25,8 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
     [teamId, selectTeam] = useState(''),
     [code, setCode] = useState('');
   const [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [showPolicy, setShowPolicy] = useState(false);
   const list = useQuery({
     queryKey: ['organizations', access.actor.id],
     queryFn: () => api<(Named & { owner: string })[]>('/organizations'),
@@ -41,6 +43,8 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
   const data = list.error || detail.error ? undefined : detail.data;
   const team = data?.teams.find((row) => row.id === teamId) ?? data?.teams[0];
   const owner = org?.owner === access.actor.id;
+  const policy = useQuery({ queryKey: ['org-review-policy', org?.id, access.actor.id],
+    queryFn: () => api<OrganizationReviewPolicy>(base + '/review-policy'), enabled: Boolean(org && data && showPolicy) });
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
     setError('');
@@ -134,6 +138,24 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
             </form>}
           </details></section>}
           {owner && <OrganizationGitHub key={org.id} base={base} imported={() => client.invalidateQueries()} />}
+          <section className="panel"><details onToggle={event => setShowPolicy(event.currentTarget.open)}>
+            <summary>Organization review policy</summary>
+            {showPolicy && policy.isPending && <p role="status">Loading review policy…</p>}
+            {policy.error && <p role="alert">{policy.error.message}</p>}
+            {policy.data && !policy.error && <>
+              <p>{policy.data.requirePeerReview || policy.data.workspaceRequiresPeerReview
+                ? 'A second active maintainer must review candidates for these projects.'
+                : 'An existing maintainer can approve a candidate after required checks.'}</p>
+              {policy.data.workspaceRequiresPeerReview && <p>The workspace requires independent review for all projects.</p>}
+              {owner && !policy.data.workspaceRequiresPeerReview && <button disabled={busy} onClick={() => {
+                const current = policy.data!;
+                const requirePeerReview = !current.requirePeerReview;
+                if (window.confirm(requirePeerReview ? 'Require independent review for all organization projects?'
+                  : 'Turn off the organization’s independent review requirement?')) void act(() =>
+                  api(base + '/review-policy', 'PUT', { version: current.version, requirePeerReview, confirm: true }));
+              }}>{policy.data.requirePeerReview ? 'Turn off organization peer review' : 'Require organization peer review'}</button>}
+            </>}
+          </details></section>
           <section className="panel">
             <h2>{org.name} members</h2>
             {data.people.map((person) => (

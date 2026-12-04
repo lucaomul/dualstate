@@ -16,6 +16,8 @@ export function organizationRoutes(
   invalidate: (actor?: string, project?: string) => void,
   requireActiveSession: (req: FastifyRequest) => void,
   installations: GitHubConnections,
+  workspaceRequiresPeerReview: boolean,
+  policyChanged: (org: string) => void,
 ) {
   const orgs = members.organizations;
   const root = '/api/organizations';
@@ -62,6 +64,22 @@ export function organizationRoutes(
     return orgs.join(data.code, () => account(req, data.displayName));
   });
   api.get(root + '/:org', routeOptions, (req) => orgs.detail(orgParams.parse(req.params).org, identity(req).id));
+  const reviewPolicy = root + '/:org/review-policy';
+  api.get(reviewPolicy, routeOptions, req => {
+    const { org } = orgParams.parse(req.params);
+    orgs.requireMember(org, identity(req).id);
+    return { ...orgs.reviewPolicy(org), workspaceRequiresPeerReview };
+  });
+  api.get(reviewPolicy + '/history', routeOptions, req =>
+    orgs.reviewPolicyHistory(orgParams.parse(req.params).org, identity(req).id));
+  api.put(reviewPolicy, routeOptions, req => {
+    const { org } = orgParams.parse(req.params);
+    const input = z.object({ version: z.number().int().nonnegative().safe(), requirePeerReview: z.boolean(), confirm: z.literal(true) })
+      .strict().parse(req.body);
+    const result = orgs.setReviewPolicy(org, identity(req).id, input.version, input.requirePeerReview);
+    if (result.version !== input.version) policyChanged(org);
+    return { ...result, workspaceRequiresPeerReview };
+  });
   const transferPath = root + '/:org/ownership';
   const offerParams = orgParams.extend({offer:id});
   function requireDisconnected(org:string) {

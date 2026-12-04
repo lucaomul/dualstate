@@ -18,6 +18,7 @@ import { KeyVault } from './builder-provider.ts';
 import { accountRoutes } from './account-routes.ts';
 import { personalScope } from './account-store.ts';
 import { builderRoutes } from './builder.ts';
+import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
 import { organizationRoutes } from './org-routes.ts';
 import { Workspace } from './workspace.ts';
 import { GitHubConnections, githubDeviceRoutes, readConnectConfig, type GitHubConnectConfig } from './github-connect.ts';
@@ -341,7 +342,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
   organizationRoutes(api,members,workspace,(actor,project) => {
     if (actor) collaboration.removePresence(actor,project);
     events.publish({membership:actor,project});
-  }, requireActiveSession, connections);
+  }, requireActiveSession, connections, options.requirePeerReview === true, org => {
+    for (const project of members.organizations.projectIds(org)) {
+      companion.dirty(project);
+      events.publish({ project });
+    }
+  });
   api.get('/api/access/session', request => request.access);
   api.get('/api/projects', request => workspace.list(request.access?.admin ? undefined : new Set(Object.keys(request.access?.roles ?? {}))));
   api.get('/api/projects/:project/members', request => {
@@ -801,7 +807,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const integrations = workspace.integrations(projectId);
     const results = checks.candidateResults(projectId, integrations.filter(report => !report.approved).map(report => report.id));
     const pendingPeerReviews = new Map<string, 'changes_requested' | 'needs_reviewer'>();
-    if (options.requirePeerReview) {
+    if (requiredPeerPolicy(projectId)) {
       const maintainers = members.projectMaintainers(projectId);
       for (const candidate of integrations) {
         if (candidate.approved || !candidate.candidate) continue;
@@ -962,13 +968,21 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const status = requestedChanges ? 'changes_requested' : peer ? 'ready' : 'needs_reviewer';
     return { status, peer };
   }
+  function requiredPeerPolicy(project: string): RequiredPeerPolicy | undefined {
+    if (options.requirePeerReview) return { scope: 'workspace' };
+    const org = members.organizations.projectOrganization(project);
+    if (!org) return;
+    const policy = members.organizations.reviewPolicy(org);
+    if (policy.requirePeerReview) return { scope: 'organization', organization: org, version: policy.version };
+  }
   api.get('/api/projects/:project/integrations/:report/checks', request => {
     const { project, report } = reportParams.parse(request.params);
     const candidate = workspace.integrationReport(project, report);
     const status = checks.status(project, report);
-    if (!options.requirePeerReview || candidate.approved) return status;
+    const policy = requiredPeerPolicy(project);
+    if (!policy || candidate.approved) return status;
     const review = peerReview(candidate, request.access!.actor.id, members.projectMaintainers(project));
-    return { ...status, peerReview: { status: review.status } };
+    return { ...status, peerReview: { status: review.status, policy } };
   });
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
@@ -1067,12 +1081,14 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.approve(project, report, candidate, request.access!.actor, () => {
       requireCurrentRole(request, project, 'maintainer');
       return checks.approvalEvidence(project, report, candidate);
-    }, options.requirePeerReview ? current => {
+    }, current => {
+      const policy = requiredPeerPolicy(project);
+      if (!policy) return;
       const review = peerReview(current, request.access!.actor.id, members.projectMaintainers(project));
       if (review.status === 'changes_requested') throw new InputError('Resolve the maintainer request for changes before approval', 409);
       if (!review.peer) throw new InputError('A different active project maintainer must review this candidate before approval', 409);
-      return review.peer;
-    } : undefined);
+      return { policy, review: review.peer };
+    });
   });
   if (webhookKeys.size) {
     await registerGitHubWebhooks(api, webhookKeys, (installation,delivery, repo, branch, revision) => {

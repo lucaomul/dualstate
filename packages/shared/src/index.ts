@@ -1,4 +1,5 @@
 import type {SharedPublicationEvidence} from './publication-evidence.ts';
+import type { RequiredPeerPolicy } from './review-policy.ts';
 export interface Change { path: string; status: string }
 export interface State {
   id: string;
@@ -159,7 +160,7 @@ export interface CandidateCheckStatus {
   configured: boolean;
   required: boolean;
   runnerLastSeen: string | null;
-  peerReview?: { status: 'needs_reviewer' | 'changes_requested' | 'ready' };
+  peerReview?: { status: 'needs_reviewer' | 'changes_requested' | 'ready'; policy?: RequiredPeerPolicy };
   check: CandidateCheck | null;
 }
 
@@ -179,6 +180,7 @@ export interface IntegrationApproval {
   actor: { id: string; name: string };
   at: string;
   revision: string;
+  peerPolicy?: RequiredPeerPolicy;
 }
 
 export interface OperationsStatus {

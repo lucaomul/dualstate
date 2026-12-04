@@ -18,6 +18,7 @@ import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
 import { collectBuilderContext, reviewBuilderChanges } from './builder-changes.ts';
 import type { BuilderChange, BuilderReceipt } from '../../../packages/shared/src/builder.ts';
+import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
 import type { GitHubApp } from './github.ts';
 import { delta, fetchRemote, pushReview, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
 
@@ -1493,7 +1494,9 @@ export class Workspace {
     });
   }
 
-  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], verifyApproval?: () => ApprovalCheckEvidence, verifyReview?: (report: Integration) => IntegrationReview) {
+  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'],
+    verifyApproval?: () => ApprovalCheckEvidence,
+    verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -1512,9 +1515,10 @@ export class Workspace {
         await this.requireCurrentInputs(project, report);
         const checkEvidence = verifyApproval?.();
         const latest = this.integration(project, id);
-        latest.approvalReview = verifyReview?.(latest);
+        const peer = verifyReview?.(latest);
+        latest.approvalReview = peer?.review;
         latest.approvalChecks = checkEvidence;
-        latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate };
+        latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate, peerPolicy: peer?.policy };
         this.update(project, latest);
         if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
       }

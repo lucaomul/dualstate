@@ -425,3 +425,55 @@ it('reports provider throttling and rejects out-of-scope or conflicting multi-fi
     expect(await call(admin, 'GET', base + '/states/' + state.id + '/file?path=main.ts')).toMatchObject({ revision: state.head, content: 'original' });
   } finally { await f.close(); }
 });
+
+it('enforces a changed organization review policy on existing candidates and records its exact version', async () => {
+  const f = await fixture();
+  try {
+    const { call, admin } = f;
+    const owner = await f.member('Owner'), peer = await f.member('Peer'), other = await f.member('Outside');
+    const orgId = (await call(owner, 'POST', '/organizations', { name: 'Protected reviews' })).id;
+    const org = '/organizations/' + orgId;
+    const grant = await call(owner, 'POST', org + '/invitations');
+    await call(peer, 'POST', '/organizations/join', { code: grant.code });
+    const ownerId = (await call(owner, 'GET', '/access/session')).actor.id;
+    const peerId = (await call(peer, 'GET', '/access/session')).actor.id;
+    const team = org + '/teams/' + (await call(owner, 'POST', org + '/teams', { name: 'Maintainers' })).id;
+    for (const actor of [ownerId, peerId]) await call(owner, 'PUT', team + '/members', { actor, enabled: true });
+    const p = await call(owner, 'POST', org + '/projects', { name: 'Team project' });
+    await call(owner, 'PUT', team + '/projects/' + p.id, { role: 'maintainer' });
+    const base = '/projects/' + p.id;
+    const state = await call(owner, 'POST', base + '/states', { name: 'Candidate work', owner: 'Owner' });
+    await call(owner, 'PUT', base + '/states/' + state.id + '/file', { path: 'note.txt', content: 'Reviewed change', revision: state.head });
+    const candidate = await call(owner, 'POST', base + '/integrations', { states: [state.id] });
+    const target = base + '/integrations/' + candidate.id;
+    const update = { version: 0, requirePeerReview: true, confirm: true };
+    await call(other, 'GET', org + '/review-policy', undefined, 404);
+    await call(peer, 'PUT', org + '/review-policy', update, 403);
+    await call(admin, 'PUT', org + '/review-policy', update, 404);
+    expect(await call(owner, 'PUT', org + '/review-policy', update)).toEqual({
+      version: 1, requirePeerReview: true, workspaceRequiresPeerReview: false,
+    });
+    await call(owner, 'PUT', org + '/review-policy', update, 409);
+    const policy = { scope: 'organization', organization: orgId, version: 1 };
+    expect((await call(owner, 'GET', target + '/checks')).peerReview).toEqual({ status: 'needs_reviewer', policy });
+    expect((await call(owner, 'GET', base + '/pip')).findings.some((item: { rule: string }) => item.rule === 'peer_review')).toBe(true);
+    const approve = { candidate: candidate.candidate };
+    await call(owner, 'POST', target + '/review', { ...approve, decision: 'looks_good' });
+    await call(owner, 'POST', target + '/approve', approve, 409);
+    await call(peer, 'POST', target + '/review', { ...approve, decision: 'looks_good' });
+    await call(owner, 'PUT', team + '/members', { actor: peerId, enabled: false });
+    await call(owner, 'POST', target + '/approve', approve, 409);
+    await call(owner, 'PUT', team + '/members', { actor: peerId, enabled: true });
+    await f.restart();
+    await call(owner, 'POST', target + '/approve', approve);
+    expect((await call(peer, 'GET', target + '/passport')).approval).toMatchObject({
+      decision: { revision: candidate.candidate, peerPolicy: policy }, peerReview: { actor: { id: peerId } },
+    });
+    await call(owner, 'PUT', org + '/review-policy', { ...update, version: 1, requirePeerReview: false });
+    expect(await call(owner, 'GET', org + '/review-policy/history')).toEqual([
+      { version: 2, requirePeerReview: false, actor: ownerId, at: expect.any(Number) },
+      { version: 1, requirePeerReview: true, actor: ownerId, at: expect.any(Number) },
+    ]);
+    expect((await call(peer, 'GET', target + '/passport')).approval.decision.peerPolicy).toEqual(policy);
+  } finally { await f.close(); }
+});

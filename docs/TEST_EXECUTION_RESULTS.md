@@ -227,3 +227,7 @@ The clean starting checkpoint reproduced 40 Chromium journeys and green push and
 ## Validation receipts and delivery recovery
 
 The full atomic Builder checkpoint passed 113 Vitest cases across 31 files and 41 local Chromium journeys. Lint, TypeScript, and the production build passed. The isolated checks checkpoint passed both focused API cases. The real gVisor smoke passed the successful, deliberately failing, and cancelled candidate checks using the offline Node profile. With `--retry-result`, the server dropped the first acknowledgment after writing the result. The controller retried the same payload. The smoke verified the archived digest, elapsed time and stage evidence for the actual worker runs and kept approval blocked for the failed and cancelled candidates.
+
+## Independent review at the organization boundary
+
+Lint, TypeScript, the production build, 10 focused API cases and 7 Chromium journeys passed. Organization tests check opaque denial for outsiders, owner-only policy changes, stale policy version rejection, current maintainer access at approval, a restart and historical Passport evidence. The browser verifies that an owner can enable the requirement and a joined member can read it.

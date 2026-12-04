@@ -20,6 +20,15 @@ export class Organizations {
         FOREIGN KEY(org,recipient) REFERENCES org_people ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS org_admins(org TEXT, actor TEXT, PRIMARY KEY(org,actor),
         FOREIGN KEY(org,actor) REFERENCES org_people ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS org_review_policy(
+        org TEXT PRIMARY KEY REFERENCES organizations ON DELETE CASCADE,
+        version INTEGER NOT NULL, peer INTEGER NOT NULL CHECK(peer IN (0,1))
+      );
+      CREATE TABLE IF NOT EXISTS org_review_policy_history(
+        org TEXT NOT NULL REFERENCES organizations ON DELETE CASCADE,
+        version INTEGER NOT NULL, peer INTEGER NOT NULL CHECK(peer IN (0,1)), actor TEXT NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY(org,version)
+      );
       CREATE TABLE IF NOT EXISTS teams(org TEXT REFERENCES organizations, id TEXT, name TEXT NOT NULL,
         PRIMARY KEY(org,id), UNIQUE(org,name COLLATE NOCASE));
       CREATE TABLE IF NOT EXISTS team_people(org TEXT, team TEXT, actor TEXT,
@@ -83,6 +92,37 @@ export class Organizations {
     if (!this.isOwner(org, actor) && !this.isAdmin(org, actor))
       throw new InputError('Organization administrator access required', 403);
   }
+  requireMember(org: string, actor: string) {
+    if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
+      throw new InputError('Organization not found', 404);
+  }
+  reviewPolicy(org: string) {
+    const row = this.one('SELECT version,peer FROM org_review_policy WHERE org=?', org);
+    return { version: Number(row?.version ?? 0), requirePeerReview: Boolean(row?.peer) };
+  }
+  setReviewPolicy(org: string, actor: string, expected: number, requirePeerReview: boolean) {
+    this.requireMember(org, actor);
+    this.owner(org, actor);
+    return this.transaction(() => {
+      const current = this.reviewPolicy(org);
+      if (current.version !== expected) throw new InputError('The organization review policy changed. Refresh first.', 409);
+      if (current.requirePeerReview === requirePeerReview) return current;
+      const version = current.version + 1;
+      this.db.prepare(`INSERT INTO org_review_policy VALUES (?,?,?)
+        ON CONFLICT(org) DO UPDATE SET version=excluded.version,peer=excluded.peer`)
+        .run(org, version, Number(requirePeerReview));
+      this.db.prepare('INSERT INTO org_review_policy_history VALUES (?,?,?,?,?)')
+        .run(org, version, Number(requirePeerReview), actor, Date.now());
+      this.db.prepare('DELETE FROM org_review_policy_history WHERE org=? AND version<=?').run(org, version - 100);
+      return { version, requirePeerReview };
+    });
+  }
+  reviewPolicyHistory(org: string, actor: string) {
+    this.requireMember(org, actor);
+    this.manage(org, actor);
+    return this.db.prepare('SELECT version,peer,actor,at FROM org_review_policy_history WHERE org=? ORDER BY version DESC')
+      .all(org).map(row => ({ version: Number(row.version), requirePeerReview: Boolean(row.peer), actor: String(row.actor), at: Number(row.at) }));
+  }
   delegate(org: string, actor: string, enabled: boolean) {
     if (this.isOwner(org, actor)) throw new InputError('The owner already manages this organization', 409);
     if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
@@ -120,8 +160,7 @@ export class Organizations {
     return { cancelled:true };
   }
   detail(org: string, actor: string) {
-    if (!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?', org, actor))
-      throw new InputError('Organization not found', 404);
+    this.requireMember(org, actor);
     const managed = this.isOwner(org, actor) || this.isAdmin(org, actor);
     return {
       manages: managed,
@@ -223,6 +262,9 @@ export class Organizations {
   }
   projectOrganization(project: string) {
     return this.one('SELECT org FROM owned_projects WHERE id=?', project)?.org as string | undefined;
+  }
+  projectIds(org: string) {
+    return this.db.prepare('SELECT id FROM owned_projects WHERE org=?').all(org).map(row => String(row.id));
   }
   ownsProject(project: string) {
     return Boolean(this.one('SELECT 1 FROM owned_projects WHERE id=?', project));

@@ -31,6 +31,10 @@ test('organization owners share one project through a team and two browser sessi
     await page.goto(origin + '/#team');
     await page.getByLabel('Organization name').fill('Studio');
     await page.getByRole('button', { name: 'Create organization', exact: true }).click();
+    await page.getByText('Organization review policy', { exact: true }).click();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Require organization peer review' }).click();
+    await expect(page.getByText('A second active maintainer must review candidates for these projects.')).toBeVisible();
     await page.getByRole('button', { name: 'Create invitation' }).click();
     const invite = page.getByLabel(/Share once/);
     await expect(invite).toBeVisible();
@@ -38,6 +42,9 @@ test('organization owners share one project through a team and two browser sessi
     await second.getByLabel('Invitation code').fill(await invite.inputValue());
     await second.getByRole('button', { name: 'Join organization' }).click();
     await expect(second.getByRole('heading', { name: 'Studio members' })).toBeVisible();
+    await second.getByText('Organization review policy', { exact: true }).click();
+    await expect(second.getByText('A second active maintainer must review candidates for these projects.')).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Turn off organization peer review' })).toHaveCount(0);
     await page.getByLabel('Team name').fill('Engineers');
     await page.getByRole('button', { name: 'Create team', exact: true }).click();
     await page.getByLabel('Reviewer', { exact: true }).click();
