@@ -88,3 +88,24 @@ it('resets replay after a restore even when an old cursor matches a reused seque
     current.destroy();
   } finally { restored.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+it('deduplicates effects across connections and refreshes authorized clients after a writer restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ds-event-recovery-'));
+  const storage = join(dir, 'events.sqlite');
+  const writer = new WorkspaceEvents(storage);
+  const peer = new WorkspaceEvents(storage);
+  try {
+    writer.publish({ project: 'project' }, 'check-result:fixture');
+    peer.publish({ project: 'project' }, 'check-result:fixture');
+    expect(peer.stats()).toMatchObject({ retained: 1, duplicateEffects: 1 });
+    peer.recover();
+    let output = '';
+    const stream = writer.connect(() => true, () => true, 1, writer.lineage);
+    stream.on('data', chunk => { output += String(chunk); });
+    await vi.waitFor(() => expect(output).toContain('id: 2\nevent: reset'));
+    const unavailable = writer.connect(() => true, () => { throw new Error('Membership store unavailable'); }, 1, writer.lineage);
+    await vi.waitFor(() => expect(unavailable.destroyed).toBe(true));
+    expect(writer.stats()).toMatchObject({ failures: 1, resets: 1 });
+    stream.destroy();
+  } finally { peer.close(); writer.close(); await rm(dir, { recursive: true, force: true }); }
+});

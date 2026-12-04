@@ -323,7 +323,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (!['GET', 'HEAD'].includes(request.method) && request.url.startsWith('/api/') && reply.statusCode < 300 &&
         !(request.routeOptions.config as {personalAccount?:boolean}).personalAccount && !(request.routeOptions.config as {companionAccount?:boolean;readerPreference?:boolean}).companionAccount && !(request.routeOptions.config as {readerPreference?:boolean}).readerPreference &&
         request.routeOptions.url !== githubWebhookRoute && request.routeOptions.url !== stripeWebhookRoute &&
-        request.routeOptions.url !== pipResponseRoute && !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
+        request.routeOptions.url !== pipResponseRoute && !request.url.startsWith('/api/runner/') &&
+        !request.url.includes('/live-sessions/') && !request.url.endsWith('/impact') && !request.url.includes('/analysis-jobs') &&
         (!request.url.includes('/collaboration/') || request.routeOptions.url === sharedRoute + '/publish')) {
       const params = request.params as { project?: string; member?: string } | undefined;
       if(params?.project && /\/(?:pip\/(?:tasks|milestones)|integrations|states)(?:\/[^/]+\/(?:review|intents|test-intents))?$/.test(request.routeOptions.url??'')) companion.dirty(params.project);
@@ -1188,10 +1189,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
       sandboxMs: z.number().int().min(0).max(300_000).nullable().optional(), testReport: testReportSchema.optional() }).strict()
       .parse(request.body);
     const result = checks.finish(job, lease, payload.revision, payload.checksum, payload.outcome, payload.sandboxMs, payload.testReport);
-    if (result.replayed) return { accepted: true };
     const { row } = result;
+    events.publish({ project: row.project }, 'check-result:' + job);
+    if (result.replayed) return { accepted: true };
     const target = checkTarget(row.report);
-    events.publish({ project: row.project });
     try {
       companion.dirty(row.project);
       timeline.add({ project: row.project, actor: 'Isolated runner', action: 'checks_finished',
@@ -1270,6 +1271,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     });
   }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });
+  events.recover();
   lifecycle.running = services.move();
   return api;
 }

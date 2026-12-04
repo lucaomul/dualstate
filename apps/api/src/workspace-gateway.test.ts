@@ -74,7 +74,7 @@ it('coordinates writes and membership revocation across two serving instances', 
       let replayed = '';
       for (let index = 0; index < 3 && !replayed.includes('data: workspace'); index++)
         replayed += new TextDecoder().decode((await connection.read()).value);
-      expect(replayed).toMatch(/id: \d+\ndata: workspace/);
+      expect(replayed).toMatch(/id: \d+\nevent: reset\ndata: workspace/);
       expect(replayed).not.toContain('id: ' + cursor + '\n');
       await connection.cancel();
     }

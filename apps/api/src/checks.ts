@@ -246,9 +246,9 @@ export class CandidateChecks {
       unknown as CheckRow | undefined;
     const signature = createHash('sha256').update(JSON.stringify([id, lease, revision, checksum, outcome, sandboxMs, ...(testReport ? [testReport] : [])])).digest('hex');
     const previous = row?.result_receipt && JSON.parse(row.result_receipt) as ResultReceipt;
-    if (previous && previous.signature === signature) {
+    if (row && previous && previous.signature === signature) {
       this.heartbeat();
-      return { replayed: true } as const;
+      return { replayed: true, row } as const;
     }
     if (!row || row.status !== 'running' || row.lease !== lease || row.expires === null || row.expires <= this.now()) {
       throw new InputError('Check lease is no longer active', 409);

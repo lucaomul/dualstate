@@ -202,7 +202,7 @@ export interface OperationsStatus {
   states: number;
   freeBytes: number | null;
   writerEpoch?: number;
-  workspaceEvents?: { retained: number; subscribers: number };
+  workspaceEvents?: { retained: number; subscribers: number; replayLag?: number; resets?: number; duplicateEffects?: number; failures?: number };
   analysisJobs: Record<string, number>;
   candidateChecks: Record<string, number>;
   checkProfileConfigured: boolean;

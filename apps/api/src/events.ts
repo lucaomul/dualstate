@@ -42,6 +42,9 @@ export class WorkspaceEvents {
   private heartbeat: ReturnType<typeof setInterval>;
   private watch: ReturnType<typeof setInterval>;
   private sweep: ReturnType<typeof setInterval>;
+  private failures = 0;
+  private resets = 0;
+  private duplicates = 0;
 
   private now: () => number;
   readonly lineage: string;
@@ -54,6 +57,17 @@ export class WorkspaceEvents {
       CREATE TABLE IF NOT EXISTS workspace_changes(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, project TEXT, member TEXT
       );`);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(workspace_changes)').all();
+      if (!columns.some(column => column.name === 'effect')) this.db.exec('ALTER TABLE workspace_changes ADD COLUMN effect TEXT');
+      if (!columns.some(column => column.name === 'recovery')) this.db.exec('ALTER TABLE workspace_changes ADD COLUMN recovery INTEGER NOT NULL DEFAULT 0');
+      this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS workspace_event_effect ON workspace_changes(effect) WHERE effect IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS workspace_event_time ON workspace_changes(at);
+        CREATE TRIGGER IF NOT EXISTS workspace_event_limit AFTER INSERT ON workspace_changes
+        BEGIN DELETE FROM workspace_changes WHERE seq<=NEW.seq-${maxEvents}; END;
+        COMMIT;`);
+    } catch (issue) { this.db.close(); throw issue; }
     initializeLineage(this.db);
     const lineage = this.db.prepare('SELECT token,restored FROM workspace_event_lineage WHERE id=1').get();
     if (typeof lineage?.token !== 'string' || !eventLineagePattern.test(lineage.token)) {
@@ -65,12 +79,13 @@ export class WorkspaceEvents {
     this.cleanup();
     this.heartbeat = setInterval(() => {
       for (const [stream, client] of this.clients) {
-        if (!client.active()) stream.end();
-        else this.write(stream, ': heartbeat\n\n');
+        if (this.authorized(stream, client)) this.write(stream, ': heartbeat\n\n');
       }
     }, 15_000).unref();
-    this.watch = setInterval(() => this.flush(), 500).unref();
-    this.sweep = setInterval(() => this.cleanup(), 60_000).unref();
+    this.watch = setInterval(() => this.deliver(), 500).unref();
+    this.sweep = setInterval(() => {
+      try { this.cleanup(); } catch { this.failures++; }
+    }, 60_000).unref();
   }
 
   private watermark() {
@@ -85,10 +100,10 @@ export class WorkspaceEvents {
     this.clients.set(stream, { permits, active, cursor });
     stream.once('close', () => this.clients.delete(stream));
     let initial = ': connected\n\n';
-    if (reset) initial += 'id: ' + cursor + '\nevent: reset\ndata: workspace\n\n';
+    if (reset) { this.resets++; initial += 'id: ' + cursor + '\nevent: reset\ndata: workspace\n\n'; }
     else if (after === undefined) initial += 'id: ' + cursor + '\nevent: checkpoint\ndata: cursor\n\n';
     this.write(stream, initial);
-    this.flush();
+    this.deliver();
     return stream;
   }
 
@@ -97,20 +112,48 @@ export class WorkspaceEvents {
     return !stream.destroyed;
   }
 
+  private authorized(stream: PassThrough, client: Subscriber) {
+    try {
+      if (client.active()) return true;
+      stream.end();
+    } catch {
+      this.failures++;
+      stream.destroy();
+    }
+    this.clients.delete(stream);
+    return false;
+  }
+
+  private deliver() {
+    try { this.flush(); } catch {
+      this.failures++;
+      for (const stream of this.clients.keys()) stream.destroy();
+      this.clients.clear();
+    }
+  }
+
   private flush() {
     if (!this.clients.size) return;
     const floor = Number(this.db.prepare('SELECT min(seq) AS seq FROM workspace_changes').get()?.seq ?? this.watermark() + 1);
     const head = this.watermark();
-    const read = this.db.prepare('SELECT seq,project,member FROM workspace_changes WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?');
+    const read = this.db.prepare('SELECT seq,project,member,recovery FROM workspace_changes WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?');
     for (const [stream, client] of this.clients) {
-      if (!client.active()) { stream.end(); this.clients.delete(stream); continue; }
+      if (!this.authorized(stream, client)) continue;
       if (client.cursor < floor - 1 || client.cursor > head || head - client.cursor > maxReplay) {
         client.cursor = head;
+        this.resets++;
         this.write(stream, 'id: ' + head + '\nevent: reset\ndata: workspace\n\n');
         continue;
       }
       if (head === client.cursor) continue;
-      for (const row of read.all(client.cursor, head, maxReplay)) {
+      const rows = read.all(client.cursor, head, maxReplay);
+      if (rows.some(row => row.recovery === 1)) {
+        client.cursor = head;
+        this.resets++;
+        this.write(stream, 'id: ' + head + '\nevent: reset\ndata: workspace\n\n');
+        continue;
+      }
+      for (const row of rows) {
         client.cursor = Number(row.seq);
         if (!client.permits({ project: typeof row.project === 'string' ? row.project : undefined, membership: typeof row.member === 'string' ? row.member : undefined })) continue;
         if (!this.write(stream, 'id: ' + client.cursor + '\ndata: workspace\n\n')) break;
@@ -122,15 +165,24 @@ export class WorkspaceEvents {
     this.db.prepare('DELETE FROM workspace_changes WHERE at<=?').run(this.now() - retention);
   }
 
-  publish(change: WorkspaceChange) {
-    const { lastInsertRowid } = this.db.prepare('INSERT INTO workspace_changes(at,project,member) VALUES(?,?,?)')
-      .run(this.now(), change.project ?? null, change.membership ?? null);
-    this.db.prepare('DELETE FROM workspace_changes WHERE seq<=?').run(Number(lastInsertRowid) - maxEvents);
-    this.flush();
+  publish(change: WorkspaceChange, effect?: string) {
+    const result = this.db.prepare(`INSERT INTO workspace_changes(at,project,member,effect)
+      SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM workspace_changes WHERE effect=?)`)
+      .run(this.now(), change.project ?? null, change.membership ?? null, effect ?? null, effect ?? null);
+    if (result.changes === 0) this.duplicates++;
+    this.deliver();
+  }
+
+  recover() {
+    this.db.prepare('INSERT INTO workspace_changes(at,recovery) VALUES(?,1)').run(this.now());
+    this.deliver();
   }
 
   stats() {
-    return { retained: Number(this.db.prepare('SELECT count(*) AS n FROM workspace_changes').get()?.n), subscribers: this.clients.size };
+    const head = this.watermark();
+    return { retained: Number(this.db.prepare('SELECT count(*) AS n FROM workspace_changes').get()?.n),
+      subscribers: this.clients.size, replayLag: Math.max(0, ...[...this.clients.values()].map(client => head - client.cursor)),
+      resets: this.resets, duplicateEffects: this.duplicates, failures: this.failures };
   }
 
   stop() {
