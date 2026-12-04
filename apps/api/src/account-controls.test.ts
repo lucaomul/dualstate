@@ -276,3 +276,17 @@ it('discovers and exports more than 100 authorized private rooms with bound rest
  const index=await call(a.token,'GET','/account/export/projects');expect(index.items.map((r:{project:string})=>r.project)).not.toContain(projects[1]);
  const challenge=await call(a.token,'POST','/account/closure');await call(a.token,'DELETE','/account',{challenge:challenge.challenge,confirmation:'CLOSE'});await call(a.token,'GET',url+'?cursor='+first.next,undefined,401);
 });
+
+it('exports retained personal Pip responses and memory audit without other users or projects',async()=>{
+ const {call,people,sql,restart,admin}=await fixture();const {a,b,project}=await people();const db=sql('pip');
+ const insert=db.prepare('INSERT INTO pip_responses VALUES(?,?,?,?)'),history=db.prepare('INSERT INTO pip_history(project,actor,entity,action,at) VALUES(?,?,?,?,?)');
+ for(let i=0;i<45;i++){insert.run(project,a.member.id,String(i).padStart(3,'0'),'acknowledged');history.run(project,a.member.id,'finding-'+i,'acknowledged','2026-01-01');}
+ insert.run(project,b.member.id,'other','dismissed');insert.run(randomUUID(),a.member.id,'other-tenant','dismissed');history.run(project,b.member.id,'other-user','dismissed','now');history.run(project,a.member.id,'shared-work','task_created','now');db.close();
+ const url='/projects/'+project+'/pip/responses/export',first=await call(a.token,'GET',url+'?limit=20');await restart();let cursor=first.next;const result=[...first.items];while(cursor){const page=await call(a.token,'GET',url+'?cursor='+cursor);result.push(...page.items);cursor=page.next;}expect(result).toHaveLength(45);expect(result.map((r:{finding:string})=>r.finding)).not.toContain('other');
+ await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);await call(a.token,'GET',url+'?cursor='+first.next+'bad',undefined,400);
+ await call(a.token,'GET','/projects/'+project+'/pip/history/export?cursor='+first.next,undefined,400);
+ let page=await call(a.token,'GET','/projects/'+project+'/pip/history/export');const audit=[...page.items];while(page.next){page=await call(a.token,'GET','/projects/'+project+'/pip/history/export?cursor='+page.next);audit.push(...page.items);}expect(audit).toHaveLength(45);expect(audit.some((r:{entity:string})=>r.entity==='shared-work')).toBe(false);
+ for(let i=0;i<3;i++)await call(a.token,'POST','/pip/memories',{note:'Private note '+i,source:'Me'});await call(b.token,'POST','/pip/memories',{note:'Other memory',source:'Other'});
+ const memory=await call(a.token,'GET','/account/export/memory-history?limit=2');expect(memory.items).toHaveLength(2);expect(memory.next).toBeTruthy();expect((await call(a.token,'GET','/account/export/memory-history?cursor='+memory.next)).items).toHaveLength(1);await call(b.token,'GET','/account/export/memory-history?cursor='+memory.next,undefined,400);
+ await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});await call(a.token,'GET',url+'?cursor='+first.next,undefined,404);
+});

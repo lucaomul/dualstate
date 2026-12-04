@@ -1,3 +1,5 @@
+import {ExportPagination} from './export-pagination.ts';
+import {createHash} from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { PipFinding, PipHistory, PipMilestone, PipTask } from '../../../packages/shared/src/pip.ts';
@@ -10,10 +12,12 @@ type TaskFields = Omit<PipTask, 'id' | 'updatedAt'>;
 export class PipStore {
   private db: DatabaseSync;
   readonly features:FeatureMap;
+  private exportPagination:ExportPagination;
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
     this.features=new FeatureMap(this.db);
+    this.exportPagination=new ExportPagination(this.db);
     this.db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS pip_tasks(project TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY(project,id));
@@ -29,6 +33,14 @@ export class PipStore {
   }
   close() { this.db.close(); }
   eraseResponses(actor:string) { this.db.prepare('DELETE FROM pip_responses WHERE actor=?').run(actor); }
+
+  exportPersonal(project:string,actor:string,kind:'responses'|'history',query:unknown){
+    const page=this.exportPagination.context(createHash('sha256').update(actor).digest('hex'),'pip-'+kind+':'+project,query);
+    const rows=kind==='responses'?this.db.prepare('SELECT finding,disposition FROM pip_responses WHERE project=? AND actor=? AND finding>? ORDER BY finding COLLATE BINARY LIMIT ?').all(project,actor,page.after,page.limit+1):
+      this.db.prepare("SELECT id,entity,action,at FROM pip_history WHERE project=? AND actor=? AND action IN ('acknowledged','dismissed') AND id>? ORDER BY id LIMIT ?").all(project,actor,Number(page.after||0),page.limit+1);
+    const last=rows[page.limit-1];
+    return {version:1,items:rows.slice(0,page.limit),next:rows.length>page.limit?page.next(String(kind==='responses'?last.finding:last.id)):null,consistency:'live-keyset',coverage:'Retained personal finding dispositions and acknowledgment/dismissal audit only'};
+  }
 
   tasks(project: string): PipTask[] {
     return this.db.prepare('SELECT data FROM pip_tasks WHERE project=? ORDER BY rowid DESC LIMIT 100').all(project)

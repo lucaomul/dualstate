@@ -982,6 +982,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { currentReports, changedStates } = snapshot.coverage;
     return { coverage: { currentReports, changedStates }, features };
   });
+  for(const kind of ['responses','history'] as const)api.get(pipRoute+'/'+kind+'/export',request=>{
+    const {project}=projectParams.parse(request.params);requireCurrentRole(request,project,'reader');workspace.requireProjectAccess(project);
+    return pip.exportPersonal(project,request.access!.actor.id,kind,request.query);
+  });
   api.get(pipRoute, async request => {
     const { project } = projectParams.parse(request.params);
     const snapshot = await pipSnapshot(project, request.access!.actor.id);
