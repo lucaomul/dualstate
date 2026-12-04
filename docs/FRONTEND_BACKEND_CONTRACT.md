@@ -1,5 +1,7 @@
 # Frontend and backend contract
 
+The Integration and Alignment views share the same review discussion. `POST /api/projects/:project/integrations/:report/notes` accepts `{text, revision?}` and requires contributor access. Submit the displayed candidate SHA, or the stable base for a conflicted report. The response is the updated integration. Notes record their original report and revision, including when inherited after conflict resolution. A mismatched supplied revision returns 409. The original request shape remains valid.
+
 Home can load a lightweight, cursor-paged project review inbox. Follow its report IDs to the existing integration or alignment page. [Inbox fields and filters](REVIEW_WORKBENCH.md#project-review-inbox)
 
 Use the published-PR evidence fingerprint when sharing an inspected page. Project readers can display its revision-bound counts through the Passport. [Request and response contracts](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers)

@@ -82,7 +82,7 @@ export interface Integration {
   approval?: IntegrationApproval;
   publication?: GitHubPublication;
   reviews?: IntegrationReview[];
-  notes: { text: string; at: string; actor?: IntegrationApproval['actor'] }[];
+  notes: { text: string; at: string; actor?: IntegrationApproval['actor']; report?: string; revision?: string }[];
 }
 export interface ApprovalCheckEvidence {
   required: boolean;

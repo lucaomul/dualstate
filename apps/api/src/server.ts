@@ -916,7 +916,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
   });
   api.post('/api/projects/:project/integrations/:report/notes', request => {
     const { project, report } = reportParams.parse(request.params);
-    return workspace.note(project, report, z.object({ text: z.string().trim().min(1).max(2_000) }).parse(request.body).text, request.access!.actor);
+    const note = z.object({ text: z.string().trim().min(1).max(2_000), revision: revision.optional() }).parse(request.body);
+    return workspace.note(project, report, note.text, request.access!.actor, note.revision,
+      () => requireCurrentRole(request, project, 'contributor'));
   });
   api.get('/api/projects/:project/integrations/:report/diff', request => {
     const { project, report } = reportParams.parse(request.params);

@@ -1261,11 +1261,17 @@ export class Workspace {
     });
   }
 
-  note(project: string, id: string, content: string, actor: IntegrationApproval['actor']) {
-    const report = this.integration(project, id);
-    if (report.notes.length >= 100) throw new InputError('This integration has reached the note limit');
-    report.notes.push({ text: content, at: new Date().toISOString(), actor });
-    return this.update(project, report);
+  note(project: string, id: string, content: string, actor: IntegrationApproval['actor'], expected?: string,
+    authorize?: () => void) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      const revision = report.candidate ?? report.stable;
+      if (expected !== undefined && expected !== revision) throw new InputError('The selected review revision changed', 409);
+      authorize?.();
+      if (report.notes.length >= 100) throw new InputError('This integration has reached the note limit');
+      report.notes.push({ text: content, at: new Date().toISOString(), actor, report: id, revision });
+      return this.update(project, report);
+    });
   }
 
   async reviewIntegration(project: string, id: string, revision: string, decision: IntegrationReview['decision'],

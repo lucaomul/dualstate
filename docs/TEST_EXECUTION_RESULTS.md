@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Revision-bound review discussion
+
+Fifteen Git workspace tests and all three focused Chromium preview journeys passed. A reader cannot post, a mismatched revision returns 409, and a conflict-resolution report carries the original note and revision. The reference browser posts and reads a note alongside the combined preview. A browser assertion was adjusted to account for the rendered author prefix.
+
 ## Approved evidence in the GitHub pull request
 
 Ten focused GitHub and evidence tests and one Chromium publication journey passed. The transport fixture rejected a returned PR with a mismatched base and preserved the local report for retry. The two-user smoke now makes an authenticated private Builder request through the OpenAI adapter, reads the revision-bound draft, explicitly saves it, and publishes the approved candidate to a local Git remote behind a controlled GitHub API. It verifies the ordered input commits and the actual isolated check run in the submitted PR body. Lint, type checks and production build also passed.

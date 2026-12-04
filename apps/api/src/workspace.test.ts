@@ -79,13 +79,20 @@ describe('Git-backed workflow', () => {
     ]);
     expect(report.candidate).toBeNull();
     expect((await ok<Project>('GET', url)).stable).toBe(project.stable);
-    await ok('POST', url + '/integrations/' + report.id + '/notes', { text: 'Agree on the new limit' });
-    expect((await ok<Integration[]>('GET', url + '/integrations'))[0].notes[0].text).toBe('Agree on the new limit');
+    const notePath = url + '/integrations/' + report.id + '/notes';
+    expect((await req('POST', notePath, { text: 'Stale review', revision: 'f'.repeat(40) })).statusCode).toBe(409);
+    const reader = await ok<{token: string}>('POST', url + '/members', { name: 'Reader', role: 'reader' });
+    const deny = await api.inject({ method: 'POST', url: '/api' + notePath,
+      payload: { text: 'Read access only', revision: report.stable }, headers: { authorization: 'Bearer ' + reader.token } });
+    expect(deny.statusCode).toBe(403);
+    const note = { text: 'Agree on the new limit', report: report.id, revision: report.stable };
+    await ok('POST', notePath, { text: note.text });
+    expect((await ok<Integration[]>('GET', url + '/integrations'))[0].notes).toMatchObject([note]);
     const resolve = (path: string) => ({ edits: [{ path, content: 'export const limit: number = 4;\n' }] });
     const endpoints = url + '/integrations/' + report.id;
     expect((await req('POST', endpoints + '/resolve', resolve('src/unrelated.ts'))).statusCode).toBe(400);
     const resolved = await ok<Integration>('POST', endpoints + '/resolve', resolve('src/contract.ts'));
-    expect(resolved).toMatchObject({ previousReport: report.id, conflicts: [], approved: false });
+    expect(resolved).toMatchObject({ previousReport: report.id, conflicts: [], approved: false, notes: [note] });
     expect(resolved).not.toHaveProperty('resolutions');
     expect(resolved.impact?.diagnostics).toEqual([]);
     expect((await ok<Project>('GET', url)).stable).toBe(project.stable);

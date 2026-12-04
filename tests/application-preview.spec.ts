@@ -94,6 +94,10 @@ test('compares frozen state applications and opens a real combined preview', asy
   await page.getByRole('button', { name: 'Preview compared applications' }).click();
   await page.getByRole('button', { name: 'Build combined candidate' }).click();
   await expect(page).toHaveURL(/#integration.*report=/);
+  await page.getByText('Review discussion · 0', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Review note' }).fill('Please check both changes in the combined app.');
+  await page.getByRole('button', { name: 'Post review note' }).click();
+  await expect(page.locator('.notes').getByText('Please check both changes in the combined app.')).toBeVisible();
   await page.getByRole('button', { name: 'Preview candidate app' }).click();
   const combined = page.frameLocator('iframe[title="Integration candidate application output"]');
   await expect(combined.getByRole('heading', { name: 'Updated copy' })).toHaveCSS('color', 'rgb(24, 50, 80)');

@@ -734,13 +734,32 @@ export function App() {
                 client.setQueryData<CandidateCheckStatus>(checkKey, previous => previous && ({ ...previous, check }));
                 await checkStatus.refetch();
               })} />}
-          {page === 'Alignment Room' ? <>
-            <ul className="notes">{integration.notes.map((item, index) => <li key={index}><time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time><p>{item.actor && <strong>{item.actor.name} · </strong>}{item.text}</p></li>)}</ul>
+          <details open={page === 'Alignment Room' || undefined}>
+            <summary>Review discussion · {integration.notes.length}</summary>
+            {!integration.notes.length && <p>No notes for this review yet.</p>}
+            <ul className="notes">{integration.notes.map((item, index) => <li key={index}>
+              <time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time>
+              {item.revision && <> · <code title={item.revision}>{short(item.revision)}</code></>}
+              {item.report && item.report !== integration.id &&
+                <button className="link" onClick={() => selectReport(item.report!)}>Open original review</button>}
+              <p>{item.actor && <strong>{item.actor.name} · </strong>}{item.text}</p>
+            </li>)}</ul>
             {canEdit && <form className="form" onSubmit={event => {
-              event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form));
-              void action('Saving note…', async () => { await api(base + '/integrations/' + integration.id + '/notes', 'POST', data); await refresh(); form.reset(); });
-            }}><label>Proposed resolution<textarea name="text" required maxLength={2_000} /></label><button disabled={!!busy}>Record resolution</button></form>}
-          </> : <div className="approval-actions">
+              event.preventDefault();
+              const form = event.currentTarget;
+              const text = new FormData(form).get('text');
+              void action('Saving review note…', async () => {
+                await api(base + '/integrations/' + integration.id + '/notes', 'POST',
+                  { text, revision: integration.candidate ?? integration.stable });
+                await refresh();
+                form.reset();
+              });
+            }}>
+              <label>{page === 'Alignment Room' ? 'Proposed resolution' : 'Review note'}<textarea name="text" required maxLength={2_000} /></label>
+              <button disabled={!!busy}>{page === 'Alignment Room' ? 'Record resolution' : 'Post review note'}</button>
+            </form>}
+          </details>
+          {page === 'Integration Sandbox' && <div className="approval-actions">
             {stale && <Notice error>Candidate inputs changed. Build a fresh preview before continuing.</Notice>}
             {!!integration.impact?.diagnostics.length && <Notice error>Resolve the new compiler diagnostics before approving this candidate.</Notice>}
             <button className="primary" disabled={!!busy || !canApprove} onClick={() => setApprovalId(integration.id)}>

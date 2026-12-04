@@ -260,6 +260,11 @@ try {
   assert.match(combined, /Shared interface/);
   assert.match(combined, /rebeccapurple/);
   if(liveImage && !browserPath)await seeLive(avery,target,candidate,'Contract view | Consumer view');
+  const reviewNote = 'The combined interface and consumer are ready for a joint check.';
+  const annotated = await call(blair, target + '/notes', 'POST', { text: reviewNote, revision: candidate });
+  assert.equal(annotated.notes[0].revision, candidate);
+  assert.equal(annotated.notes[0].report, report.id);
+  assert.equal((await call(avery, target)).notes[0].text, reviewNote);
   await call(avery, target + '/review', 'POST', { candidate, decision: 'looks_good' });
   await call(blair, target + '/approve', 'POST', { candidate }, 403);
   await call(avery, target + '/approve', 'POST', { candidate }, 409);
@@ -281,6 +286,7 @@ try {
   assert.ok(providerBody.includes('Isolated check at approval: passed'));
   assert.ok(providerBody.includes(validated.checks.check.id));
   assert.ok(!providerBody.includes(appToken));
+  assert.ok(!providerBody.includes(reviewNote));
   assert.equal(await branchHead('trunk'), initial);
   assert.equal((await call(operator, publishTarget + '/publication-status')).state, 'open');
   const inspected=await call(operator,publishTarget+'/publication-evidence?kind=checks');
