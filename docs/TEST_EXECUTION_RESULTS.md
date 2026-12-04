@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Approved evidence in the GitHub pull request
+
+Ten focused GitHub and evidence tests and one Chromium publication journey passed. The transport fixture rejected a returned PR with a mismatched base and preserved the local report for retry. The two-user smoke now makes an authenticated private Builder request through the OpenAI adapter, reads the revision-bound draft, explicitly saves it, and publishes the approved candidate to a local Git remote behind a controlled GitHub API. It verifies the ordered input commits and the actual isolated check run in the submitted PR body. Lint, type checks and production build also passed.
+
 ## Future State application comparison
 
 Three focused Chromium preview journeys passed. Both input applications render from pinned checkpoints, stale build inputs are rejected, and an older report retains its original application output after a state advances. The signed two-developer gVisor smoke drove the reference UI through two simultaneous live previews, built their candidate, and compared the live candidate with frozen stable. It also collected Pip dependency evidence, ran the isolated check, enforced approval and pushed to a local Git remote behind a controlled GitHub API.

@@ -205,7 +205,7 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
           setPendingPublication(result); await changed();
         }).catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));
       }}>
-      <p>GitHub will receive commit <code>{revision.slice(0, 8)}</code> on a new review branch. GitHub’s checks, reviews and branch protection apply.</p>
+      <p>GitHub will receive commit <code>{revision.slice(0, 8)}</code> on a new review branch. The PR body includes source revisions and approval-time check status. GitHub’s checks, reviews and branch protection apply.</p>
     </ConfirmDialog>}
   </section>;
 }

@@ -145,6 +145,8 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     expect((await git(upstream, 'rev-parse', 'trunk')).trim()).toBe(before);
     pushed = (await git(upstream, 'rev-parse', branch)).trim();
   });
+  let responseBase = 'trunk';
+  let publishedBody = '';
   const request = vi.fn<typeof fetch>(async (input, config) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/access_tokens')) return Response.json({ token: providerCredential });
@@ -163,7 +165,9 @@ it('publishes an approved immutable candidate by creating a new review ref and P
       if (config?.method === 'GET') return Response.json([]);
       if (rejectPr) return new Response(null, { status: 502 });
       expect(JSON.parse(String(config?.body))).toMatchObject({ head: reportBranch, base: 'trunk' });
-      return Response.json({ number: 17, state: 'open', head: { sha: pushed } });
+      publishedBody = JSON.parse(String(config?.body)).body;
+      return Response.json({ number: 17, state: 'open', head: { sha: pushed, ref: reportBranch, repo: { id: 700 } },
+        base: { ref: responseBase, repo: { id: 700 } } });
     }
     throw new Error('Unexpected request');
   });
@@ -196,8 +200,17 @@ it('publishes an approved immutable candidate by creating a new review ref and P
       ...reviewPushArguments(upstream, original, reportBranch))).rejects.toThrow('stale info');
     expect((await git(upstream, 'rev-parse', reportBranch)).trim()).toBe(candidate);
     rejectPr = false;
+    responseBase = 'other-base';
+    await expect(workspace.publishGitHub(project.id, report.id, candidate, app)).rejects.toThrow('different pull request revision or repository');
+    expect((await workspace.passport(project.id, report.id)).publication).toBeNull();
+    responseBase = 'trunk';
     const result = await workspace.publishGitHub(project.id, report.id, candidate, app);
     expect(result).toMatchObject({ number: 17, state: 'open', revision: candidate, url: 'https://github.com/example/private-tool/pull/17' });
+    expect(publishedBody).toContain(candidate);
+    expect(publishedBody).toContain(original);
+    expect(publishedBody).toContain(report.states[0].head);
+    expect(publishedBody).toContain('No isolated check result for this revision was recorded at approval.');
+    expect(publishedBody).not.toContain(providerCredential);
     const calls = request.mock.calls.length;
     expect(await workspace.publishGitHub(project.id, report.id, candidate, app)).toEqual(result);
     expect(request).toHaveBeenCalledTimes(calls);

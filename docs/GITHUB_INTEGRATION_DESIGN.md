@@ -39,3 +39,7 @@ On a published integration, open a page of check runs or reviews, then choose **
 Each item records outcome counts on one page, the DualState actor who shared it, the observation time, the commit, and whether more pages existed. For PR reviews it separately counts records on that page for other revisions. A page with zero records supplies no passing result. Check names, reviewer identities, provider tokens and review text stay out of the shared record. Counts describe the time of inspection. Approval, required checks and branch protection use their existing independent gates.
 
 The runtime SQLite database retains at most six records per candidate for 30 days. Reads exclude expired items. Physical pruning runs at startup, on writes, and during reads at most once per minute. Deletion and expiry affect the runtime database. Previously downloaded Passports and operator backups have independent retention.
+
+## Evidence attached at publication
+
+When creating a pull request, the server writes the approved candidate, stable base, ordered input SHAs, compiler diagnostic count, and any exact-revision isolated check recorded at approval. GitHub receives the summary as PR text along with the new review branch. Paths, source snippets, team notes, provider credentials and private check output stay inside DualState. Recovery only adopts a matching PR for the same head commit, review branch, target branch and repository. Existing PR bodies are preserved.

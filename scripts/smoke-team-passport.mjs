@@ -12,7 +12,6 @@ import { git, reviewPushArguments } from '../apps/api/src/git.ts';
 import { GitHubApp } from '../apps/api/src/github.ts';
 import { createApi } from '../apps/api/src/server.ts';
 import { SupabaseAuth } from '../apps/api/src/supabase-auth.ts';
-import { requestProposal } from '../apps/api/src/assistant-policy.ts';
 
 const profile = process.argv[2], liveImage=process.argv[3];
 if(liveImage && !/^sha256:[0-9a-f]{64}$/.test(liveImage))throw new Error('Pass an immutable gVisor live-browser image ID');
@@ -26,7 +25,7 @@ const appToken = randomBytes(32).toString('hex');
 const appKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
 const providerRepo = { id: 700, full_name: 'fixture/team-passport', private: true, default_branch: 'trunk' };
 const branchHead = (branch) => git(upstream, 'rev-parse', '--verify', 'refs/heads/' + branch).then(text => text.trim());
-let providerPull;
+let providerPull, providerBody;
 const github = new GitHubApp('100', 200, String(appKey), async (input, config) => {
   const { pathname } = new URL(String(input));
   if (pathname.endsWith('/access_tokens')) return Response.json({ token: appToken });
@@ -39,7 +38,8 @@ const github = new GitHubApp('100', 200, String(appKey), async (input, config) =
   }
   if (pathname === apiPath + '/pulls' && config.method === 'GET') return Response.json(providerPull ? [providerPull] : []);
   if (pathname === apiPath + '/pulls' && config.method === 'POST') {
-    const { head, base } = JSON.parse(config.body);
+    const { head, base, body } = JSON.parse(config.body);
+    providerBody = body;
     assert.equal(base, 'trunk');
     providerPull = { number: 17, state: 'open', head: { sha: await branchHead(head), ref: head, repo: { id: 700 } },
       base: { ref: base, repo: { id: 700 } } };
@@ -53,6 +53,9 @@ const github = new GitHubApp('100', 200, String(appKey), async (input, config) =
 let api, broker, browser;
 const browserPath = liveImage && process.env.PLAYWRIGHT_CHROMIUM;
 const renderComponent=title=>"import React from 'react';import { detail } from './detail.js';export default function App(){return <h1>"+title+" | {detail}</h1>}";
+const contractProposal = 'export interface Session { name: string; createdAt?: string }\n';
+const controlledKey = randomBytes(24).toString('hex');
+let providerRequest;
 try {
   let liveBroker;
   if(liveImage){
@@ -96,6 +99,13 @@ try {
   const [operator, avery, blair] = await Promise.all([admin, maintainer, contributor].map(sign));
   api = await createApi({
     root: join(root, 'workspace'), webRoot: browserPath ? resolve('apps/web/dist') : undefined, liveBroker, github, githubPublish: true, runner: { token: runnerToken, profile, required: true },
+    builderKey: randomBytes(32).toString('base64'),
+    providerTransport: async (url, options) => {
+      assert.equal(options.headers.Authorization, 'Bearer ' + controlledKey);
+      if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'controlled-model' }] });
+      providerRequest = JSON.parse(options.body);
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: contractProposal } }] }) + '\n\ndata: [DONE]\n\n');
+    },
     supabase: new SupabaseAuth({ issuer, audience: 'authenticated', administrators: [admin] }, async () => Response.json({ keys: [jwk] })),
     fetchSource: async (folder, _url, branch, credential, depth = 1) => {
       assert.equal(credential, appToken);
@@ -133,12 +143,31 @@ try {
   assert.equal(coordinated.findings.find(f=>f.rule==='task').evidence.length,2);
   const stateUrl = state => base + '/states/' + state.id;
   const save = (user, state, path, content, revision) => call(user, stateUrl(state) + '/file', 'PUT', { path, content, revision });
-  const contract = 'export interface Session { name: string; createdAt?: string }\n';
-  const proposal = await requestProposal({ propose: async () => ({ kind: 'draft', path: 'contract.ts', content: contract }) }, {
-    scope: { project: project.id, state: first.id, revision: first.head, allowedPaths: ['contract.ts'] }, role: 'maintainer',
-    mode: 'draft', prompt: 'Add an optional creation date', files: [{ path: 'contract.ts', content: fixtures['contract.ts'] }],
+  await call(avery, '/builder/providers/openai', 'PUT', { key: controlledKey });
+  const conversation = await call(avery, base + '/spaces', 'POST', {
+    kind: 'assistant', title: 'Review the session interface', state: first.id, revision: first.head,
   });
-  const a = await save(avery, first, proposal.proposal.path, proposal.proposal.content, proposal.revision);
+  const room = base + '/spaces/' + conversation.id;
+  await call(avery, room + '/messages', 'POST', {
+    text: 'Add an optional creation date', path: 'contract.ts', expectedRevision: first.head,
+    provider: 'openai', model: 'controlled-model', draft: true,
+  });
+  let draft;
+  for (let attempt = 0; attempt < 30 && !draft; attempt++) {
+    draft = (await call(avery, room)).messages.find(message => message.status === 'draft');
+    if (!draft) await pause(100);
+  }
+  assert.ok(draft);
+  assert.equal(draft.path, 'contract.ts');
+  assert.equal(draft.revision, first.head);
+  assert.equal(draft.text, contractProposal);
+  assert.equal(providerRequest.model, 'controlled-model');
+  const sent = JSON.parse(providerRequest.messages.at(-1).content);
+  assert.deepEqual(sent.file, { path: 'contract.ts', content: fixtures['contract.ts'] });
+  assert.equal(sent.revision, first.head);
+  await call(blair, room, 'GET', undefined, 404);
+  assert.equal((await call(avery, stateUrl(first) + '/file?path=contract.ts')).revision, first.head);
+  const a = await save(avery, first, draft.path, draft.text, draft.revision);
   const b = await save(blair, second, 'consumer.ts', fixtures['consumer.ts'].replace('session.name;', 'session.name.toUpperCase();'), second.head);
   let aHead = (await save(avery, first, 'index.html', fixtures['index.html'].replace('Original', 'Shared interface'), a.revision)).revision;
   let bHead = (await save(blair, second, 'theme.css', 'h1 {color: rebeccapurple}', b.revision)).revision;
@@ -248,6 +277,10 @@ try {
   await call(avery, publishTarget + '/publish', 'POST', { candidate }, 403);
   const published = await call(operator, publishTarget + '/publish', 'POST', { candidate });
   assert.equal(await branchHead(published.branch), candidate);
+  for (const revision of [candidate, initial, aHead, bHead]) assert.ok(providerBody.includes(revision));
+  assert.ok(providerBody.includes('Isolated check at approval: passed'));
+  assert.ok(providerBody.includes(validated.checks.check.id));
+  assert.ok(!providerBody.includes(appToken));
   assert.equal(await branchHead('trunk'), initial);
   assert.equal((await call(operator, publishTarget + '/publication-status')).state, 'open');
   const inspected=await call(operator,publishTarget+'/publication-evidence?kind=checks');

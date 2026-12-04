@@ -141,19 +141,22 @@ export class GitHubApp {
     return this.credential(id, { contents: 'write' });
   }
 
-  async openPullRequest(repo: { id: number; name: string }, base: string, branch: string, revision: string, authorize?:()=>void) {
+  async openPullRequest(repo: { id: number; name: string }, base: string, branch: string, revision: string, body: string, authorize?:()=>void) {
     const token = await this.credential(repo.id, { contents: 'read', pull_requests: 'write' });
     const path = '/repos/' + repo.name + '/pulls';
     const query = new URLSearchParams({ state: 'all', head: repo.name.split('/')[0] + ':' + branch, base, per_page: '10' });
-    const existing = await this.json(path + '?' + query, token, z.array(pullRequest).max(10));
-    const prior = existing.find(item => item.head.sha === revision);
+    const existing = await this.json(path + '?' + query, token, z.array(pullRequestStatus).max(10));
+    const matches = (item: z.infer<typeof pullRequestStatus>) => item.head.sha === revision &&
+      item.head.ref === branch && item.head.repo?.id === repo.id &&
+      item.base.ref === base && item.base.repo?.id === repo.id;
+    const prior = existing.find(matches);
     if (!prior && existing.length) throw new InputError('GitHub already has a pull request for a different revision of this review branch.', 409);
     authorize?.();
-    const item = prior ?? await this.json(path, token, pullRequest, {
+    const item = prior ?? await this.json(path, token, pullRequestStatus, {
       head: branch, base, title: 'DualState integration ' + revision.slice(0, 8),
-      body: 'Approved DualState candidate commit: ' + revision + '. GitHub checks and review rules apply.',
+      body,
     });
-    if (item.head.sha !== revision) throw new InputError('GitHub reported a different pull request revision.', 409);
+    if (!matches(item)) throw new InputError('GitHub reported a different pull request revision or repository.', 409);
     return { number: item.number, url: 'https://github.com/' + repo.name + '/pull/' + item.number,
       state: item.merged_at ? 'merged' as const : item.state };
   }

@@ -1336,8 +1336,24 @@ export class Workspace {
         await this.pushGitHub(repo, source.url, revision, branch, credential);
       }
       authorize?.();
+      const isolated = report.approvalChecks?.run;
+      const body = [
+        'Approved DualState candidate commit: `' + revision + '`',
+        '',
+        '## Revision evidence',
+        '',
+        '- DualState report: `' + report.id + '`',
+        '- Stable base: `' + report.stable + '`',
+        ...report.states.map((state, index) => '- Input ' + (index + 1) + ': `' + state.head + '`' + (state.paths ? ' (selected changes)' : '')),
+        '- Compiler diagnostics recorded: ' + (report.impact?.diagnostics.length ?? 'unavailable'),
+        isolated?.revision === revision
+          ? '- Isolated check at approval: ' + isolated.status + ' (run `' + isolated.id + '`)'
+          : '- No isolated check result for this revision was recorded at approval.',
+        '',
+        'GitHub checks and review rules apply.',
+      ].join('\n');
       let published;
-      try { published = await app.openPullRequest(source, origin.branch, branch, revision, authorize); }
+      try { published = await app.openPullRequest(source, origin.branch, branch, revision, body, authorize); }
       catch (error) {
         if (error instanceof InputError) throw new InputError('The review branch is on GitHub. Pull request creation failed. ' + error.message, error.statusCode);
         throw error;
