@@ -52,3 +52,17 @@ export interface BuilderUsageRecord {
   status: string;
   usage: ProviderTokenUsage | null;
 }
+
+export interface BuilderToolReceipt {
+  id: string;
+  call: string;
+  name: string;
+  revision: string;
+  arguments: unknown;
+  result: unknown;
+  sha256: string | null;
+  status: 'running' | 'complete' | 'failed' | 'cancelled' | 'interrupted';
+  started: number;
+  finished: number | null;
+  error: string | null;
+}

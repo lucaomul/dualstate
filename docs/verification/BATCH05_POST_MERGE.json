@@ -1,0 +1,86 @@
+{
+  "profile": "light",
+  "revision": "86448a2d626e30e8db6781bf651eb502dcd5abf0",
+  "tree": "760462408566655ae95e1f3557e927e6b58c74e8",
+  "dirty": false,
+  "started": "2026-12-04T11:02:09.733Z",
+  "status": "PENDING",
+  "checks": [
+    {
+      "name": "build-approved-images",
+      "status": "PENDING",
+      "reason": "ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER"
+    },
+    {
+      "name": "team-live",
+      "status": "PENDING",
+      "reason": "ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER"
+    },
+    {
+      "name": "interactive-react",
+      "status": "PENDING",
+      "reason": "ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER"
+    },
+    {
+      "name": "interactive-vue",
+      "status": "PENDING",
+      "reason": "ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER"
+    },
+    {
+      "name": "interactive-svelte",
+      "status": "PENDING",
+      "reason": "ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER"
+    },
+    {
+      "name": "test",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "lint",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "typecheck",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "build",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "chromium",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "team-static",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "runner-plain",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "runner-structured",
+      "status": "PASSED",
+      "exitCode": 0
+    },
+    {
+      "name": "react-ssr",
+      "status": "PASSED",
+      "exitCode": 0
+    }
+  ],
+  "images": {
+    "check": "sha256:a9fff6466e7ad391a642e3d21b4c7c3aa877ecabc30b930d9546b73bbfc40bc4",
+    "structured": "sha256:1e889f14ce6ae2bf7756c6a45ef4f9339cd8c4808e9ff16ef9805d8dcbaa847b",
+    "ssr": "sha256:67ff9efa3f101a67d3b0df64b01609b64b9a01b20948871eac750fe74cabd546"
+  },
+  "finished": "2026-12-04T11:08:28.118Z"
+}

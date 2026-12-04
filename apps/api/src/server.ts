@@ -402,6 +402,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const liveDiagnostics = livePreviewRoutes(api, workspace, options.liveBroker, requireCurrentRole, liveBudget);
   reactPreviewRoutes(api,workspace,options.previewBroker,savedPreviews,requireCurrentRole);
   if (billing) members.organizations.configureSeatLimit(org => billing.seats(org));
+  const agentTools = agentToolRoutes(api, workspace, requireCurrentRole);
   const builder = builderRoutes(api,join(options.root,'builder.sqlite'),workspace,requireCurrentRole,{
     budget: project => {
       const organization = members.organizations.projectOrganization(project);
@@ -410,8 +411,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     },
     people: project => members.projectPeople(project),
     impact: (project,state,revision) => jobs.latest(project,state,revision)?.report ?? null,
-  },requireActiveSession,vault,options.providerTransport);
-  agentToolRoutes(api, workspace, requireCurrentRole);
+  },requireActiveSession,vault,options.providerTransport,agentTools);
   githubDeviceRoutes(api,connections,members.organizations,requireActiveSession);
   organizationRoutes(api,members,workspace,(actor,project) => {
     if (actor) collaboration.removePresence(actor,project);

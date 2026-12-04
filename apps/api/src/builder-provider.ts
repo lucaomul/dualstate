@@ -40,7 +40,7 @@ export class KeyVault {
   }
 }
 
-async function request(
+export async function request(
   provider: ProviderName,
   path: string,
   key: string,

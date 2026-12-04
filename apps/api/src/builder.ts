@@ -1,3 +1,6 @@
+import { streamToolChat } from './builder-native.ts';
+import type { AgentTools } from './agent-tools.ts';
+import { ToolReceipts } from './builder-tool-receipts.ts';
 import type { BuilderAttempt, BuilderFailure, BuilderProposalReview } from '../../../packages/shared/src/builder.ts';
 import { approvedBuilderPaths, changePaths, parseBuilderChanges } from './builder-changes.ts';
 import { accountIdentity } from './account-store.ts';
@@ -51,6 +54,7 @@ export function builderRoutes(
   requireActiveSession: (req: FastifyRequest) => void,
   vault?: KeyVault,
   transport = fetch,
+  agentTools?: AgentTools,
 ) {
   const db = new DatabaseSync(database);
   const usage = new BuilderUsage(db);
@@ -80,6 +84,7 @@ export function builderRoutes(
     CREATE INDEX IF NOT EXISTS mentions_actor ON mentions(actor,message);
     CREATE TABLE IF NOT EXISTS credentials(actor TEXT,provider TEXT,cipher TEXT,PRIMARY KEY(actor,provider));
     UPDATE messages SET status='interrupted' WHERE status='streaming';`);
+  const toolReceipts = new ToolReceipts(db);
   type Run = {
     subscribers: Map<PassThrough, () => void>;
     controller: AbortController;
@@ -253,6 +258,11 @@ export function builderRoutes(
       messages: messages.map((m) => (m.status === 'streaming' && run ? { ...m, text: run.text } : m)),
     };
   });
+  api.get(root + '/:room/messages/:response/tools', req => {
+    const row=room(req);const {response}=z.object({response:z.coerce.number().int().positive().safe()}).parse(req.params);
+    if(row.kind!=='assistant'||!db.prepare('SELECT 1 FROM messages WHERE room=? AND id=? AND role=?').get(row.id,response,'assistant'))throw new InputError('Tool history not found',404);
+    return {receipts:toolReceipts.list(response),retentionDays:30};
+  });
   api.get(root + '/:room/live', (req, reply) => {
     const row = room(req),
       run = runs.get(row.id);
@@ -329,6 +339,7 @@ export function builderRoutes(
       actor = signed(req);
     const input = z
       .object({
+        toolGrant: z.string().length(43).optional(),
         text: z.string().trim().min(1).max(4000),
         path: z.string().max(240).optional(),
         provider: providerNames.optional(),
@@ -340,6 +351,7 @@ export function builderRoutes(
         changePaths: changePaths.optional(),
       })
       .parse(req.body);
+    if(input.toolGrant && row.kind!=='assistant')throw new InputError('Tool grants require a private Builder conversation',403);
     if (input.draft && !input.path) throw new InputError('Select a file for a replacement draft');
     if (input.changePaths && (row.kind !== 'assistant' || input.path || input.draft))
       throw new InputError('Multi-file proposals are available separately in private Builder conversations');
@@ -392,6 +404,8 @@ export function builderRoutes(
     if (runs.has(row.id) || runs.size >= 4 || [...runs.values()].some((r) => r.actor === credentialId))
       throw new InputError('Another provider request is active', 409);
     const credential = key(credentialId, input.provider);
+    const permittedTools=input.toolGrant && agentTools ? await agentTools.prepare(req,row.project,row.state,revision,input.toolGrant) : undefined;
+    if(input.toolGrant&&!permittedTools)throw new InputError('Agent tools are unavailable',503);
     const history = db
       .prepare(
         "SELECT role,text FROM messages WHERE room=? AND status='complete' AND role IN ('user','assistant') ORDER BY id DESC LIMIT 8",
@@ -468,6 +482,7 @@ export function builderRoutes(
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
+      permittedTools?.release();
       throw error;
     }
     const controller = new AbortController();
@@ -499,13 +514,39 @@ export function builderRoutes(
       let receipt: Awaited<ReturnType<typeof streamChat>> = null;
       let failure: BuilderFailure | undefined;
       const timeout = AbortSignal.timeout(60000);
+      const signal=AbortSignal.any([controller.signal,timeout]);
+      const roundUsage=new Map<number,string>();
       try {
-        receipt = await streamChat(
+        const respond = permittedTools ? (
+          provider:Parameters<typeof streamChat>[0], key:string, model:string, messages:Parameters<typeof streamChat>[3],
+          signal:AbortSignal, onText:(text:string)=>void, transport:typeof fetch,
+        ) => streamToolChat(provider,key,model,messages,signal,onText,{
+          tools:permittedTools.tools,
+          roundStart:(round,bytes)=>{
+            authorize(req,row.project,'contributor');
+            if(round===0){roundUsage.set(round,usageId);db.prepare('UPDATE provider_usage SET input_bytes=? WHERE id=?').run(bytes,usageId);}
+            else {db.exec('BEGIN IMMEDIATE');try {roundUsage.set(round,usage.reserve(credentialId,provider,bytes,evidence.budget?.(row.project)));db.exec('COMMIT');}catch(issue){db.exec('ROLLBACK');throw issue;}}
+          },
+          roundEnd:(round,status,bytes,usageEvidence)=>{const entry=roundUsage.get(round);if(entry)usage.finish(entry,status,bytes,usageEvidence);},
+          reset:()=>{run.text='';for(const [stream,verify]of run.subscribers){verify();if(!stream.write('data: '+JSON.stringify({snapshot:''})+'\n\n'))stream.destroy();}},
+          delta:call=>{authorize(req,row.project,'contributor');for(const [stream,verify]of run.subscribers){verify();if(!stream.write('data: '+JSON.stringify({tool:call})+'\n\n'))stream.destroy();}},
+          execute:async(call,signal)=>{
+            signal.throwIfAborted();authorize(req,row.project,'contributor');
+            const audit=toolReceipts.start(responseId,revision,call);
+            try {
+              const result=await permittedTools.execute(call.name,call.arguments,signal);
+              signal.throwIfAborted();authorize(req,row.project,'contributor');
+              if(Buffer.byteLength(JSON.stringify(result))>32768)throw new InputError('Tool result exceeds provider context limit',413);
+              toolReceipts.finish(audit,'complete',result);return result;
+            }catch(issue){toolReceipts.finish(audit,signal.aborted?'cancelled':'failed',undefined,issue instanceof InputError?String(issue.statusCode):'tool_error');throw issue;}
+          },
+        },transport) : streamChat;
+        receipt = await respond(
           input.provider!,
           credential,
           input.model!,
           messages,
-          AbortSignal.any([controller.signal, timeout]),
+          signal,
           (chunk) => {
             authorize(req, row.project, 'contributor');
             if (run.text.length + chunk.length <= 65536) {
@@ -525,6 +566,7 @@ export function builderRoutes(
         controller.signal.throwIfAborted();
         timeout.throwIfAborted();
         authorize(req, row.project, 'contributor');
+        if(permittedTools&&await workspace.sourceRevision(row.project,row.state)!==revision)throw new InputError('Agent tool revision is stale',409);
         if (!run.text.trim()) throw new Error('Empty response');
         if (paths) {
           failure = 'invalid_proposal';
@@ -545,7 +587,9 @@ export function builderRoutes(
         for (const stream of run.subscribers.keys()) stream.end();
         db.prepare('UPDATE messages SET text=?,status=? WHERE id=?').run(run.text, status, responseId);
         if (failure && status === 'failed') db.prepare('INSERT INTO builder_failures VALUES(?,?)').run(responseId, failure);
-        usage.finish(usageId, status, Buffer.byteLength(run.text), receipt);
+        permittedTools?.release();
+        if(permittedTools)db.prepare('UPDATE provider_usage SET status=? WHERE id=?').run(status,usageId);
+        else usage.finish(usageId, status, Buffer.byteLength(run.text), receipt);
         runs.delete(row.id);
       }
     })();

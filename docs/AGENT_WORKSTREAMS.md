@@ -24,3 +24,7 @@ The split follows existing route/service boundaries. A retains application compo
 - Coordinate shared-file requests in the PR and keep a recoverable working tree. Independent green branches do not substitute for combined verification.
 
 [Copy-ready Agent B handoff](AGENT_B_BATCH03_HANDOFF.md)
+
+## Unified development after PR #8
+
+The user explicitly authorized development integration and unified Batch 05 work on December 4, 2026. PR #8 merged normally at `86448a2d626e30e8db6781bf651eb502dcd5abf0`, preserving both reviewed histories. The ownership split above describes the pre-integration workstreams; the unified continuation may now edit the merged Builder, Pip and adapter modules needed for the five authorized objectives, with tests and reviewable commits on `feat/dualstate-account-controls`. Shay's separate production frontend stays untouched. This authorization does not permit a production release, PR #7 merge, force-push, weakened security gates or false heavy-validation claims.

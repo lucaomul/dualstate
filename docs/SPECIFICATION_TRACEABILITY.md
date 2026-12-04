@@ -89,3 +89,9 @@ The full product inventory above remains authoritative; no PARTIAL package becom
 GitHub synchronization/provider-neutral extensions, account and organization lifecycle, and Pip task/notification operations remain subsequent batches under the existing ownership map. Historical Batch 03 combined verification does not certify new Batch 04 revisions. Current batch evidence is reported separately after lightweight verification.
 
 Batch 04 lightweight evidence: 149 Vitest tests across 41 files, 45 Chromium journeys, lint, typecheck, production build, existing-image team/static, default/structured runner and SSR smokes all passed. Overall validation remains PENDING. [Results and source provenance](verification/BATCH04_RESULTS.md)
+
+## Batch 05 unified continuation
+
+[Authorized development integration evidence](verification/BATCH05_DEVELOPMENT_INTEGRATION.md) records exact A/B/merge revisions, normal PR #8 merge, recovery tags and green lightweight suites before and after the merge. Heavy combined live workflows remain PENDING — ENVIRONMENT BLOCKED — REQUIRES LARGER RUNNER. This is not a production release.
+
+Task 1 adds native tool calling for all five BYOK wire dialects through human-issued, revision-scoped grants, bounded streaming/arguments/results/rounds, cancellation, private persistent receipts and per-round quotas. [Execution contract](AGENT_TOOLS.md). Provider-specific options, contextual navigation and consent/history UI remain Task 2; the general tool/skill/options acceptance package remains PARTIAL until its remaining criteria are implemented and tested. Live vendor/model validation stays separate.
