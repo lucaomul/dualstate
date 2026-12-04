@@ -1,0 +1,13 @@
+{
+  "scope": "Founder-approved AI Connection & Chat UI Design PDF, separate from the original 25 packages",
+  "requirements": [
+    {"id":"A","area":"AI Connection Hub","state":"PARTIALLY IMPLEMENTED","existing":"Five encrypted BYOK adapters, model discovery, streaming, native tool calling, controls, cancellation and private usage receipts","missing":"Multiple named connections per provider/user, connection testing/status, project provider permissions and organization restrictions","external":"Live account-specific capability and cost evidence"},
+    {"id":"B","area":"Native AI Chat Workspace","state":"PARTIALLY IMPLEMENTED","existing":"Authorized private history, SSE, selected source context, tool receipts, revision-bound proposals, approve/reject, structured errors and cancellation","missing":"Unified session events for reference/test/GitHub/Pip evidence, explicit reasoning-summary availability, attachments and questionnaires"},
+    {"id":"C","area":"Remote MCP Connections","state":"MISSING","missing":"Remote connection/auth lifecycle, discovery, per-tool consent, restricted execution, audit and SSRF controls"},
+    {"id":"D","area":"MCP Apps","state":"MISSING","missing":"Official protocol host contract, sandboxed UI resources, validated origins and permission-gated message exchange separate from previews"},
+    {"id":"E","area":"Teammate Visibility","state":"PARTIALLY IMPLEMENTED","existing":"Project-scoped presence heartbeat, actor/state/path metadata and collaboration authorization","missing":"Explicit visibility modes, controlled read-only mirroring, per-field opt-in and redaction/disconnect coverage"},
+    {"id":"F","area":"Pip Across the Workspace","state":"PARTIALLY IMPLEMENTED","existing":"Evidence-linked findings, conflict/impact explanations, candidate summaries and approval-gated suggested fixes","missing":"AI-session evidence integration, alternative implementation comparison and frontend-consumable event crosswalk"}
+  ],
+  "externalValidation": "Live vendors and official remote MCP endpoints remain unverified. Heavy interactive runtime validation is PENDING — REQUIRES LARGER RUNNER.",
+  "frontendOwnership": "Shay owns final interface design. Existing reference UI is for functional verification."
+}

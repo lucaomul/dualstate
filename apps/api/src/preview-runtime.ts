@@ -18,7 +18,7 @@ const vite: PreviewRuntimeAdapter = {
     if (!result.success) return undefined;
     const tools = { ...result.data.dependencies, ...result.data.devDependencies };
     if (!Object.hasOwn(tools, 'vite')) return undefined;
-    return { runtime: 'vite', status: 'worker_unavailable', framework: Object.hasOwn(tools, 'react') ? 'React + Vite' : 'Vite',
+    return { runtime: 'vite', status: 'worker_unavailable', framework: Object.hasOwn(tools, 'svelte') ? 'Svelte + Vite' : Object.hasOwn(tools, 'vue') ? 'Vue + Vite' : Object.hasOwn(tools, 'react') ? 'React + Vite' : 'Vite',
       lockfile };
   },
 };

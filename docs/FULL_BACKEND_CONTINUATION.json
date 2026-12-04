@@ -1,0 +1,140 @@
+{
+  "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE \u2014 CONTINUE ENGINEERING",
+  "repository": "lucaomul/dualstate",
+  "branch": "feat/dualstate-account-controls",
+  "latestPushedCommit": "3190c3070a2bb3675cec2a52439533b91caf70bb",
+  "commitSemantics": "Exact verified implementation head. This handoff is committed in a documentation-only successor; resolve that SHA with git log -1 --format=%H -- docs/FULL_BACKEND_CONTINUATION.json. Application code is unchanged in the successor.",
+  "priorCheckpoint": "7c89f798a9a1ba544094792459121b0d7e61a454",
+  "sprintCommits": [
+    "9021b99e9487c6d2a78612ad82fca7a8b4ec2b07",
+    "3190c3070a2bb3675cec2a52439533b91caf70bb"
+  ],
+  "implemented": [
+    "Separate opt-in source-bearing Pip task-result export with task/project/revision bindings, current reader access, signed collection/account/project/limit/expiry-bound restart-safe cursors",
+    "Allowlisted diagnostic fields, whole-field credential omission with explicit disclosures, malformed-data rejection and UTF-8 field/page byte bounds",
+    "Metadata export compatibility and read-only state regression checks",
+    "Separate approved AI Workspace expansion crosswalk in docs/AI_WORKSPACE_EXPANSION.json"
+  ],
+  "filesChanged": [
+    "apps/api/src/account-routes.ts",
+    "apps/api/src/companion-export.ts",
+    "apps/api/src/companion.test.ts",
+    "apps/api/src/companion.ts",
+    "docs/ACCOUNT_CONTROLS.md",
+    "docs/AI_WORKSPACE_EXPANSION.json",
+    "docs/FUNCTIONAL_COMPLETION.json"
+  ],
+  "tests": {
+    "fullVitest": {
+      "passed": 215,
+      "files": 52,
+      "scope": "Source export implementation before final UTF-8 refinement"
+    },
+    "focusedAccountAndCompanion": 35,
+    "finalCompanion": 23,
+    "chromium": {
+      "passed": 1,
+      "suite": "tests/account-controls.spec.ts"
+    },
+    "lint": "PASSED",
+    "typecheck": "PASSED",
+    "productionBuild": "PASSED",
+    "isolated": "PENDING \u2014 REQUIRES LARGER RUNNER; no image builds attempted",
+    "evidence": "/tmp/take-* logs in /workspace/takeover execution"
+  },
+  "functionalChecklist": {
+    "file": "docs/FUNCTIONAL_COMPLETION.json",
+    "total": 25,
+    "COMPLETE": 13,
+    "PARTIAL": 12,
+    "NOT_IMPLEMENTED": 0,
+    "note": "Portability/erasure coordination implemented against retained-data contract; live hosted erasure remains external"
+  },
+  "nextConcreteTask": {
+    "objective": "Close interrupted proposal application recovery before extending runtime or AI expansion",
+    "files": [
+      "apps/api/src/workspace.ts",
+      "apps/api/src/builder-changes.ts",
+      "apps/api/src/team-builder.test.ts",
+      "apps/api/src/builder-application-journal.test.ts"
+    ],
+    "acceptance": [
+      "Reproduce restart after a durable prepared receipt but before the state ref advances, including partial tracked checkout and rename",
+      "Provide explicit authorized recovery bound to actor/state/proposal/base and exact candidate, without silently discarding unrelated edits",
+      "Validate persisted receipts and candidate ancestry, corruption and missing objects before recovery; repeat requests must be idempotent",
+      "Test interrupted recovery, revocation, stale head, foreign proposal, unrelated dirty paths, case-only/chained renames and stable preservation",
+      "Then finish protected candidate cleanup and historical artifact replay against original acceptance criteria"
+    ]
+  },
+  "outstandingImplementation": [
+    "Complete remaining account/organization suspension/reactivation lifecycle; retained-data portability is implemented",
+    "Candidate cleanup with approved/stable protection",
+    "Artifact replay/retention completion",
+    "Proposal rename/interruption recovery",
+    "Supported language/profile discovery gaps",
+    "External notification delivery outbox/adapters",
+    "Remaining quotas/trial policy only with approved business rules",
+    "Cross-host fencing/recovery contracts and genuine external infrastructure tests"
+  ],
+  "limitations": [
+    "Organization export scans at most 20 own records; after access loss a page may be empty with a valid continuation; follow next until null",
+    "Organization roots preserve existing 90-day retention; export does not purge shared data",
+    "Review record keys identify current report/kind/array position, not a fabricated durable event ID; inherited notes may repeat across report contexts; replaced/deleted decisions are unavailable",
+    "All pages are live keyset views, not frozen snapshots; every page recomputes current access",
+    "Secret omission uses recognized patterns and cannot guarantee detection of arbitrary secrets",
+    "Source results expose only retained live results; purged/overwritten data is unavailable",
+    "Source pages return 413 if aggregate items exceed 256 KiB; retry with a smaller bound page limit",
+    "Detailed source field limits and cursor compatibility are documented in ACCOUNT_CONTROLS.md"
+  ],
+  "externalVerification": [
+    "PENDING \u2014 REQUIRES LARGER RUNNER: combined interactive React/Vue/Svelte/simultaneous gVisor workflows; use docs/LOCAL_VERIFICATION_LUCA_SHAY.md",
+    "Live Supabase identity erasure and hosted auth unverified; controlled transports only",
+    "Live GitHub/BYOK/Vercel/Stripe staging, production operations and actual cross-host failover remain unverified"
+  ],
+  "prohibitions": [
+    "No deployment",
+    "No PR7 merge",
+    "No force push",
+    "No Shay repository edits",
+    "No oversized Docker rebuild"
+  ],
+  "portabilityAudit": {
+    "completePackage": true,
+    "implementedCollections": [
+      "Profile/memberships/preferences summary with existing limits",
+      "Authorized project discovery",
+      "Private conversation discovery and retained transcripts/attempt/tool metadata",
+      "Retained provider usage/receipts",
+      "Pip task metadata/history/preferences",
+      "Personal memory notes and audit",
+      "Personal finding dispositions and acknowledgment/dismissal audit",
+      "Durable Builder application evidence and retained attempt journal",
+      "Own current-authorized project discussion/direct user messages",
+      "Own current-authorized organization-channel posts",
+      "Own current-authorized integration notes and retained review decisions",
+      "Opt-in source-bearing Pip task detail/analysis with omission policy and byte bounds"
+    ],
+    "missingAcceptance": [],
+    "externalOnly": [
+      "Live Supabase upstream erasure acknowledgment and hosted identity round trips",
+      "Legacy closures require external trusted mapping reconciliation; provider subjects cannot be recovered from closed-identity hashes",
+      "Browser drafts are client-local, not held on the backend"
+    ]
+  },
+  "workingTree": "Clean after documentation successor is committed and pushed; resolve actual remote HEAD",
+  "approvedExpansion": {
+    "file": "docs/AI_WORKSPACE_EXPANSION.json",
+    "state": "INCOMPLETE",
+    "partial": [
+      "A connection hub",
+      "B native chat",
+      "E teammate visibility",
+      "F Pip integration"
+    ],
+    "missing": [
+      "C remote MCP connections",
+      "D MCP Apps"
+    ],
+    "external": "Actual provider, remote MCP, hosted identity, Stripe, GitHub and Vercel validation pending"
+  }
+}

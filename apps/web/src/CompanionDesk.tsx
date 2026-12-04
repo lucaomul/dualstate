@@ -6,6 +6,8 @@ import type { Project, SourceFile } from '../../../packages/shared/src/index';
 import { href } from './navigation';
 import { MemoryNotebook } from './CompanionMemory';
 import { api } from './api';
+import {TaskNotifications,TaskOperations} from './CompanionOperations';
+import type {CompanionTaskCatalog} from '../../../packages/shared/src/companion';
 
 export const briefingKey = (project: string, actor: string) => ['pip-briefing', project, actor];
 export function CompanionDesk({
@@ -16,6 +18,7 @@ export function CompanionDesk({
   go,
   activity,
   state,
+  candidate,
   quiet,
   tasks,
 }: {
@@ -26,6 +29,7 @@ export function CompanionDesk({
   go: (action: PipAction) => void;
   activity: () => void;
   state?: string;
+  candidate?: { report: string; revision: string };
   quiet: boolean;
   tasks: PipTask[];
 }) {
@@ -34,6 +38,8 @@ export function CompanionDesk({
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const [voice, setVoice] = useState(false);
+  const [scope,setScope]=useState('');
+  useEffect(()=>setScope(''),[project.id]);
   const client = useQueryClient();
   const url = '/projects/' + project.id + '/pip',
     key = briefingKey(project.id, actor);
@@ -49,6 +55,10 @@ export function CompanionDesk({
     enabled: open && canEdit,
     refetchInterval: open && canEdit ? 5000 : false,
   });
+  const catalog=useQuery({queryKey:['pip-task-catalog',project.id,actor],queryFn:()=>api<CompanionTaskCatalog>(url+'/task-catalog'),enabled:open&&canEdit,refetchInterval:open&&canEdit?5000:false});
+  const scoped=scope?{team:scope}:{};
+  const scopeReady=!scope||!!catalog.data?.teams.some(team=>team.id===scope);
+  const schedulable=(kind:string)=>scopeReady&&catalog.data?.tasks.some(task=>task.kind===kind&&task.canSchedule);
   const mentions = useQuery({
     queryKey: ['mentions', project.id, actor],
     enabled: open && signed,
@@ -156,6 +166,13 @@ export function CompanionDesk({
                   <button onClick={activity}>Inspect project activity</button>
                 </>
               )}
+              {data.scheduled?.map(job => (
+                <article key={job.id} className="pip-finding">
+                  <strong>Scheduled result</strong><small>{job.detail}</small>
+                  {job.report && <button onClick={() => go({ kind: 'report', report: job.report! })}>Open scheduled candidate</button>}
+                  <button disabled={busy} onClick={() => void act(() => api(url + '/jobs/' + job.id + '/acknowledge', 'PUT'))}>Mark scheduled result read</button>
+                </article>
+              ))}
               {(data.activity.length > 0 || data.events.length > 0) && (
                 <button
                   disabled={busy}
@@ -166,6 +183,7 @@ export function CompanionDesk({
               )}
               <details>
                 <summary>Briefing notifications</summary>
+                <TaskNotifications url={url} actor={actor} busy={busy} act={act}/>
                 <form
                   className="form"
                   key={data.policy.start + ':' + data.policy.end}
@@ -280,6 +298,9 @@ export function CompanionDesk({
             <details>
               <summary>Scheduled analysis</summary>
               <div className="stack">
+                {catalog.error&&<p role="alert">{catalog.error.message}</p>}
+                <label>Task authorization scope<select value={scope} onChange={event=>setScope(event.target.value)}><option value="">Current project access</option>{catalog.data?.teams.map(team=><option key={team.id} value={team.id}>{team.name}</option>)}{!scopeReady&&<option value={scope}>Selected team no longer authorized</option>}</select></label>
+                <small>Team-scoped tasks require this team’s current membership and contributor grant at execution time. Results remain private to you.</small>
                 {target && (
                   <form
                     className="form"
@@ -287,7 +308,7 @@ export function CompanionDesk({
                       e.preventDefault();
                       const delaySeconds = Number(new FormData(e.currentTarget).get('delay'));
                       void act(() =>
-                        api(url + '/jobs', 'POST', { state: target.id, revision: target.head, delaySeconds }),
+                        api(url + '/jobs', 'POST', { state: target.id, revision: target.head, delaySeconds,...scoped }),
                       );
                     }}
                   >
@@ -312,17 +333,39 @@ export function CompanionDesk({
                       </select>
                     </label>
                     <small>Checks revision {target.head.slice(0, 12)} while the service is online.</small>
-                    <button disabled={busy}>Schedule analysis</button>
+                    <button disabled={busy||!schedulable('analysis')}>Schedule analysis</button>
                   </form>
                 )}
+                {candidate && <form className="form" key={candidate.revision} onSubmit={event => {
+                  event.preventDefault();
+                  const delaySeconds = Number(new FormData(event.currentTarget).get('delay'));
+                  const button = (event.nativeEvent as SubmitEvent).submitter;
+                  const mode = button instanceof HTMLButtonElement && ['review','recurring'].includes(button.value) ? 'candidate-review' : 'candidate-check';
+                  const recurrence = button instanceof HTMLButtonElement && button.value === 'recurring'
+                    ? { occurrences: 3, intervalSeconds: 300 } : undefined;
+                  void act(() => api(url + '/jobs/' + mode, 'POST', { ...candidate, delaySeconds, recurrence,...scoped }));
+                }}>
+                  <label>Queue isolated candidate checks
+                    <select name="delay">
+                      <option value={0}>As soon as available</option>
+                      <option value={300}>In five minutes</option>
+                      <option value={3600}>In one hour</option>
+                    </select>
+                  </label>
+                  <small>Candidate revision {candidate.revision.slice(0, 12)}</small>
+                  <button disabled={busy||!schedulable('candidate_check')}>Schedule candidate checks</button>
+                  <button disabled={busy||!schedulable('candidate_review')} value="review">Schedule review summary</button>
+                  <button disabled={busy||!schedulable('candidate_review')} value="recurring">Schedule three reviews five minutes apart</button>
+                </form>}
                 {!jobs.error &&
                   jobs.data?.map((job) => (
                     <article key={job.id} className="pip-finding">
                       <strong>
-                        {job.status} · {project.states.find((x) => x.id === job.state)?.name ?? 'Development state'}
+                        {job.status} · {job.kind === 'candidate_review' ? 'Candidate review summary' : job.report ? 'Candidate check request' : project.states.find((x) => x.id === job.state)?.name ?? 'Development state'}
                       </strong>
                       <code>{job.revision.slice(0, 12)}</code>
-                      <small>{job.detail}</small>
+                      <small>{job.series && `Review ${job.occurrence} of ${job.occurrences} · `}{job.detail}</small>
+                      {job.report && <button onClick={() => go({ kind: 'report', report: job.report! })}>Open candidate and checks</button>}
                       {job.analysis?.map((d, i) => (
                         <div key={i}>
                           <code>
@@ -338,9 +381,15 @@ export function CompanionDesk({
                           )}
                         </div>
                       ))}
-                      {['queued', 'running'].includes(job.status) && (
+                      <TaskOperations job={job} url={url} actor={actor} busy={busy} act={act}/>
+                      {['queued', 'paused'].includes(job.status) && (!job.series||job.seriesStatus!=='paused') && (
+                        <button disabled={busy} onClick={() => void act(() => api(url + '/jobs/' + job.id, 'PATCH', { paused: job.status === 'queued' }))}>
+                          {job.status === 'queued' ? 'Pause task' : 'Resume task'}
+                        </button>
+                      )}
+                      {['queued', 'running', 'paused'].includes(job.status) && (
                         <button disabled={busy} onClick={() => void act(() => api(url + '/jobs/' + job.id, 'DELETE'))}>
-                          Cancel scheduled analysis
+                          {job.kind === 'candidate_review' ? 'Cancel scheduled review' : job.report ? 'Cancel scheduled candidate checks' : 'Cancel scheduled analysis'}
                         </button>
                       )}
                     </article>

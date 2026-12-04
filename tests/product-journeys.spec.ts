@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test as baseTest } from '@playwright/test';
@@ -31,7 +31,12 @@ test('first-run home keeps creation, import and invitation paths clear at phone 
   await expect(page.getByRole('heading', { name: 'Know what changes before you merge.' })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  // The landing page has no embedded documents. Keep the whole-page scan on this page.
+  expect(page.frames()).toHaveLength(1);
+  const results = await new AxeBuilder({ page })
+    .setLegacyMode()
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
   expect(results.violations).toEqual([]);
 
   await page.getByRole('button', { name: 'Import repository' }).click();
@@ -129,4 +134,47 @@ test('the ZIP source flow creates a project with the archived path intact', asyn
   const response = await page.request.get('/api/projects/' + id + '/states/stable/file?path=src%2Freadme.txt');
   expect(response.ok()).toBe(true);
   expect((await response.json()).content).toBe('Archived source');
+});
+
+test('the review inbox tracks maintainer feedback, stale inputs and integrated history', async ({ page }) => {
+  const p = await project(page.request, 'Review queue');
+  const base = '/api/projects/' + p.id;
+  const stateResponse = await page.request.post(base + '/states', {data:{name:'Queue state',owner:'Developer'}});
+  expect(stateResponse.ok()).toBe(true);
+  const state = await stateResponse.json();
+  async function save(revision: string, value: number) {
+    const res = await page.request.put(base + '/states/' + state.id + '/file',
+      {data:{path:'example.ts', content:'export const value = ' + value + ';', revision}});
+    expect(res.ok()).toBe(true);
+    return (await res.json()).revision;
+  }
+  async function proposal() {
+    const res = await page.request.post(base + '/integrations', {data:{states:[state.id]}});
+    expect(res.ok()).toBe(true);
+    return res.json();
+  }
+  const firstHead = await save(state.head, 1);
+  const first = await proposal();
+  expect((await page.request.post(base + '/integrations/' + first.id + '/review',
+    {data:{candidate:first.candidate,decision:'needs_changes'}})).ok()).toBe(true);
+  await page.goto('/#home?project=' + p.id);
+  const inbox = page.getByRole('region',{name:'Integration review queue'});
+  await expect(inbox.getByText('Maintainer requested changes')).toBeVisible();
+  await expect(inbox.getByText('Isolated checks unavailable')).toBeVisible();
+  const captures = process.env.DUALSTATE_REVIEW_SCREENSHOTS;
+  if (captures) {
+    await mkdir(captures, {recursive:true});
+    await page.screenshot({path:join(captures,'review-inbox.png'), animations:'disabled'});
+  }
+  await save(firstHead, 2);
+  const second = await proposal();
+  expect((await page.request.post(base + '/integrations/' + second.id + '/approve',{data:{candidate:second.candidate}})).ok()).toBe(true);
+  await page.reload();
+  await expect(inbox.getByText('Inputs changed · prepare a fresh candidate')).toBeVisible();
+  await inbox.getByRole('button',{name:'Integrated history'}).click();
+  await expect(inbox.getByText('Integrated into local stable')).toBeVisible();
+  await expect(inbox.getByText('Isolated checks unavailable')).toHaveCount(0);
+  await expect(inbox.getByText('Candidate ' + second.candidate.slice(0,8))).toBeVisible();
+  await inbox.getByRole('button',{name:'Open review',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(second.id));
 });

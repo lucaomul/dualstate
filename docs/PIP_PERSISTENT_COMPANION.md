@@ -51,6 +51,32 @@ Use the usual bearer header and same-origin project requests. Shared types are i
 
 ## Boundaries for evaluation
 
-Voice is off by default. Only a browser voice reporting local synthesis is eligible. Availability depends on installed system voices. The approved starter head poses remain in use. Full-body movement, recurring schedules, external push/email delivery, automatic preference inference and unattended paid AI repairs remain open. No private notebook is automatically sent to a provider. The reference client is independent of Shay's frontend.
+Voice is off by default. Only a browser voice reporting local synthesis is eligible. Availability depends on installed system voices. The approved starter head poses remain in use. Full-body movement, external push/email delivery, automatic preference inference and unattended paid AI repairs remain open. No private notebook is automatically sent to a provider. The reference client is independent of Shay's frontend.
 
 Run `npm test` and `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npm run test:e2e` with the production bundle built first. The two-user browser acceptance uses real authenticated HTTP sessions, Git and compiler analysis. Its generated replacement comes from a controlled provider stream. Live provider sign-off requires a staging account.
+
+## Schedule an isolated candidate check
+
+With a configured runner, open an unapproved, current integration candidate, then **Pip → Briefing & memory → Scheduled analysis**. Choose when to enqueue its checks. The schedule records the exact report, revision, runner image and authorizing session. At dispatch, Pip rechecks membership and candidate freshness. The check queue records a durable dispatch receipt so a restarted Pip job cannot enqueue a second run. The job reports the request and links to the candidate. Only the runner can record a check outcome.
+
+`POST /api/projects/:project/pip/jobs/candidate-check` accepts `{report, revision, delaySeconds}` from a current project contributor. `GET …/pip/jobs` includes the optional `kind: "candidate_check"`, `report`, and `checkId`. The existing list and cancellation operations remain scoped to the scheduling user. After dispatch, cancel pending isolated execution from Integration Sandbox.
+
+## Batch 02 scheduled review and recovery
+
+Pip can schedule a read-only candidate review summary against a frozen revision. It records the actual review, discussion and isolated-check status observed at execution. It does not enqueue a check or change Git. A changed candidate or revoked grant blocks the task.
+
+Pending jobs can be paused, resumed or cancelled by their owner. Review, analysis and candidate-check schedules accept a scoped `requestKey` for retries. Execution transitions and history are committed together, and resumed check dispatches keep the same receipt. Timeouts, temporary worker unavailability and queue pressure use bounded backoff. An interrupted writer is recovered through the existing single-writer restart path.
+
+Completed results enter the private project briefing when the owner opens it outside quiet hours. Availability and acknowledgment are persisted separately. Completion also writes a scoped workspace invalidation for connected clients. Delivery is in-app and the API remains subject to current project access. Batch 05 adds bounded recurring review management and private delivery preferences below; external delivery remains open.
+
+## Batch 05 task operations
+
+The trusted `GET …/pip/task-catalog` lists only analysis, isolated candidate-check dispatch, and read-only candidate review. It reports current scheduling permission, runner availability and eligible teams. No model or repository text can register a task. Analysis/checks are one-shot; review series have 2–8 occurrences, at least 60 seconds apart, with the entire horizon inside the original session grant. Downtime schedules the next occurrence after completion rather than replaying missed intervals.
+
+All three scheduling routes accept an optional `team` ID. That scope requires a current seat, actual membership and a contributor/maintainer grant through that specific team at scheduling and execution. Another project grant cannot rescue a revoked selected-team grant. Results and controls remain private to the scheduling account; team scope is an additional authorization restriction, not a shared inbox. Team-bound authority fields fail closed on older workers. Existing project-only grants remain compatible.
+
+`POST …/pip/jobs/series/:series` accepts `{revision, action: "pause" | "resume" | "cancel", confirm: true}`. Pause lets an already running occurrence finish and pauses its successor. Cancellation stops pending/active work and prevents successors. Resume rechecks original authorization; single-occurrence controls cannot bypass a paused series. `POST …/pip/jobs/:job/retry` accepts `{revision, confirm: true}` for failed/cancelled work below three total attempts, obtains fresh same-owner/same-team authorization and revalidates the current source/candidate. Retry cannot revive a cancelled series, widen scope or reuse a stale revision. Temporary failures still use bounded automatic backoff. Shutdown/revocation interrupts waiting even when an underlying read is uncooperative; late results cannot become success evidence.
+
+`GET/PUT …/pip/notifications` reads or replaces the caller's private per-project `{version, enabledKinds}`. Updates use compare-and-swap; duplicate/unknown kinds are rejected. Muted results remain in task history and become inbox-eligible if re-enabled within retention. Quiet hours and snooze continue to take precedence. These preferences stop notifications, not execution. Account export includes bounded preference records and local erasure removes them. Histories retain at most 100 transitions per task, with existing 30-day terminal-task cleanup; active work sorts first in the latest-50 list.
+
+The reference companion provides a scope selector, result preferences, task history, explicit retries and remaining-series controls. External push/email delivery, distributed scheduling and unattended paid AI repairs remain open. No task can approve, publish, mutate source or access provider credentials.

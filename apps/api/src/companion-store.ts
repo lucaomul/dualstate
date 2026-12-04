@@ -1,3 +1,4 @@
+import { CompanionNotifications } from './companion-notifications.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { InputError } from './git.ts';
@@ -20,6 +21,7 @@ const credential =
   /-----BEGIN [\w ]*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|ds_|sk-(?:proj-)?|AIza)[\w-]{15,}|\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+|\b(?:bearer\s+|(?:api[_ -]?key|password|secret|access[_ -]?token)\s*[:=]\s*)\S+/i;
 export class CompanionStore {
   readonly db: DatabaseSync;
+  readonly notifications:CompanionNotifications;
   private now: () => number;
   constructor(file: string, now = Date.now) {
     this.now = now;
@@ -39,7 +41,21 @@ export class CompanionStore {
       CREATE TABLE IF NOT EXISTS dirty(project TEXT PRIMARY KEY, due INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS dirty_due ON dirty(due);
     `);
+    this.notifications=new CompanionNotifications(this.db);
     this.clean();
+  }
+  eraseAccount(owner: string) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare("DELETE FROM memories WHERE scope='personal' AND space=?").run(owner);
+      this.db.prepare("DELETE FROM memory_history WHERE scope='personal' AND space=?").run(owner);
+      this.db.prepare('DELETE FROM inbox WHERE actor=?').run(owner);
+      this.notifications.erase(owner);
+      this.db.prepare('DELETE FROM companion_series_control WHERE owner=?').run(owner);
+      this.db.prepare('DELETE FROM job_history WHERE job IN (SELECT id FROM companion_jobs WHERE owner=?)').run(owner);
+      this.db.prepare('DELETE FROM companion_jobs WHERE owner=?').run(owner);
+      this.db.exec('COMMIT');
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
   }
   clean() {
     this.db.prepare('DELETE FROM memory_history WHERE at<?').run(this.now() - 30 * day);

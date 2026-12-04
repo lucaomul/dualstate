@@ -38,3 +38,14 @@ Run `node scripts/benchmark-forecast.mjs` with Node 24 and Git. The fixture crea
 | 4 | 1039.3 | 76.4, 38.7, 65.0 |
 
 Measured on the shared cloud development machine with other verification processes running. Samples exclude network transport, browser rendering and isolated repository tests.
+
+## Project review inbox reads
+
+On this Linux workspace with Node v24.22.3, the benchmark read eight open summaries from indexed, file-backed SQLite. One in four seeded reports was locally integrated. Each synthetic report had a 4 KiB note. The table reports 100 warm reads per position after five warm-ups. Browser rendering, authorization, HTTP latency, cold filesystem access and concurrent writers were outside this measurement. Run `node scripts/benchmark-review-queue.mjs` to repeat.
+
+| Reports | Page position | p50 ms | p95 ms |
+| ---: | --- | ---: | ---: |
+| 1,000 | first | 0.136 | 0.500 |
+| 1,000 | middle | 0.138 | 0.442 |
+| 10,000 | first | 0.237 | 0.346 |
+| 10,000 | middle | 0.164 | 0.293 |

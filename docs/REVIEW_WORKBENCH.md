@@ -72,3 +72,26 @@ To regenerate these screenshots after building the reference client, run the foc
 ```bash
 DUALSTATE_REVIEW_SCREENSHOTS=docs/screenshots/review PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/review-workbench.spec.ts --workers=1
 ```
+
+## Project review inbox
+
+Home opens the project's pending reviews. Switch to **Integrated history** for human-approved candidates that advanced the local stable branch. Each row opens the original report, including older reports outside the integration selector's recent list. Pending reviews can show a changed input revision, conflict, maintainer request for changes, or compiler diagnostics. Open the report for current check results, approval gates and GitHub publication.
+
+`GET /api/projects/:project/review-queue` requires project reader access. Query parameters are `view=open|integrated`, `limit=1..30` (default 8) and an optional `before` cursor. Use `next` from the previous page. The cursor is a project-scoped report ID. Ordering by creation is stable when a new candidate arrives or a previously open candidate moves to the integrated view. Refresh the first page to see new items.
+
+Each item contains report ID, stable base, candidate revision (nullable), state IDs and revisions, conflict count, whether a maintainer requested changes on that candidate, and compiler diagnostic count (nullable). The reference client compares the recorded revisions with the project's latest loaded Git heads to label stale inputs. The result is a read-only summary. All review, check, publication and integration actions keep their existing server-side revision and permission checks.
+
+[Desktop inbox with a real maintainer decision](screenshots/review/review-inbox.png) · [Measured SQLite read latency](PERFORMANCE_BASELINE.md#project-review-inbox-reads)
+
+
+Pending rows also include `validation` for the currently configured isolated-runner profile. Only a run for that row's exact candidate revision is eligible. The field distinguishes unavailable checks, no candidate, a run that has yet to be requested, and each actual worker status. Integrated history links to the original Passport for approval-time evidence. GitHub checks remain in the publication view.
+
+## From a comparison to a combined candidate
+
+Contributors can build a combined candidate directly from **Compare states**, including when arriving from Feature State Radar. The request keeps the comparison order and the two displayed commit IDs, along with the loaded stable revision. The existing forecast endpoint checks all three revisions under the project mutation guard and reuses an identical forecast. Open the returned report in Integration Sandbox to review its actual Git conflicts or inspect the combined preview and checks. Stable advancement still requires authorized human approval.
+
+## Compare running applications
+
+Choose **Preview compared applications** to open both development snapshots at the commits shown in the comparison. Start one or both isolated browsers when configured. Building a combined candidate from this view uses the pinned input revisions. If a state advances, close and reopen the paired preview to review its new head. The existing forecast gate rejects stale inputs.
+
+In the original report, compare the combined candidate with the report's frozen stable or either frozen input. The output stays tied to that report even as current worktrees change. The interactive worker allows two active sessions per instance, so stop unused sessions before opening another comparison.

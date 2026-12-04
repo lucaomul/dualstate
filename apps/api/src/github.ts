@@ -1,3 +1,5 @@
+import {readPublicationEvidence} from './publication-evidence.ts';
+import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
@@ -70,7 +72,7 @@ export class GitHubApp {
     catch { throw new InputError('GitHub returned an unexpected response.', 502); }
   }
 
-  private async credential(repo?: number, permissions: { contents: 'read' | 'write'; pull_requests?: 'read' | 'write' } = { contents: 'read' }) {
+  private async credential(repo?: number, permissions: { contents: 'read' | 'write'; pull_requests?: 'read' | 'write'; checks?:'read' } = { contents: 'read' }) {
     const result = await this.json('/app/installations/' + this.installationId + '/access_tokens', this.assertion(),
       z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{20,300}$/) }),
       { permissions, ...(repo === undefined ? {} : { repository_ids: [repo] }) });
@@ -98,8 +100,7 @@ export class GitHubApp {
     return { id, url, credential, name: repo.full_name };
   }
 
-  async publicationStatus(id: number, base: string, publication: GitHubPublication): Promise<GitHubPublicationStatus> {
-    const token = await this.credential(id, { contents: 'read', pull_requests: 'read' });
+  private async verifyPublication(id:number,base:string,publication:GitHubPublication,token:string) {
     const repo = await this.repository(id, token);
     const item = await this.json('/repos/' + repo.full_name + '/pulls/' + publication.number, token, pullRequestStatus);
     if (item.number !== publication.number || item.head.sha !== publication.revision ||
@@ -107,10 +108,21 @@ export class GitHubApp {
         item.base.ref !== base || item.base.repo?.id !== id) {
       throw new InputError('The GitHub pull request no longer matches the published candidate.', 409);
     }
+    return {repo,item};
+  }
+  async publicationStatus(id:number,base:string,publication:GitHubPublication):Promise<GitHubPublicationStatus> {
+    const token=await this.credential(id,{contents:'read',pull_requests:'read'});
+    const {repo,item}=await this.verifyPublication(id,base,publication,token);
     return {
       ...publication, url: 'https://github.com/' + repo.full_name + '/pull/' + item.number,
       state: item.merged_at ? 'merged' : item.state, observedAt: new Date().toISOString(),
     };
+  }
+
+  async publicationEvidence(id:number,base:string,publication:GitHubPublication,kind:PublicationEvidenceKind,page:number) {
+    const token=await this.credential(id,{contents:'read',pull_requests:'read',...(kind==='checks'?{checks:'read' as const}:{})});
+    const {repo}=await this.verifyPublication(id,base,publication,token);
+    return readPublicationEvidence((path,schema)=>this.json(path,token,schema),repo.full_name,publication.number,publication.revision,kind,page);
   }
 
   async branches(id: number, page: number) {
@@ -129,19 +141,22 @@ export class GitHubApp {
     return this.credential(id, { contents: 'write' });
   }
 
-  async openPullRequest(repo: { id: number; name: string }, base: string, branch: string, revision: string, authorize?:()=>void) {
+  async openPullRequest(repo: { id: number; name: string }, base: string, branch: string, revision: string, body: string, authorize?:()=>void) {
     const token = await this.credential(repo.id, { contents: 'read', pull_requests: 'write' });
     const path = '/repos/' + repo.name + '/pulls';
     const query = new URLSearchParams({ state: 'all', head: repo.name.split('/')[0] + ':' + branch, base, per_page: '10' });
-    const existing = await this.json(path + '?' + query, token, z.array(pullRequest).max(10));
-    const prior = existing.find(item => item.head.sha === revision);
+    const existing = await this.json(path + '?' + query, token, z.array(pullRequestStatus).max(10));
+    const matches = (item: z.infer<typeof pullRequestStatus>) => item.head.sha === revision &&
+      item.head.ref === branch && item.head.repo?.id === repo.id &&
+      item.base.ref === base && item.base.repo?.id === repo.id;
+    const prior = existing.find(matches);
     if (!prior && existing.length) throw new InputError('GitHub already has a pull request for a different revision of this review branch.', 409);
     authorize?.();
-    const item = prior ?? await this.json(path, token, pullRequest, {
+    const item = prior ?? await this.json(path, token, pullRequestStatus, {
       head: branch, base, title: 'DualState integration ' + revision.slice(0, 8),
-      body: 'Approved DualState candidate commit: ' + revision + '. GitHub checks and review rules apply.',
+      body,
     });
-    if (item.head.sha !== revision) throw new InputError('GitHub reported a different pull request revision.', 409);
+    if (!matches(item)) throw new InputError('GitHub reported a different pull request revision or repository.', 409);
     return { number: item.number, url: 'https://github.com/' + repo.name + '/pull/' + item.number,
       state: item.merged_at ? 'merged' as const : item.state };
   }

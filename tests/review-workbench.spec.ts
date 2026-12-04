@@ -77,7 +77,7 @@ test('a contributor forecasts two Git states and a reader opens a historical pre
     expect((await (await page.request.get(origin + '/api' + base, { headers })).json()).stable).toBe(project.stable);
   } finally {
     await guest.close();
-    await page.close();
+    await page.context().close();
     await app.close();
     await rm(root, { recursive: true, force: true });
   }
@@ -201,7 +201,8 @@ test('hosted account uses PKCE for email and maps a controlled password session 
     expect(logout).toBe(2);
     expect(await page.evaluate(() => sessionStorage.getItem('dualstate-token'))).toBe('');
   } finally {
-    await page.close();
+    // The two tabs and context request client share the fixture server's connections.
+    await page.context().close();
     await api.close();
     await rm(root, { recursive: true, force: true });
   }
@@ -265,7 +266,7 @@ test('two named developers exchange private revision-linked messages and another
     expect(response.status()).toBe(404);
   } finally {
     await guest.close();
-    await page.close();
+    await page.context().close();
     await app.close();
     await rm(root, { recursive: true, force: true });
   }
@@ -323,7 +324,7 @@ test('a teammate replies in a team channel, then loses access to the open thread
     await expect(review.getByLabel('Opening message')).toBeVisible();
   } finally {
     await guest.close();
-    await page.close();
+    await page.context().close();
     await app.close();
     await rm(root, { recursive: true, force: true });
   }

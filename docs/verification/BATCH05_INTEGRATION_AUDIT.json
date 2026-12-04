@@ -1,0 +1,45 @@
+{
+  "A": "72733125b72a7939ea664f01b48bbb770b023413",
+  "B": "e5af173b0897d1577c0298bb0843db67ca3bf4fd",
+  "target": {
+    "name": "feat/dualstate-account-controls",
+    "commit": {
+      "sha": "72733125b72a7939ea664f01b48bbb770b023413",
+      "url": "https://api.github.com/repos/lucaomul/dualstate/commits/72733125b72a7939ea664f01b48bbb770b023413"
+    },
+    "protected": false
+  },
+  "rulesets": [],
+  "merge": "86448a2d626e30e8db6781bf651eb502dcd5abf0",
+  "tree": "760462408566655ae95e1f3557e927e6b58c74e8",
+  "ci": {
+    "72733125b72a7939ea664f01b48bbb770b023413": [
+      {
+        "id": 144992661458,
+        "name": "verify",
+        "conclusion": "success",
+        "status": "completed"
+      },
+      {
+        "id": 144992633959,
+        "name": "verify",
+        "conclusion": "success",
+        "status": "completed"
+      }
+    ],
+    "e5af173b0897d1577c0298bb0843db67ca3bf4fd": [
+      {
+        "id": 144952727348,
+        "name": "verify",
+        "conclusion": "success",
+        "status": "completed"
+      },
+      {
+        "id": 144952704425,
+        "name": "verify",
+        "conclusion": "success",
+        "status": "completed"
+      }
+    ]
+  }
+}

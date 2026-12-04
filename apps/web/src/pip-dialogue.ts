@@ -8,6 +8,7 @@ const catalog: Record<PipRule, { expression: PipExpression; cooldown: number; te
   conflict: { expression: 'warning', cooldown: 60_000, templates: ['Git found unresolved conflicts. Open the integration report for details.'] },
   check: { expression: 'concerned', cooldown: 60_000, templates: ['The isolated check failed. The report shows the stage.'] },
   approval: { expression: 'focused', cooldown: 60_000, templates: ['Time for a human review.'] },
+  peer_review: { expression: 'concerned', cooldown: 60_000, templates: ['The candidate is waiting on the peer-review policy.'] },
   stale: { expression: 'focused', cooldown: 60_000, templates: ['Those revisions moved. Time for a fresh candidate.'] },
   integrated: { expression: 'proud', cooldown: 60_000, templates: ['Integration complete. Teamwork looks good on you.', 'Stable advanced with approval. Nice work.'] },
   static: { expression: 'warning', cooldown: 60_000, templates: ['The candidate has new static diagnostics.'] },
@@ -26,7 +27,7 @@ export function pipDialogue(finding: PipFinding, personality: boolean) {
     cooldown: entry.cooldown, text: !personality || finding.severity === 'blocker' ? finding.conclusion : text };
 }
 
-const safetyPriority: Partial<Record<PipRule, number>> = { conflict: 0, intent: 1, static: 1, check: 2, checks_required: 3, approval: 4 };
+const safetyPriority: Partial<Record<PipRule, number>> = { conflict: 0, intent: 1, static: 1, check: 2, checks_required: 3, peer_review: 4, approval: 4 };
 export function selectPipIssue(findings: PipFinding[]) {
   const visible = findings.filter(finding => finding.disposition !== 'dismissed');
   return visible.filter(finding => finding.severity === 'blocker')
@@ -64,7 +65,7 @@ export function commandFindings(command: PipCommand, findings: PipFinding[], rep
     case 'blockers': return integration.filter(finding => finding.severity === 'blocker');
     case 'conflicts': return integration.filter(finding => finding.rule === 'conflict');
     case 'checks': return integration.filter(finding => ['check', 'static', 'checks_required'].includes(finding.rule));
-    case 'reviews': return integration.filter(finding => finding.rule === 'approval' || finding.rule === 'stale');
+    case 'reviews': return integration.filter(finding => finding.rule === 'approval' || finding.rule === 'peer_review' || finding.rule === 'stale');
     case 'overlap': return relevant.filter(finding => ['symbol', 'overlap', 'dependency', 'task'].includes(finding.rule));
     case 'problems': return relevant;
     default: return [];

@@ -1,3 +1,4 @@
+import {PublicationEvidencePanel, SharedPublicationPanel} from './PublicationEvidence';
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useState } from 'react';
 import { GitBranch, RefreshCw } from 'lucide-react';
@@ -80,8 +81,8 @@ export function GitHubImport({ imported }: { imported: (project: Project) => Pro
   </section>;
 }
 
-export function GitHubProject({ project, owner, changed, open, theme }: {
-  project: Project; owner: string; theme: string; changed: () => Promise<unknown>; open: (state: State) => void;
+export function GitHubProject({ project, owner, changed, open, theme, accessBlocked }: {
+  project: Project; owner: string; theme: string; changed: () => Promise<unknown>; open: (state: State) => void; accessBlocked?: boolean;
 }) {
   const url = '/projects/' + project.id + '/github';
   const [comparison, setComparison] = useState<GitHubComparison>();
@@ -90,7 +91,7 @@ export function GitHubProject({ project, owner, changed, open, theme }: {
   const [disconnect, setDisconnect] = useState(false);
   const [file, setFile] = useState('');
   const fileDiff = useQuery({ queryKey: ['github-file', url, comparison?.stable, comparison?.revision, file],
-    enabled: Boolean(comparison && file), retry: false,
+    enabled: Boolean(comparison && file && !accessBlocked), retry: false,
     queryFn: () => api<{ left: string | null; right: string | null }>(url + '/file?' + new URLSearchParams({
       stable: comparison!.stable, fetched: comparison!.revision, path: file,
     })),
@@ -102,10 +103,15 @@ export function GitHubProject({ project, owner, changed, open, theme }: {
     finally { setBusy(''); }
   }
   return <section className="panel github-panel">
-    <header><h2>GitHub synchronization</h2><span className="badge">Read access</span></header>
+    <header><h2>GitHub synchronization</h2><span className="badge">{accessBlocked ? 'Access blocked' : 'Read access'}</span></header>
     <p className="muted">Fetch the latest commit on <code>{project.origin?.branch}</code> and compare it with local stable. Open a separate state to inspect the upstream source.</p>
     <div className="actions">
-      <button disabled={!!busy} onClick={() => void act('Fetching from GitHub…', async () => {
+      {accessBlocked && <button disabled={!!busy} onClick={() => void act('Verifying GitHub repository access…', async () => {
+        await api(url + '/revalidate-access', 'POST');
+        setComparison(undefined);
+        await changed();
+      })}>Revalidate repository access</button>}
+      <button disabled={!!busy || accessBlocked} onClick={() => void act('Fetching from GitHub…', async () => {
         setComparison(undefined); setFile(''); setComparison(await api<GitHubComparison>(url + '/fetch', 'POST'));
       })}><RefreshCw size={15} /> Fetch and compare</button>
       <button disabled={!!busy} aria-expanded={disconnect} onClick={() => setDisconnect(!disconnect)}>Disconnect</button>
@@ -118,7 +124,7 @@ export function GitHubProject({ project, owner, changed, open, theme }: {
     </div>}
     {busy && <p role="status">{busy}</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
-    {comparison && <div className="stack">
+    {comparison && !accessBlocked && <div className="stack">
       <p>Local stable <code>{comparison.stable.slice(0, 8)}</code> · Fetched <code>{comparison.revision.slice(0, 8)}</code></p>
       <p className="muted">{comparison.previous !== comparison.revision ? 'The remote commit changed since the last fetch.' : 'The remote commit matches the last recorded revision.'} {comparison.changes.length
         ? comparison.changes.length === 1 ? 'One file differs from local stable.' : comparison.changes.length + ' files differ from local stable.'
@@ -167,6 +173,7 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
   const [observed, setObserved] = useState<GitHubPublicationStatus>();
   const recorded = integration.publication ?? pendingPublication;
   const endpoint = '/projects/' + project.id + '/github/integrations/' + integration.id;
+  const shared='/projects/'+project.id+'/integrations/'+integration.id+'/shared-publication-evidence';
   if (recorded) return <section className="resolution-review" aria-label="GitHub publication">
     <h3>GitHub pull request</h3>
     <p>{observed ? 'GitHub status' : 'Recorded status'} · {observed?.state ?? recorded.state} · <code>{recorded.revision.slice(0, 8)}</code></p>
@@ -179,6 +186,8 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
           .catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));
       }}>{busy ? 'Checking GitHub status…' : 'Refresh GitHub status'}</button>}
     </div>
+    <SharedPublicationPanel path={shared}/>
+    {admin && project.github && <PublicationEvidencePanel key={endpoint+recorded.revision} endpoint={endpoint} revision={recorded.revision} shared={shared}/>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </section>;
   if (!project.github || !admin || !integration.approved || !integration.candidate) return null;
@@ -201,7 +210,7 @@ export function GitHubPublish({ project, integration, admin, publish, changed }:
           setPendingPublication(result); await changed();
         }).catch((failure: Error) => setError(failure.message)).finally(() => setBusy(false));
       }}>
-      <p>GitHub will receive commit <code>{revision.slice(0, 8)}</code> on a new review branch. GitHub’s checks, reviews and branch protection apply.</p>
+      <p>GitHub will receive commit <code>{revision.slice(0, 8)}</code> on a new review branch. The PR body includes source revisions and approval-time check status. GitHub’s checks, reviews and branch protection apply.</p>
     </ConfirmDialog>}
   </section>;
 }

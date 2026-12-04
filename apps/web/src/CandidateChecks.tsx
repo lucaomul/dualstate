@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from './api';
+import type { CheckArtifact, CheckArtifactReference } from '../../../packages/shared/src/check-artifact';
 import { CheckCircle2, CircleAlert, FlaskConical, Hourglass } from 'lucide-react';
 import type { CandidateCheckOutcome, CandidateCheckStatus } from '../../../packages/shared/src/index';
 
@@ -13,9 +17,10 @@ const outcomeText: Record<CandidateCheckOutcome, string> = {
 };
 
 const stages = [['dependency_install', 'Offline dependencies'], ['typecheck', 'Type check'], ['build', 'Build'], ['test', 'Tests']] as const;
+const stageStatus = { passed: 'Passed', failed: 'Failed', skipped: 'Not reached', unknown: 'Unavailable' };
 
-export function CandidateChecks({ data, loading, error, disabled, cancelDisabled, run, cancel, state = false }: {
-  data?: CandidateCheckStatus; loading: boolean; error?: string; disabled: boolean; cancelDisabled: boolean; run: () => void; cancel: () => void; state?: boolean;
+export function CandidateChecks({ data, loading, error, disabled, cancelDisabled, run, cancel, artifactBase, state = false }: {
+  data?: CandidateCheckStatus; loading: boolean; error?: string; disabled: boolean; cancelDisabled: boolean; run: () => void; cancel: () => void; artifactBase?: string; state?: boolean;
 }) {
   const check = data?.check;
   const ongoing = check?.status === 'queued' || check?.status === 'running';
@@ -48,13 +53,46 @@ export function CandidateChecks({ data, loading, error, disabled, cancelDisabled
           </button>}
       </div>}
       {check?.outcome && <details className="check-stages"><summary>Check stages</summary><ul className="file-list">
-        {stages.map(([id, label], index) => <li key={id}>{label} · {check.outcome === 'passed' || (failureStage >= 0 && index < failureStage)
-          ? 'Passed' : failureStage === index ? 'Failed' : failureStage >= 0 ? 'Not reached' : 'Unavailable'}</li>)}
-      </ul></details>}
+        {stages.map(([id, label], index) => {
+          const observed = check.evidence?.stages.find(stage => stage.id === id);
+          const status = observed ? stageStatus[observed.status] : check.outcome === 'passed' || (failureStage >= 0 && index < failureStage)
+            ? 'Passed' : failureStage === index ? 'Failed' : failureStage >= 0 ? 'Not reached' : 'Unavailable';
+          return <li key={id}>{label} · {status}</li>;
+        })}
+      </ul>{check.evidence && <>
+        {check.evidence.sandboxMs !== null && <p>Isolated execution · {(check.evidence.sandboxMs / 1000).toFixed(2)} s</p>}
+        {check.evidence.archiveSha256 && <p>Source archive SHA-256 <code>{check.evidence.archiveSha256}</code></p>}
+      </>}</details>}
+      {artifactBase && check?.evidence?.artifact &&
+        <TestEvidence key={check.id} path={artifactBase + '/' + check.id} reference={check.evidence.artifact} />}
       {data.configured && data.runnerLastSeen && <small>Last runner activity <time dateTime={data.runnerLastSeen}>
         {new Date(data.runnerLastSeen).toLocaleTimeString()}</time></small>}
       {check && <small>Checked revision <code>{check.revision.slice(0, 8)}</code>{check.finishedAt &&
         <> · <time dateTime={check.finishedAt}>{new Date(check.finishedAt).toLocaleString()}</time>{check.startedAt && <> · {Math.ceil((Date.parse(check.finishedAt) - Date.parse(check.startedAt)) / 1_000)} s after lease</>}</>}</small>}
     </>}
   </section>;
+}
+
+function TestEvidence({ path, reference }: { path: string; reference: CheckArtifactReference }) {
+  const [open, setOpen] = useState(false);
+  const query = useQuery({ queryKey: ['check-artifact', path, reference.sha256], enabled: open, retry: false,
+    queryFn: () => api<CheckArtifact>(path) });
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Individual test evidence</summary>
+    {open && <>
+      <p>{reference.counts.passed} passed · {reference.counts.failed} failed · {reference.counts.skipped} skipped
+        {!reference.complete && ' · Partial report'}</p>
+      {query.isPending && <p role="status">Loading test evidence…</p>}
+      {query.error && <p role="alert">{query.error.message}</p>}
+      {query.data && <>
+        <ul className="file-list">{query.data.tests.map((test, index) => <li key={index}>
+          <strong>{test.status}</strong> · {[...(test.suites ?? []), test.name].join(' › ')} · <code>{test.file}:{test.line}</code> · {test.durationMs} ms
+          {test.error && <pre className="patch">{test.error}</pre>}
+        </li>)}</ul>
+        {query.data.output && <details><summary>Bounded test output</summary><pre className="patch">{query.data.output}</pre></details>}
+        {query.data.diagnostics && <details><summary>Bounded command diagnostics</summary><pre className="patch">{query.data.diagnostics}</pre></details>}
+        <small>Evidence SHA-256 <code>{reference.sha256}</code></small>
+      </>}
+    </>}
+  </details>;
 }

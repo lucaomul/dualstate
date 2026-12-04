@@ -24,7 +24,7 @@ Readers can inspect granted projects. Contributors can propose and edit changes,
 
 ## Monitoring and request limits
 
-**Settings → Workspace operations** shows catalog counts, free disk space, pending checks, last runner activity, and server errors since startup. An administrator can also poll `GET /api/operations`. Public `GET /api/health` is a liveness probe. Put readiness and disk alerts in your deployment monitoring.
+**Settings → Workspace operations** shows catalog counts, free disk space, pending checks, last runner activity, and server errors since startup. An administrator can also poll `GET /api/operations`. Public `GET /api/health` is a liveness probe. Public `GET /api/ready` returns 200 with `ready` or 503 with `not_ready`. It checks local storage, the workspace database and the shutdown state. Set `DUALSTATE_READINESS_MIN_FREE_BYTES` to enforce the deployment's minimum free disk threshold. The optional `DUALSTATE_READINESS_RUNNER_MAX_AGE_MS` threshold requires recent check-runner contact and a configured runner. Enable it when your deployment deliberately gates API traffic on check availability. Use admin-only `GET /api/operations/readiness` for reasons and observed disk space. These probes are inputs to your monitoring, not a substitute for staging failover and restore tests.
 
 The API limits requests to 600 per source IP per minute by default and sends `Retry-After` on 429. Set `DUALSTATE_REQUESTS_PER_MINUTE` to fit the deployment. The API uses the socket peer IP by default, so traffic behind one proxy shares that budget. Use trusted ingress controls for per-client and per-tenant limits. Set a filesystem quota on the data volume if capacity must be enforced.
 
@@ -37,3 +37,43 @@ Collaboration runs inside the existing API. Keep the whole data directory in the
 Treat project invitations as private credentials. An owner creates them under Settings, and a collaborator redeems them through Home. Revoke a pending code if it is shared with the wrong person. Remove the project grant or rotate the issued member credential to revoke access after redemption.
 
 Static HTML previews require no runtime service. In Code Studio, the Tests view can use the same configured runner as Integration. Candidate approval continues to consult the exact candidate's validation record.
+
+## Multiple serving instances and one workspace writer
+
+An API process with `DUALSTATE_WORKSPACE_WRITER` set to a fixed HTTP(S) origin runs as a stateless edge. Set `DUALSTATE_HOST` and `DUALSTATE_PORT` to configure the listener. Route all edges to the same trusted writer. Use TLS outside loopback and restrict direct writer access to trusted networks. Run the filesystem and SQLite workspace at the writer only. Edges stream requests, browser events and downloads while the writer performs authorization, Git mutations, lease reconciliation and durable state storage. The existing workspace lock still rejects a second writer.
+
+On a writer outage edges return 502. Reconnect after the writer restarts on the same local volume. Runners retain the existing bounded lease timeout and retry count. Their last heartbeat is stored across API restarts. This topology does not provide active-active Git writers, external durable event replay or automatic cross-host failover.
+
+## Workspace event replay
+
+The single writer stores scoped invalidations in `events.sqlite`. Both serving edges forward `Last-Event-ID` to the writer. Replay rechecks current authorization and returns only invalidations that the subscriber can still read. These events refresh snapshots and never replay Git mutations. The queue retains up to 10,000 events for seven days and admits at most 24 subscribers per process. A cursor outside the replay window of 512 events triggers a snapshot reset. The operations endpoint reports retained events and subscribers.
+
+Compose restarts the writer on process failure. The SQLite write lock stays held for the life of a writer and the OS releases it on exit. This requires a volume with reliable SQLite locking. Moving the writer to another host still requires storage fencing, routing coordination, and a deployment recovery drill.
+
+## Writer epoch activation on a fenced volume
+
+For writer relocation, first have the infrastructure operator hard-fence the old host from the data volume. Confirm the storage control plane has revoked access. Attach the volume exclusively to the replacement host. DualState's local SQLite lock cannot prove this across a partition. An epoch activation does not replace that storage fence.
+
+With DualState stopped on the attached volume, activate the next epoch:
+
+```sh
+npm run writer -- activate /srv/dualstate/data 0 1
+```
+
+Use zero only on a volume that has never been activated. Subsequent activations require the recorded epoch and a higher epoch. Start the writer with `DUALSTATE_WRITER_EPOCH` set to the activated value. Reusing an old deployment configuration or omitting the epoch cannot start a writer on an activated volume. The local exclusive lock remains held throughout the writer's lifetime and also blocks backup and activation while the API owns the volume. Active epoch is visible in the administrator operations endpoint. A packaged image can use `node /app/api/writer-cli.js` with the same arguments.
+
+Restore of a fenced backup preserves the recorded epoch but disarms the restored writer. Activate the restore at an epoch higher than both the backup's recorded epoch and the last deployment's epoch before routing traffic. The operator must obtain the last deployment epoch from outside the backup. A legacy unfenced backup can still start in legacy mode and should be activated before joining a fenced deployment.
+
+For cross-host operation, supply `DUALSTATE_WRITER_CREDENTIAL` to the activation command and only to the replacement writer. Generate a fresh random 32-byte value encoded as lowercase hex in the deployment secret store. The volume records a digest and a time-stamped promotion receipt. After credential binding, subsequent promotions require an unused credential. Keep prior deployments away from new credentials and hard-fence their storage and routing before promotion. Before routing staging traffic, exercise replacement after forced termination, reject the old epoch and credential, and compare the last committed revision and event cursor from both edges.
+
+Event IDs are numeric within an event ledger. The API also returns `X-Dualstate-Event-Lineage`, which the reference client sends with its saved cursor on reconnect. A same-volume restart preserves this value. A restore issues a new lineage, so a client with an old or legacy cursor reloads its snapshot even when the sequence numbers overlap. Stream replay uses the current authenticated project grants.
+
+A writer boot publishes a recovery checkpoint. Reconnecting clients refresh their authorized views even when the prior writer stopped after committing a change and before recording its invalidation. The ledger retains at most 10,000 sequence positions and sweeps entries older than seven days. The runner's result receipt and retained invalidation ID let a result retry recover delivery without a duplicate retained event. Clients reconnect or refresh when lag exceeds replay capacity.
+
+Run `npm run build -w @dualstate/api` followed by `node scripts/smoke-writer-recovery.mjs` to exercise local process replacement. The drill kills a fixture writer with a committed revision, observes an outage at the same serving edge, activates a higher epoch, and verifies that the old epoch and a stale edit cannot return. Run the backup API tests to verify that a relocated restore preserves the exact candidate and rejects an old runner lease and revoked project member.
+
+Before exposing a restored backup, reconcile memberships and rotate credentials whose revocation may postdate the snapshot. A passing copy-integrity check cannot establish that the restored authorization data is newer than the incident.
+
+Restore stages the copy under a private sibling directory on the destination filesystem. The destination appears only after integrity checks, worktree relocation, lease retirement, heartbeat reset and writer disarm. Restore commands sharing a parent directory serialize. A forced process termination can leave a private `.dualstate-restore-*` staging directory. Confirm all restore commands have stopped before removing abandoned staging data. Keep the parent directory under operator control.
+
+Scrape `GET /api/operations` with an administrator credential over the private management route. `writer` reports epoch mode and credential binding. `workspaceEvents` reports subscriber count, replay lag in sequence positions, resets, suppressed duplicates and delivery failures. `runnerQueue` reports oldest queued age, expired leases, retained retry counts, infrastructure errors and archive concurrency. `liveSandbox` reports active sessions, capacity denials, broker connection failures and cleanup failures. Stream and live-sandbox counters reset on writer restart. Public `/api/health` and `/api/ready` return only status.

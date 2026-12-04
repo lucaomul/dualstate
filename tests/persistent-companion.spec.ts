@@ -167,6 +167,10 @@ test('quiet hours, scoped memories and a scheduled check can be managed from a n
     await page.goto(origin + '/#coordinator?project=' + project.id);
     await page.getByText('Briefing & memory', { exact: true }).click();
     await page.getByText('Briefing notifications', { exact: true }).click();
+    await page.getByText('Scheduled result notifications', {exact:true}).click();
+    await page.getByLabel('analysis results', {exact:true}).uncheck();
+    await page.getByRole('button',{name:'Save result notifications'}).click();
+    await expect.poll(async()=> (await (await page.request.get(origin+'/api/projects/'+project.id+'/pip/notifications',{headers})).json()).enabledKinds).toEqual(['candidate_check','candidate_review']);
     await page.getByLabel('Quiet from (UTC hour)').fill('21');
     await page.getByLabel('Until (UTC hour)').fill('8');
     await page.getByRole('button', { name: 'Save quiet hours' }).click();
@@ -184,6 +188,8 @@ test('quiet hours, scoped memories and a scheduled check can be managed from a n
     await page.getByText('Scheduled analysis', { exact: true }).click();
     await page.getByRole('button', { name: 'Schedule analysis' }).click();
     await expect(page.getByText('complete · Review state')).toBeVisible({ timeout: 15000 });
+    await page.getByText('Task execution history', {exact:true}).click();
+    await expect(page.locator('summary').filter({hasText:'Task execution history'}).locator('..').getByText(/· complete$/)).toBeVisible();
     await page.getByText('Pip preferences', { exact: true }).click();
     await page.getByLabel('Text-only companion').check();
     await expect(page.locator('.pip-character')).toHaveCount(0);
@@ -191,6 +197,60 @@ test('quiet hours, scoped memories and a scheduled check can be managed from a n
     await page.getByRole('button', { name: 'Delete note' }).click();
     await expect(page.getByText('No saved notes.')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  } finally {
+    await page.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Pip schedules a revision-bound candidate check and opens the actual queue', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-pip-dispatch-')), token = randomBytes(32).toString('hex');
+  const app = await createApi({ root, token, webRoot: resolve('apps/web/dist'),
+    runner: { token: randomBytes(32).toString('hex'), profile: 'sha256:' + 'b'.repeat(64) } });
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const headers = { authorization: 'Bearer ' + token };
+    async function request(method: string, url: string, data?: object) {
+      const result = await page.request.fetch(origin + '/api' + url, { method, headers, data });
+      expect(result.ok(), await result.text()).toBe(true);
+      return result.json();
+    }
+    const p = await request('POST', '/projects', { name: 'Scheduled integration', files: [{ path: 'note.txt', content: 'Original' }] });
+    const base = '/projects/' + p.id;
+    const state = await request('POST', base + '/states', { name: 'Candidate source', owner: 'Maintainer' });
+    await request('PUT', base + '/states/' + state.id + '/file', { path: 'note.txt', content: 'Candidate', revision: state.head });
+    const report = await request('POST', base + '/integrations', { states: [state.id] });
+    await page.addInitScript(key => sessionStorage.setItem('dualstate-token', key), token);
+    await page.goto(origin + '/#integration?project=' + p.id + '&report=' + report.id);
+    await page.getByRole('button', { name: 'Open Pip' }).click();
+    await page.getByText('Briefing & memory', { exact: true }).click();
+    await page.getByText('Scheduled analysis', { exact: true }).click();
+    await expect(page.getByText('Candidate revision ' + report.candidate.slice(0, 12))).toBeVisible();
+    await page.getByRole('button', { name: 'Schedule candidate checks' }).click();
+    await expect(page.getByText('complete · Candidate check request')).toBeVisible({ timeout: 10000 });
+    const status = await request('GET', base + '/integrations/' + report.id + '/checks');
+    expect(status.check).toMatchObject({ status: 'queued', revision: report.candidate });
+    await page.getByRole('button', { name: 'Schedule review summary' }).click();
+    await expect(page.getByText('complete · Candidate review summary')).toBeVisible({ timeout: 10000 });
+    const notice = page.locator('article').filter({ hasText: 'Scheduled result' }).filter({ hasText: 'checks queued' });
+    await expect(notice).toBeVisible({ timeout: 12000 });
+    await notice.getByRole('button', { name: 'Mark scheduled result read' }).click();
+    await expect(notice).toHaveCount(0);
+    await page.getByRole('button', {name:'Schedule three reviews five minutes apart'}).click();
+    const pending = page.locator('article').filter({hasText:'Review 2 of 3'});
+    await expect(pending).toBeVisible({timeout:12000});
+    await pending.getByRole('button',{name:'Pause task'}).click();
+    await expect(pending).toContainText('paused');
+    await pending.getByRole('button',{name:'Pause remaining series'}).click();
+    await expect(pending.getByRole('button',{name:'Resume remaining series'})).toBeVisible();
+    await pending.getByRole('button',{name:'Resume remaining series'}).click();
+    await expect(pending).toContainText('queued');
+    await pending.getByRole('button',{name:'Cancel remaining series'}).click();
+    await expect(pending).toContainText('cancelled');
+    await expect(pending.getByRole('button',{name:'Retry this revision'})).toHaveCount(0);
+    await page.getByRole('button', { name: 'Open candidate and checks' }).first().click();
+    await expect(page.getByRole('region', { name: 'Isolated candidate checks' }).getByText('Queued', { exact: true })).toBeVisible();
   } finally {
     await page.close();
     await app.close();

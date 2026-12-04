@@ -92,6 +92,12 @@ it('fetches real commits into a protected tracking ref, rejects stale selection,
     expect(JSON.stringify(project)).not.toContain(providerCredential);
     const local = await workspace.createState(project.id, 'Local work', 'Editor');
     const latest = await commit('export const version = 2;');
+    const tracking=(await git(join(root,project.id,'git'),'for-each-ref','--format=%(objectname)','refs/dualstate/github')).trim();
+    let boundaries=0;
+    await expect(workspace.fetchGitHub(project.id,url,link,()=>{
+      if(++boundaries===2)throw Error('Installation access changed');
+    })).rejects.toThrow('Installation access changed');
+    expect((await git(join(root,project.id,'git'),'for-each-ref','--format=%(objectname)','refs/dualstate/github')).trim()).toBe(tracking);
     expect(await workspace.fetchGitHub(project.id, url, link)).toMatchObject({
       stable: original, previous: original, revision: latest, commonBase: original, commits: [expect.objectContaining({ revision: latest }), expect.objectContaining({ revision: original })], changes: [{ path: 'index.ts', status: 'M' }],
     });
@@ -128,6 +134,7 @@ it('publishes an approved immutable candidate by creating a new review ref and P
   let trackedHead: string | undefined;
   let trackedRepo = 700;
   let revoked = false;
+  let revokeBeforePush: (() => void) | undefined;
   const { reviewPushArguments } = await import('./git.ts');
   const workspace = new Workspace(root, undefined, async (cwd, _url, branch) => {
     await git(cwd, '-c', 'protocol.file.allow=always', 'fetch', '--depth=1', upstream, 'refs/heads/' + branch + ':refs/heads/main');
@@ -139,12 +146,15 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     expect((await git(upstream, 'rev-parse', 'trunk')).trim()).toBe(before);
     pushed = (await git(upstream, 'rev-parse', branch)).trim();
   });
+  let responseBase = 'trunk';
+  let publishedBody = '';
   const request = vi.fn<typeof fetch>(async (input, config) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/access_tokens')) return Response.json({ token: providerCredential });
     if (url.pathname === '/repositories/700') return Response.json(repo);
     if (url.pathname.endsWith('/git/ref/heads/trunk')) return Response.json({ object: { sha: target } });
     if (url.pathname.endsWith('/git/ref/heads/' + reportBranch)) {
+      revokeBeforePush?.();
       return pushed ? Response.json({ object: { sha: pushed } }) : new Response(null, { status: 404 });
     }
     if (url.pathname === '/repos/example/private-tool/pulls/17') {
@@ -157,7 +167,9 @@ it('publishes an approved immutable candidate by creating a new review ref and P
       if (config?.method === 'GET') return Response.json([]);
       if (rejectPr) return new Response(null, { status: 502 });
       expect(JSON.parse(String(config?.body))).toMatchObject({ head: reportBranch, base: 'trunk' });
-      return Response.json({ number: 17, state: 'open', head: { sha: pushed } });
+      publishedBody = JSON.parse(String(config?.body)).body;
+      return Response.json({ number: 17, state: 'open', head: { sha: pushed, ref: reportBranch, repo: { id: 700 } },
+        base: { ref: responseBase, repo: { id: 700 } } });
     }
     throw new Error('Unexpected request');
   });
@@ -178,6 +190,13 @@ it('publishes an approved immutable candidate by creating a new review ref and P
     await expect(workspace.publishGitHub(project.id, report.id, candidate, app)).rejects.toThrow('approve');
     expect(request).not.toHaveBeenCalled();
     await workspace.approve(project.id, report.id, candidate, { id: 'editor', name: 'Editor' });
+    let active = true;
+    revokeBeforePush = () => { active = false; };
+    await expect(workspace.publishGitHub(project.id, report.id, candidate, app, () => {
+      if (!active) throw new Error('Membership revoked during remote lookup');
+    })).rejects.toThrow('Membership revoked during remote lookup');
+    expect(pushed).toBeUndefined();
+    revokeBeforePush = undefined;
     target = 'f'.repeat(40);
     await expect(workspace.publishGitHub(project.id, report.id, candidate, app)).rejects.toThrow('remote branch has advanced or diverged');
     target = original;
@@ -190,8 +209,17 @@ it('publishes an approved immutable candidate by creating a new review ref and P
       ...reviewPushArguments(upstream, original, reportBranch))).rejects.toThrow('stale info');
     expect((await git(upstream, 'rev-parse', reportBranch)).trim()).toBe(candidate);
     rejectPr = false;
+    responseBase = 'other-base';
+    await expect(workspace.publishGitHub(project.id, report.id, candidate, app)).rejects.toThrow('different pull request revision or repository');
+    expect((await workspace.passport(project.id, report.id)).publication).toBeNull();
+    responseBase = 'trunk';
     const result = await workspace.publishGitHub(project.id, report.id, candidate, app);
     expect(result).toMatchObject({ number: 17, state: 'open', revision: candidate, url: 'https://github.com/example/private-tool/pull/17' });
+    expect(publishedBody).toContain(candidate);
+    expect(publishedBody).toContain(original);
+    expect(publishedBody).toContain(report.states[0].head);
+    expect(publishedBody).toContain('No isolated check result for this revision was recorded at approval.');
+    expect(publishedBody).not.toContain(providerCredential);
     const calls = request.mock.calls.length;
     expect(await workspace.publishGitHub(project.id, report.id, candidate, app)).toEqual(result);
     expect(request).toHaveBeenCalledTimes(calls);
@@ -225,21 +253,39 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
   const url = 'https://github.com/example/private-tool.git';
   let linked: Awaited<ReturnType<Workspace['importGit']>>;
   let unlinked: Awaited<ReturnType<Workspace['create']>>;
+  let sibling: Awaited<ReturnType<Workspace['importGit']>>;
   try {
     await git(upstream, 'init', '--initial-branch=trunk');
     await git(upstream, 'commit', '--allow-empty', '-m', 'Initial source');
     linked = await local.importGit('Linked fixture', url, 'trunk', { installation: 200, repository: 700, credential: providerCredential });
+    sibling = await local.importGit('Sibling', url, 'trunk', { installation: 200, repository: 701, credential: providerCredential });
     unlinked = await local.create('Unlinked fixture', []);
   } finally { local.close(); }
   const webhookSecret = 'test-fixture-webhook-secret-dualstate';
-  const api = await createApi({ root, token: admin, github: new GitHubApp('100', 200, pem), githubWebhookSecret: webhookSecret });
+  let allowed = false, remoteCalls = 0, onRepositoryRead: (() => Promise<unknown>) | undefined;
+  const app = new GitHubApp('100', 200, pem, async input => {
+    remoteCalls++;
+    const path = new URL(String(input)).pathname;
+    if (!allowed) return Response.json({}, { status: 403 });
+    if (path.endsWith('/access_tokens')) return Response.json({ token: providerCredential });
+    await onRepositoryRead?.();
+    return Response.json(repo);
+  });
+  const api = await createApi({ root, token: admin, github: app, githubWebhookSecret: webhookSecret });
   try {
     const original = { ref: 'refs/heads/trunk', after: 'a'.repeat(40), deleted: false, repository: { id: 700 }, installation: { id: 200 } };
-    function deliver(payload: object, delivery = randomUUID(), signedBody?: string) {
+    const catalog=async(credential=admin)=>(await api.inject({url:'/api/projects/'+linked.id+'/integration-capabilities?role=maintainer&connections=github',headers:{authorization:'Bearer '+credential}})).json();
+    const initialCatalog=await catalog();
+    expect(initialCatalog.adapters[0].operations.find((o:{id:string})=>o.id==='fetch').available).toBe(true);
+    expect(initialCatalog.adapters[0].operations.find((o:{id:string})=>o.id==='publish_candidate').available).toBe(false);
+    const member=(await api.inject({method:'POST',url:'/api/projects/'+linked.id+'/members',headers,payload:{name:'Reader',role:'reader'}})).json();
+    expect((await catalog(member.token)).adapters[0].operations.every((o:{available:boolean})=>!o.available)).toBe(true);
+
+    function deliver(payload: object, delivery = randomUUID(), signedBody?: string, kind = 'push') {
       const body = JSON.stringify(payload, null, 2);
       const signature = createHmac('sha256', webhookSecret).update(signedBody ?? body).digest('hex');
       return api.inject({ method: 'POST', url: '/api/github/webhooks', payload: body, headers: {
-        'content-type': 'application/json', 'x-github-delivery': delivery, 'x-github-event': 'push', 'x-hub-signature-256': 'sha256=' + signature,
+        'content-type': 'application/json', 'x-github-delivery': delivery, 'x-github-event': kind, 'x-hub-signature-256': 'sha256=' + signature,
       } });
     }
     const project = async (id: string) => (await api.inject({ url: '/api/projects/' + id, headers })).json();
@@ -255,6 +301,40 @@ it('verifies raw webhook signatures, scopes push notifications, and deduplicates
     expect((await project(linked.id)).githubUpdate.revision).toBe(original.after);
     expect((await project(linked.id)).stable).toBe(linked.stable);
     expect((await project(unlinked.id)).githubUpdate).toBeUndefined();
+    expect((await deliver({...original,deleted:true,after:'0'.repeat(40)})).statusCode).toBe(204);
+    expect((await project(linked.id)).githubUpdate.deleted).toBe(true);
+    expect((await project(linked.id)).stable).toBe(linked.stable);
+    expect((await deliver(original)).statusCode).toBe(204);
+    expect((await project(linked.id)).githubUpdate.deleted).toBeUndefined();
+
+    const changed = { action: 'removed', installation: { id: 200 }, repositories_removed: [{ id: 700 }] };
+    const revokedDelivery = randomUUID(), endpoint = '/api/projects/' + linked.id + '/github';
+    const capabilities = async (id: string) => (await api.inject({ url: '/api/projects/' + id + '/github/capabilities', headers })).json();
+    expect((await deliver(changed, randomUUID(), JSON.stringify(changed), 'installation_repositories')).statusCode).toBe(401);
+    expect((await capabilities(linked.id)).accessBlocked).toBeUndefined();
+    expect((await deliver(changed, revokedDelivery, undefined, 'installation_repositories')).statusCode).toBe(204);
+    expect((await catalog()).adapters[0].operations.every((o:{available:boolean})=>!o.available)).toBe(true);
+    expect((await capabilities(linked.id)).accessBlocked).toBe(true);
+    expect((await capabilities(sibling.id)).accessBlocked).toBeUndefined();
+    expect((await project(linked.id)).githubUpdate).toBeUndefined();
+    expect((await deliver(original)).statusCode).toBe(204);
+    expect((await project(linked.id)).githubUpdate).toBeUndefined();
+    expect((await api.inject({ method: 'POST', url: endpoint + '/fetch', headers })).statusCode).toBe(409);
+    expect(remoteCalls).toBe(0);
+    expect((await api.inject({ method: 'POST', url: endpoint + '/revalidate-access', headers })).statusCode).toBe(403);
+    expect((await capabilities(linked.id)).accessBlocked).toBe(true);
+    allowed = true;
+    expect((await api.inject({ method: 'POST', url: endpoint + '/revalidate-access', headers })).statusCode).toBe(200);
+    expect((await deliver(changed, revokedDelivery, undefined, 'installation_repositories')).statusCode).toBe(204);
+    expect((await capabilities(linked.id)).accessBlocked).toBeUndefined();
+    onRepositoryRead = () => deliver(changed, randomUUID(), undefined, 'installation_repositories');
+    expect((await api.inject({ method: 'POST', url: endpoint + '/revalidate-access', headers })).statusCode).toBe(409);
+    expect((await capabilities(linked.id)).accessBlocked).toBe(true);
+    onRepositoryRead = undefined;
+    expect((await deliver({ action: 'suspend', installation: { id: 200, app_id: 100, account: { id: 4 } } },
+      randomUUID(), undefined, 'installation')).statusCode).toBe(204);
+    expect((await capabilities(sibling.id)).accessBlocked).toBe(true);
+    expect((await project(linked.id)).stable).toBe(linked.stable);
     expect((await api.inject({ method: 'DELETE', url: '/api/projects/' + linked.id + '/github', headers })).statusCode).toBe(200);
     expect((await project(linked.id)).githubUpdate).toBeUndefined();
   } finally { await api.close(); await rm(root, { force: true, recursive: true }); }

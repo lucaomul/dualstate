@@ -11,13 +11,16 @@ import { TeamGallery } from './TeamGallery';
 import { TeamSpace } from './TeamSpace';
 import { Brand, Startup } from './Brand';
 import { ActivityTimeline } from './ActivityTimeline';
+import {ProjectIntentPolicy} from './ProjectIntentPolicy';
 import { CandidateChecks } from './CandidateChecks';
 import { CommandMenu } from './CommandMenu';
 import type { Command } from './CommandMenu';
 import { FileVersions } from './FileVersions';
 import { GitHubImport, GitHubProject, GitHubPublish } from './GitHub';
+import { VercelDeploymentStatus } from './VercelDeploymentStatus';
 import { FolderImport } from './FolderImport';
 import { ConflictReview } from './ConflictReview';
+import { ReviewQueue } from './ReviewQueue';
 import { OperationsPanel } from './OperationsPanel';
 import { JoinProject, ProjectInvitations, roleNames } from './ProjectInvitations';
 import { CatalogWelcome, ProjectLibrary } from './ProjectCatalog';
@@ -37,6 +40,8 @@ const Builder = lazy(() => import('./Builder').then(module=>({default:module.Bui
 const Pip = lazy(() => import('./Pip'));
 const Editor = lazy(() => import('./Editor'));
 const SharedEditor = lazy(() => import('./SharedEditor'));
+const FeatureMap=lazy(()=>import('./FeatureMap'));
+const PersonalAccount=lazy(()=>import('./PersonalAccount'));
 const HostedAccount=lazy(()=>import('./HostedAccount'));
 const ApplicationPreview = lazy(() => import('./ApplicationPreview'));
 const Graph = lazy(() => import('./Graph'));
@@ -69,7 +74,7 @@ function Changes({ changes, open }: { changes: Change[]; open?: (path: string) =
 export function App() {
   const client = useQueryClient();
   const [location, setLocation] = useState(readLocation);
-  const [fixContext,setFixContext]=useState<{room:string;project:string;request:string;path:string;revision:string}>();
+  const [builderContext,setBuilderContext]=useState<{room:string;project:string;request:string;path:string;revision:string;draft?:boolean}>();
   const [pipTarget,setPipTarget]=useState<PipAction['kind']>();
   useEffect(()=>{
     if(!pipTarget)return;
@@ -158,13 +163,13 @@ export function App() {
     : requestedState && !requestedState.archived ? requestedState : liveStates[0];
   const base = project ? '/projects/' + project.id : '';
   const githubCapabilities = useQuery({ queryKey: ['github-capabilities', base, tokenEpoch], enabled: Boolean(project?.github),
-    queryFn: () => api<{canManage:boolean;publish:boolean}>(base + '/github/capabilities') });
+    queryFn: () => api<{canManage:boolean;publish:boolean;accessBlocked?:boolean}>(base + '/github/capabilities') });
   const identity = access.data?.actor.id;
   const presence = useProjectPresence(project?.id, stateId === 'stable' ? undefined : state?.id,
     page === 'Code Studio' ? selectedFile || undefined : undefined, identity, Boolean(location.shared && selectedFile && page === 'Code Studio' && canEdit));
   const integrations = useQuery({
     queryKey: ['integrations', tokenEpoch, project?.id], queryFn: () => api<Integration[]>(base + '/integrations'),
-    enabled: Boolean(project), refetchInterval: 15_000,
+    enabled: Boolean(project && page !== 'Home'), refetchInterval: 15_000,
   });
   const listedReport = integrationId ? integrations.data?.find(row => row.id === integrationId) : integrations.data?.[0];
   const linkedReport = useQuery({
@@ -184,10 +189,15 @@ export function App() {
     enabled: page === 'Integration Sandbox' && Boolean(project && integration?.candidate),
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.check?.status ?? '') ? 1_500 : false,
   });
+  const peerReview = checkStatus.data?.peerReview?.status;
+  const organizationIntents = checkStatus.data?.organizationIntents;
+  const testIntents = checkStatus.data?.testIntents;
   const checksPassed = checkStatus.data?.check?.status === 'passed';
   const canApprove = Boolean(canIntegrate && integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
-    !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') && !stale && (page !== 'Integration Sandbox' ||
-      (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed))));
+    !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') &&
+    !organizationIntents?.files.some(file => file.status === 'changed') &&
+    !testIntents?.results.some(result => result.status !== 'passed') && !stale && (page !== 'Integration Sandbox' ||
+      (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed) && (!peerReview || peerReview === 'ready'))));
   const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
   const quickFiles = useQuery({ queryKey: ['quick-files', tokenEpoch, project?.id, quickBranch, state?.head, project?.stable],
     enabled: quickOpen && Boolean(project), queryFn: () => api<string[]>(stateUrl(project!.id, quickBranch) + '/files'),
@@ -217,6 +227,7 @@ export function App() {
       void client.invalidateQueries({ queryKey: ['projects'] });
       void client.invalidateQueries({ queryKey: ['integrations'] });
       void client.invalidateQueries({ queryKey: ['candidate-checks'] });
+      void client.invalidateQueries({ queryKey: ['github-capabilities'] });
       void client.invalidateQueries({ queryKey: ['timeline'] });
       void client.invalidateQueries({ queryKey: ['impact-notices'] });
       clearTimeout(pipRefresh);
@@ -237,14 +248,21 @@ export function App() {
     navigate({ page: next, project: project?.id, state: stateId || state?.id,
       report: reviewPage && integrationId ? integrationId : undefined });
   }
-  async function fixFinding(finding:PipFinding,discussion=false) {
-    const evidence=finding.evidence.find(e=>e.state && e.revision && e.paths?.length);
-    if(!project || !evidence?.state || !evidence.revision || !evidence.paths?.[0]) throw new Error('Current file evidence is required');
-    const room=await api<{id:string}>('/projects/'+project.id+'/spaces','POST',{
-      kind:discussion?'discussion':'assistant',state:evidence.state,revision:evidence.revision,title:'Pip · '+finding.ruleId,
+  async function startBuilderSession(input: { kind: 'assistant' | 'discussion'; state: string; revision: string; path: string; title: string; request: string; draft?: boolean }) {
+    if (!project) throw new Error('Choose a project first');
+    const { kind, state, revision, path, title, request, draft } = input;
+    const room = await api<{ id: string }>('/projects/' + project.id + '/spaces', 'POST', { kind, state, revision, title });
+    setBuilderContext({ room: room.id, project: project.id, request, path, revision, draft });
+    navigate({ page: 'Builder', project: project.id, state, room: room.id });
+  }
+  async function fixFinding(finding: PipFinding, discussion = false) {
+    const evidence = finding.evidence.find(item => item.state && item.revision && item.paths?.length);
+    if (!evidence?.state || !evidence.revision || !evidence.paths?.[0]) throw new Error('Current file evidence is required');
+    await startBuilderSession({
+      kind: discussion ? 'discussion' : 'assistant', state: evidence.state, revision: evidence.revision,
+      title: 'Pip · ' + finding.ruleId, path: evidence.paths[0],
+      request: (discussion ? 'Can we review this together? ' : '') + finding.conclusion + ' ' + finding.recommendation,
     });
-    setFixContext({room:room.id,project:project.id,request:(discussion?'Can we review this together? ':'')+finding.conclusion+' '+finding.recommendation,path:evidence.paths[0],revision:evidence.revision});
-    go('Builder');
   }
   function openPipAction(action: PipAction) {
     if (!project) return;
@@ -264,7 +282,7 @@ export function App() {
     if (current.page !== page || (current.project && current.project !== project?.id)) return;
     navigate({ ...current, project: project?.id, report });
   }
-  function openFile(id: string, path: string) { navigate({ page: 'Code Studio', project: project?.id, state: id, file: path || undefined }); }
+  function openFile(id: string, path: string, split = false) { navigate({ page: 'Code Studio', project: project?.id, state: id, file: path || undefined, split }); }
   function setStateId(id: string) { navigate({ page, project: project?.id, state: id,
     preview: location.preview, split: location.split, shared: location.shared, testing: id !== 'stable' && location.testing }); }
   function setSelectedFile(path: string) { navigate({ ...location, project: project?.id, state: stateId || state?.id || 'stable', file: path || undefined }); }
@@ -277,6 +295,7 @@ export function App() {
   }
 
   function applyToken(token: string) {
+    sessionStorage.removeItem('dualstate-closure-receipt');
     sessionStorage.setItem('dualstate-token', token);
     setTokenEpoch(value => value + 1);
     client.clear();
@@ -427,17 +446,35 @@ export function App() {
         <Notice error>The linked state is unavailable. Select a development state before editing.</Notice>}
       {page === 'Join project' ? <Panel title="Use a project invitation"><JoinProject signIn={applyToken}
         open={id => navigate({ page: 'Live Workspace', project: id })} /><p className="muted">Already have an access token? <button className="link" onClick={() => go('Settings')}>Open access settings</button></p></Panel>
-      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} open={openFile} initial={fixContext?.project===project.id?fixContext:undefined}/></Suspense>
+      : page === 'Builder' && access.data && project ? <Suspense fallback={<p>Loading conversations…</p>}><Builder key={project.id+access.data.actor.id+(location.room??'')} roomLink={location.room} project={project} access={access.data} theme={theme} open={openFile} initial={builderContext?.project===project.id?builderContext:undefined}/></Suspense>
       : page === 'Team' && access.data ? <div className="stack">
         {project && <TeamGallery key={project.id} project={project} people={presence.error?[]:presence.data??[]}/>}
+        {project && <Suspense fallback={null}><FeatureMap key={project.id+access.data.actor.id} project={project} access={access.data} coordinator={()=>go('Coordinator')} compare={openPipAction} openSource={openFile}
+          startBuilder={({ name, state, revision, path }) => startBuilderSession({
+            kind: 'assistant', state, revision, path, title: 'Feature · ' + name, draft: false,
+            request: 'Help me plan the next change for the ' + name + ' feature using the selected source file.',
+          })}/></Suspense>}
         <TeamSpace key={access.data.actor.id} access={access.data} open={id=>navigate({page:'Live Workspace',project:id})}/>
       </div>
       : page === 'Settings' ? <div className="stack">
+        {sessionStorage.getItem('dualstate-closure-receipt') && <p role="status">{sessionStorage.getItem('dualstate-closure-receipt')}</p>}
         <Panel title="Appearance"><div className="actions"><button aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Executive Monochrome Dark</button><button aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Executive Monochrome Light</button></div></Panel>
         {!hosted && <Panel title="Workspace access"><form className="actions" onSubmit={event => {
           event.preventDefault(); const data = new FormData(event.currentTarget);
           applyToken(String(data.get('token'))); event.currentTarget.reset();
         }}><label>Access token<input name="token" type="password" autoComplete="off" /></label><button>Apply token</button></form></Panel>}
+        {access.data?.membershipEnabled && !access.data.admin && <Suspense fallback={<p>Loading account controls…</p>}>
+          <PersonalAccount key={access.data.actor.id} actor={access.data.actor.id} team={()=>go('Team')} closed={()=>{
+            sessionStorage.removeItem('dualstate-token');
+            sessionStorage.removeItem('dualstate-auth-subject');
+            if(hosted){
+              const prefix='dualstate-auth:'+new URL(hosted.issuer).host;
+              for(const key of Object.keys(sessionStorage)) if(key===prefix||key.startsWith(prefix+'-'))sessionStorage.removeItem(key);
+              localStorage.removeItem(prefix+'-code-verifier');
+            }
+            window.location.reload();
+          }}/>
+        </Suspense>}
         {access.data && <Panel title="Signed-in identity"><p>{access.data.actor.name}{role ? ' · ' + roleNames[role] : access.data.admin ? ' · Owner' : ''}</p></Panel>}
         {access.data?.admin && access.data.membershipEnabled && project &&
           <><Panel title="Invite collaborators"><ProjectInvitations key={project.id} project={project.id} /></Panel>
@@ -460,24 +497,22 @@ export function App() {
           <Panel title="Recent project activity" extra={<button onClick={() => go('Activity')}>View activity</button>}>
             <ActivityTimeline key={project.id} project={project.id} states={project.states} compact />
           </Panel>
-          <Panel title="Open integration reviews">
-            {integrations.isPending && <p className="muted" role="status">Loading integration reports…</p>}
-            {integrations.data && !integrations.data.some(item => !item.approved) && <p className="muted">No pending reviews for {project.name}.</p>}
-            {integrations.error && <Notice error>{integrations.error.message}</Notice>}
-            {integrations.data?.filter(item => !item.approved).slice(0, 3).map(item =>
-              <div className="review-summary" key={item.id}><div>
-                <strong>{item.conflicts.length ? 'Conflicts to resolve' : 'Candidate to review'}</strong>
-                <small>{item.states.map(input => project.states.find(state => state.id === input.id)?.name ?? short(input.head)).join(' · ')}</small>
-              </div><button onClick={() => navigate({ page: item.conflicts.length ? 'Alignment Room' : 'Integration Sandbox',
-                project: project.id, report: item.id })}>Open review</button></div>)}
+          <Panel title="Integration reviews">
+            <ReviewQueue key={project.id + ':' + tokenEpoch} project={project} identity={tokenEpoch}
+              open={(report, conflicts) => navigate({ page: conflicts ? 'Alignment Room' : 'Integration Sandbox', project: project.id, report })}/>
           </Panel>
         </div>}
         {page === 'Project Overview' && project && <div className="stack"><Panel title={project.name} extra={<code>main · {short(project.stable)}</code>}>
           {project.origin && <p>Source <a className="link" href={project.origin.url} target="_blank" rel="noreferrer">{project.origin.url}</a> <code>{project.origin.branch}</code></p>}
-          {project.githubUpdate && <Notice>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</Notice>}
+          {project.githubUpdate && <Notice>{project.githubUpdate.deleted ? <>GitHub reported that the upstream branch was deleted. Local states and stable remain pinned; verify branch access before fetching again.</> : <>GitHub reported a push to <code>{short(project.githubUpdate.revision)}</code>. An administrator can fetch the latest source.</>}</Notice>}
           <div className="actions"><button onClick={() => go('Independent States')}>Manage development states</button><button onClick={() => go('Activity')}>View project activity</button></div>
         </Panel>{project.github && githubCapabilities.data?.canManage && <GitHubProject key={project.id} project={project}
-          owner={access.data?.actor.name ?? "Project member"} theme={theme} changed={refresh} open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}</div>}
+          accessBlocked={githubCapabilities.data.accessBlocked}
+          owner={access.data?.actor.name ?? "Project member"} theme={theme}
+          changed={async () => { await refresh(); await githubCapabilities.refetch(); }}
+          open={state => navigate({ page: 'Code Studio', project: project.id, state: state.id })} />}
+          <VercelDeploymentStatus project={project.id} endpoint={base + '/states/stable'} revision={project.stable} identity={identity} />
+        </div>}
         </div> : page === 'Sources & Imports' && access.data?.admin ? <div className="source-layout">
           <SourceChoices selected={sourceMode} select={showSource} />
           {(sourceMode === 'create' || sourceMode === 'archive') && <Panel title={sourceMode === 'archive' ? 'Import a ZIP archive' : 'Create a project'}>
@@ -557,10 +592,17 @@ export function App() {
           <CommitHistory project={project.id} state={row} />
         </Panel>)}
         {project.states.length > 1 && <Compare key={project.id + ':' + (location.compare ?? '')} project={project} theme={theme}
-          initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined} /> }
+          initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined}
+          building={Boolean(busy)} forecast={canEdit ? inputs => {
+            void action('Building combined preview…', async () => {
+              const result = await api<{ report: string }>(base + '/forecasts', 'POST', { stable: project.stable, states: inputs });
+              await refresh();
+              navigate({ page: 'Integration Sandbox', project: project.id, report: result.report });
+            });
+          } : undefined} /> }
       </div> : page === 'Coordinator' && pipProject && identity ? <Suspense fallback={<Notice>Opening Coordinator…</Notice>}>
         <Pip key={pipProject.id + ':' + identity} project={pipProject} actor={identity} state={state?.id} coordinator
-          signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
+          signed={!!access.data?.membershipEnabled} canEdit={canEdit} canManage={canIntegrate} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
       </Suspense> : page === 'Code Studio' ? <div className="stack">
         <Panel title="Branch">{state?.archived && <p className="muted">Archived state · read-only</p>}<StateSelector project={project} value={stateId === 'stable' ? 'stable' : state?.id ?? 'stable'} select={setStateId} stable /></Panel>
         <Studio key={project.id + ':' + (stateId === 'stable' ? 'stable' : state?.id ?? 'stable')} project={project}
@@ -621,6 +663,15 @@ export function App() {
           extra={<span className="badge">{integration.approved ? 'Integrated' : integration.conflicts.length ? 'Conflicts found' : 'Pending approval'}</span>}>
           <p>Stable <code>{short(integration.stable)}</code> · Candidate <code>{short(integration.candidate ?? undefined)}</code></p>
           <p>State revisions {integration.states.map(row => short(row.head)).join(', ')}</p>
+          {page === 'Integration Sandbox' && integration.candidate && <VercelDeploymentStatus
+            project={project.id} identity={identity} endpoint={base + '/integrations/' + integration.id} revision={integration.candidate} />}
+          {organizationIntents && <details>
+            <summary>Organization Intent Contracts · Policy {organizationIntents.version}</summary>
+            <ul className="file-list">{organizationIntents.files.map(file => <li key={file.path}>
+              <code>{file.path}</code> · {file.status === 'preserved' ? 'Preserved' :
+                file.status === 'changed' ? 'Approval blocked' : 'Absent from stable'}
+            </li>)}</ul>
+          </details>}
           {page === 'Integration Sandbox' && integration.candidate && <details>
             <summary>File preservation requirements ({integration.pathIntents?.length ?? 0})</summary>
             {integration.pathIntents?.map(item => <p key={item.path}><strong>{item.status === 'preserved' ? 'Preserved' : 'Approval blocked'}</strong> · <code>{item.path}</code> · {item.description} · recorded by {item.actor.name}</p>)}
@@ -677,17 +728,18 @@ export function App() {
                 await refresh(); selectReport(result.id);
               });
             }} />}
-          {(page === 'Alignment Room' || !!integration.reviews?.length) && <section className="resolution-review" aria-label="Maintainer review">
+          {(page === 'Alignment Room' || !!peerReview || !!integration.reviews?.length) && <section className="resolution-review" aria-label="Maintainer review">
             <h3>Maintainer review</h3>
             {integration.reviews?.length ? <ul className="file-list">{integration.reviews.map(item =>
               <li key={item.actor.id}><strong>{item.actor.name}</strong> · {item.decision === 'looks_good' ? 'Looks good' : 'Needs changes'} · <code>{short(item.revision)}</code></li>)}</ul>
               : <p className="muted">No maintainer feedback on this candidate yet.</p>}
-            {page === 'Alignment Room' && canIntegrate && integration.candidate && !stale && !integration.approved && <>
+            {(page === 'Alignment Room' || peerReview) && canIntegrate && integration.candidate && !stale && !integration.approved && <>
               <p>Feedback is attached to the candidate revision. Stable integration has a separate approval step.</p>
               <div className="actions">{(['looks_good', 'needs_changes'] as const).map(decision =>
                 <button key={decision} disabled={!!busy} onClick={() => void action('Recording review…', async () => {
                   await api(base + '/integrations/' + integration.id + '/review', 'POST', { candidate: integration.candidate, decision });
                   await refresh();
+                  if (page === 'Integration Sandbox') await checkStatus.refetch();
                 })}>{decision === 'looks_good' ? 'Looks good' : 'Request changes'}</button>)}</div>
             </>}
             {page === 'Alignment Room' && <button className="link" onClick={() => go('Integration Sandbox')}>Open integration <ArrowRight size={14} /></button>}
@@ -695,8 +747,40 @@ export function App() {
           {integration.approval && <p>Approved by <strong>{integration.approval.actor.name}</strong> · <time dateTime={integration.approval.at}>
             {new Date(integration.approval.at).toLocaleString()}</time></p>}
           {integration.previousReport && <button className="link" onClick={() => selectReport(integration.previousReport!)}>Open previous report</button>}
+          {page === 'Integration Sandbox' && integration.candidate && <>
+            <ProjectIntentPolicy base={base} actor={identity??''} write={canIntegrate} changed={async()=>{await checkStatus.refetch();await refresh();}}/>
+            {testIntents?.results.length ? <section className="stack" aria-label="Required test evidence">
+              <strong>Required tests</strong>
+              <ul>{testIntents.results.map(({ requirement, status, scope }, index) => <li key={index}>
+                <code>{requirement.file}</code> · {requirement.kind === 'export' ? 'exports ' : requirement.kind === 'no_dependency' ? 'must not import ' : requirement.kind === 'dependency' ? 'imports ' : requirement.kind === 'suite' ? 'suite ' : ''}{requirement.name} · {status} ({scope})
+              </li>)}</ul>
+            </section> : null}
+            {canIntegrate && !stale && !integration.approved && <details>
+              <summary>Require a named test</summary>
+              <form className="form" onSubmit={event => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const fields = new FormData(form);
+                if (!window.confirm('Require passing evidence for this exact test before approval?')) return;
+                void action('Saving required test…', async () => {
+                  await api(base + '/integrations/' + integration.id + '/test-intents', 'POST', {
+                    candidate: integration.candidate,
+                    requirement: { file: String(fields.get('file')), name: String(fields.get('name')) },
+                    confirm: true,
+                  });
+                  form.reset();
+                  await refresh();
+                  await checkStatus.refetch();
+                });
+              }}>
+                <label>Test file<input name="file" placeholder="tests/example.test.mjs" required maxLength={240} /></label>
+                <label>Exact test name<input name="name" required maxLength={180} /></label>
+                <button>Add required test</button>
+              </form>
+            </details>}
+          </>}
           {page === 'Integration Sandbox' && integration.candidate &&
-            <CandidateChecks data={checkStatus.data} loading={checkStatus.isPending} error={checkStatus.error?.message}
+            <CandidateChecks artifactBase={base + '/integrations/' + integration.id + '/check-artifacts'} data={checkStatus.data} loading={checkStatus.isPending} error={checkStatus.error?.message}
               disabled={Boolean(busy || stale || integration.approved || !canEdit)} cancelDisabled={Boolean(busy || !canEdit)} cancel={() => void action('Cancelling isolated checks…', async () => {
                 await api(checkUrl, 'DELETE');
                 await checkStatus.refetch();
@@ -705,15 +789,36 @@ export function App() {
                 client.setQueryData<CandidateCheckStatus>(checkKey, previous => previous && ({ ...previous, check }));
                 await checkStatus.refetch();
               })} />}
-          {page === 'Alignment Room' ? <>
-            <ul className="notes">{integration.notes.map((item, index) => <li key={index}><time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time><p>{item.actor && <strong>{item.actor.name} · </strong>}{item.text}</p></li>)}</ul>
+          <details open={page === 'Alignment Room' || undefined}>
+            <summary>Review discussion · {integration.notes.length}</summary>
+            {!integration.notes.length && <p>No notes for this review yet.</p>}
+            <ul className="notes">{integration.notes.map((item, index) => <li key={index}>
+              <time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time>
+              {item.revision && <> · <code title={item.revision}>{short(item.revision)}</code></>}
+              {item.report && item.report !== integration.id &&
+                <button className="link" onClick={() => selectReport(item.report!)}>Open original review</button>}
+              <p>{item.actor && <strong>{item.actor.name} · </strong>}{item.text}</p>
+            </li>)}</ul>
             {canEdit && <form className="form" onSubmit={event => {
-              event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form));
-              void action('Saving note…', async () => { await api(base + '/integrations/' + integration.id + '/notes', 'POST', data); await refresh(); form.reset(); });
-            }}><label>Proposed resolution<textarea name="text" required maxLength={2_000} /></label><button disabled={!!busy}>Record resolution</button></form>}
-          </> : <div className="approval-actions">
+              event.preventDefault();
+              const form = event.currentTarget;
+              const text = new FormData(form).get('text');
+              void action('Saving review note…', async () => {
+                await api(base + '/integrations/' + integration.id + '/notes', 'POST',
+                  { text, revision: integration.candidate ?? integration.stable });
+                await refresh();
+                form.reset();
+              });
+            }}>
+              <label>{page === 'Alignment Room' ? 'Proposed resolution' : 'Review note'}<textarea name="text" required maxLength={2_000} /></label>
+              <button disabled={!!busy}>{page === 'Alignment Room' ? 'Record resolution' : 'Post review note'}</button>
+            </form>}
+          </details>
+          {page === 'Integration Sandbox' && <div className="approval-actions">
             {stale && <Notice error>Candidate inputs changed. Build a fresh preview before continuing.</Notice>}
             {!!integration.impact?.diagnostics.length && <Notice error>Resolve the new compiler diagnostics before approving this candidate.</Notice>}
+            {peerReview === 'needs_reviewer' && <Notice>A different active project maintainer must review this candidate before approval.</Notice>}
+            {peerReview === 'changes_requested' && <Notice error>An active maintainer has requested changes. Resolve the feedback before approval.</Notice>}
             <button className="primary" disabled={!!busy || !canApprove} onClick={() => setApprovalId(integration.id)}>
               <CheckCircle2 size={16} /> Approve and update stable
             </button>
@@ -729,6 +834,8 @@ export function App() {
     {pipProject && identity && page !== 'Coordinator' && <Suspense fallback={null}><Pip key={pipProject.id + ':' + identity}
       project={pipProject} actor={identity} state={state?.id}
       report={page === 'Integration Sandbox' || page === 'Alignment Room' ? integration?.id : undefined}
+      candidate={page === 'Integration Sandbox' && canEdit && !checkStatus.error && checkStatus.data?.configured &&
+        !stale && integration?.candidate && !integration.approved ? { report: integration.id, revision: integration.candidate } : undefined}
       coordinator={false} proactive={page === 'Live Workspace' || page === 'Integration Sandbox'} signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} /></Suspense>}
     {quickOpen && <CommandMenu commands={commands} close={() => setQuickOpen(false)} />}
     {approvalId && integration?.id === approvalId && <ConfirmDialog title="Advance stable to this candidate?"
@@ -736,7 +843,7 @@ export function App() {
         setApprovalId('');
         if (!canApprove) return;
         void action('Approving candidate…', async () => {
-          await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate });
+          await api(base + '/integrations/' + integration.id + '/approve', 'POST', { candidate: integration.candidate, testIntentFingerprint: testIntents?.fingerprint });
           await refresh();
           await client.invalidateQueries({ queryKey: ['approvals'] });
         });
@@ -808,10 +915,17 @@ function StateSelector({ project, value, select, stable = false }: { project: Pr
   </select>;
 }
 
-function Compare({ project, theme, initial }: { project: Project; theme: string; initial?: { left: string; right: string; file: string } }) {
+function Compare({ project, theme, initial, forecast, building }: {
+  project: Project; theme: string; initial?: { left: string; right: string; file: string };
+  forecast?: (inputs: {id: string; head: string}[]) => void; building: boolean;
+}) {
   const [left, setLeft] = useState(project.states.find(state => state.id === initial?.left)?.id ?? project.states[0].id);
   const [right, setRight] = useState(project.states.find(state => state.id === initial?.right)?.id ?? project.states[1].id);
   const [file, setFile] = useState(initial?.file ?? '');
+  const [previewPair, setPreviewPair] = useState<{
+    left: { id: string; label: string; revision: string };
+    right: { id: string; label: string; revision: string };
+  }>();
   const [sideBySide, setSideBySide] = useState(() => matchMedia('(min-width: 1000px)').matches);
   const a = project.states.find(state => state.id === left)!;
   const b = project.states.find(state => state.id === right)!;
@@ -820,12 +934,15 @@ function Compare({ project, theme, initial }: { project: Project; theme: string;
   const comparison = useQuery({ queryKey: key, enabled: left !== right, queryFn: () => api<StateComparison>(url), refetchInterval: 12_000 });
   const patch = useQuery({ queryKey: [...key, file], enabled: Boolean(file && left !== right),
     queryFn: () => api<StateComparison>(url + '&path=' + encodeURIComponent(file)) });
+  const previewTargets = previewPair && [previewPair.left, previewPair.right].map(({ id, label, revision }) => ({
+    label, revision, url: stateUrl(project.id, id) + '/checkpoints/' + revision,
+  }));
   return <Panel title="Compare states">
     <div className="actions">
-      <label>First state<select value={left} onChange={event => { setLeft(event.target.value); setFile(''); }}>
+      <label>First state<select value={left} onChange={event => { setLeft(event.target.value); setFile(''); setPreviewPair(undefined); }}>
         {project.states.map(state => <option key={state.id} value={state.id}>{state.name}</option>)}
       </select></label><GitCompare size={18} />
-      <label>Second state<select value={right} onChange={event => { setRight(event.target.value); setFile(''); }}>
+      <label>Second state<select value={right} onChange={event => { setRight(event.target.value); setFile(''); setPreviewPair(undefined); }}>
         {project.states.map(state => <option key={state.id} value={state.id}>{state.name}</option>)}
       </select></label>
     </div>
@@ -840,6 +957,31 @@ function Compare({ project, theme, initial }: { project: Project; theme: string;
           <span>Isolated checks {side.check ?? 'unavailable or not run'}</span>
         </div>)}</div>
       {comparison.data.overlap.length > 0 && <p className="notice">{comparison.data.overlap.length} {comparison.data.overlap.length === 1 ? 'file' : 'files'} changed in both states. Build an integration candidate to check for Git conflicts.</p>}
+      <button aria-expanded={!!previewPair} onClick={() => {
+        if (previewPair) {
+          setPreviewPair(undefined);
+          return;
+        }
+        const result = comparison.data;
+        if (result) setPreviewPair({
+          left: { id: a.id, label: a.name, revision: result.left.head },
+          right: { id: b.id, label: b.name, revision: result.right.head },
+        });
+      }}>{previewPair ? 'Hide compared applications' : 'Preview compared applications'}</button>
+      {previewTargets && <Suspense fallback={<p>Loading compared applications…</p>}>
+        <p>These previews are pinned to the compared revisions.</p>
+        <ApplicationPreview current={previewTargets[0]} alternatives={[previewTargets[1]]} initialComparison={previewTargets[1].url} />
+      </Suspense>}
+      {forecast && !a.archived && !b.archived && (
+        <button disabled={building || comparison.isFetching || Boolean(comparison.error)} onClick={() => {
+          const result = comparison.data;
+          if (previewPair) {
+            forecast([previewPair.left, previewPair.right].map(({ id, revision }) => ({ id, head: revision })));
+          } else if (result) {
+            forecast([{ id: a.id, head: result.left.head }, { id: b.id, head: result.right.head }]);
+          }
+        }}>Build combined candidate</button>
+      )}
       <Changes changes={comparison.data.changes} />
       {!!comparison.data.changes.length && <div className="actions">
         <label>Compare file<select value={file} onChange={event => setFile(event.target.value)}>
@@ -1061,7 +1203,7 @@ function FileDraft({ source, url, editable, isNew, saved, draft, persist, head, 
   const [original, setOriginal] = useState(prior?.original ?? (isNew ? '' : source.content));
   const [text, setText] = useState(prior?.text ?? source.content);
   const [revision, setRevision] = useState(prior?.revision ?? source.revision);
-  const [compare, setCompare] = useState(false);
+  const [compare, setCompare] = useState(Boolean(prior?.proposal));
   const [paste, setPaste] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [operation, setOperation] = useState<'rename' | 'delete' | null>(null);

@@ -1,3 +1,7 @@
+import type { CheckArtifactReference } from './check-artifact.ts';
+import type {SharedPublicationEvidence} from './publication-evidence.ts';
+import type { RequiredPeerPolicy } from './review-policy.ts';
+import type { OrganizationIntentEvidence, TestIntent, TestIntentEvidence } from './intent-policy.ts';
 export interface Change { path: string; status: string }
 export interface State {
   id: string;
@@ -21,7 +25,7 @@ export interface GitHubComparison {
   commits: StateCommit[];
   changes: Change[];
 }
-export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin; github?: boolean; githubUpdate?: { revision: string; receivedAt: string } }
+export interface Project { id: string; name: string; stable: string; states: State[]; origin?: ProjectOrigin; github?: boolean; githubUpdate?: { revision: string; receivedAt: string; deleted?:boolean } }
 export interface RepositoryProfile {
   revision: string;
   files: number;
@@ -66,6 +70,9 @@ export interface PathIntent {
 }
 
 export interface Integration {
+  testIntents?: TestIntent[];
+  testIntentVersion?: number;
+  testIntentAudit?: { version: number; actor: IntegrationApproval['actor']; at: string; count: number }[];
   pathIntents?: PathIntent[];
   id: string;
   stable: string;
@@ -81,9 +88,10 @@ export interface Integration {
   approval?: IntegrationApproval;
   publication?: GitHubPublication;
   reviews?: IntegrationReview[];
-  notes: { text: string; at: string; actor?: IntegrationApproval['actor'] }[];
+  notes: { text: string; at: string; actor?: IntegrationApproval['actor']; report?: string; revision?: string }[];
 }
 export interface ApprovalCheckEvidence {
+  testIntents?: TestIntentEvidence;
   required: boolean;
   run: CandidateCheck | null;
 }
@@ -93,6 +101,8 @@ export interface IntegrationPassport {
   project: string;
   report: string;
   pathIntents?: PathIntent[];
+  organizationIntents?: OrganizationIntentEvidence;
+  testIntents?: TestIntentEvidence;
   previousReport: string | null;
   createdAt: string | null;
   observedAt: string;
@@ -105,8 +115,9 @@ export interface IntegrationPassport {
   checks: CandidateCheckStatus & { availability: 'no_candidate' | 'unavailable' | 'not_requested' | 'recorded' };
   preview: { entry: string; staticHtml: 'no_candidate' | 'entry_detected' | 'unavailable'; runtime: PreviewRuntimeAvailability | null };
   reviews: IntegrationReview[];
-  approval: { approved: boolean; decision: IntegrationApproval | null; checkEvidence: ApprovalCheckEvidence | null };
+  approval: { approved: boolean; decision: IntegrationApproval | null; checkEvidence: ApprovalCheckEvidence | null; peerReview?: IntegrationReview };
   publication: GitHubPublication | null;
+  publicationEvidence?: SharedPublicationEvidence[];
 }
 
 export type FileOperation =
@@ -137,6 +148,12 @@ export interface RebasePreview {
 
 export type CandidateCheckOutcome =
   'passed' | 'dependency_install' | 'typecheck' | 'build' | 'test' | 'unsupported_source' | 'timeout' | 'runner_error';
+export interface CheckExecutionEvidence {
+  artifact?: CheckArtifactReference;
+  archiveSha256: string | null;
+  sandboxMs: number | null;
+  stages: { id: 'dependency_install' | 'typecheck' | 'build' | 'test'; status: 'passed' | 'failed' | 'skipped' | 'unknown' }[];
+}
 export interface CandidateCheck {
   id: string;
   revision: string;
@@ -146,11 +163,15 @@ export interface CandidateCheck {
   requestedAt: string;
   startedAt?: string | null;
   finishedAt: string | null;
+  evidence?: CheckExecutionEvidence;
 }
 export interface CandidateCheckStatus {
   configured: boolean;
   required: boolean;
   runnerLastSeen: string | null;
+  peerReview?: { status: 'needs_reviewer' | 'changes_requested' | 'ready'; policy?: RequiredPeerPolicy };
+  organizationIntents?: OrganizationIntentEvidence;
+  testIntents?: TestIntentEvidence;
   check: CandidateCheck | null;
 }
 
@@ -170,18 +191,27 @@ export interface IntegrationApproval {
   actor: { id: string; name: string };
   at: string;
   revision: string;
+  peerPolicy?: RequiredPeerPolicy;
 }
 
+export type ReadinessReason = 'draining' | 'storage_unavailable' | 'low_disk' | 'database_unavailable' | 'runner_stale';
 export interface OperationsStatus {
   since: string;
   responses: { success: number; clientError: number; serverError: number };
   projects: number;
   states: number;
-  freeBytes: number;
+  freeBytes: number | null;
+  writerEpoch?: number;
+  writer?: { mode: 'local' | 'fenced'; credentialBound: boolean };
+  runnerQueue?: { expiredLeases: number; failedJobs: number; retainedRetries: number; oldestQueuedMs: number | null;
+    activeArchiveRequests: number; archiveLimit: number };
+  liveSandbox?: { configured: boolean; active: number; limit: number; capacityRejected: number; brokerUnavailable: number; cleanupFailures: number };
+  workspaceEvents?: { retained: number; subscribers: number; replayLag?: number; resets?: number; duplicateEffects?: number; failures?: number };
   analysisJobs: Record<string, number>;
   candidateChecks: Record<string, number>;
   checkProfileConfigured: boolean;
   runnerLastSeen: string | null;
+  readiness?: { status: 'ready' | 'not_ready'; reasons: ReadinessReason[] };
 }
 
 export interface SharedCursor { anchor: string; head: string }
@@ -199,7 +229,7 @@ export interface SharedDocument {
   people: WorkspacePresence[];
 }
 
-export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
+export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; liveStartsPerDay?:number; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
   | { runtime: null; status: 'unsupported' }
 );

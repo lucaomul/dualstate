@@ -1,3 +1,4 @@
+import { accountIdentity } from './account-store.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index.ts';
 import { adminActor, type WorkspaceMembers } from './access.ts';
@@ -22,7 +23,7 @@ export function workspaceAuthentication(members: WorkspaceMembers, localToken?: 
       return member && members.session(member);
     }
     const identity = principal.identity;
-    if (identity.expiresAt <= Date.now()) return undefined;
+    if (identity.expiresAt <= Date.now() || members.accounts.isClosed(accountIdentity(identity.subject,identity))) return undefined;
     if (supabase?.isAdministrator(identity)) {
       return { actor: { ...adminActor, id: 'supabase:' + identity.subject }, admin: true, membershipEnabled, roles: {} };
     }

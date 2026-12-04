@@ -1,9 +1,16 @@
+import {ApplicationJournal} from './builder-application-journal.ts';
+import {applicationEvidence} from './builder-application-evidence.ts';
+import { requirementKey, testIntentSchema } from './test-intents.ts';
+import { ReviewQueue } from './review-queue.ts';
+import { PreviewStartBudget } from './preview-budget.ts';
+import {PublicationReceipts} from './publication-receipts.ts';
+import type {PublicationEvidenceKind} from '../../../packages/shared/src/publication-evidence.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import type { ApprovalCheckEvidence, ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationPassport, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
+import type { GitHubPublication, ApprovalCheckEvidence, ConflictDetail, ConflictResolution, FileOperation, GitHubComparison, Impact, Integration, IntegrationApproval, IntegrationPassport, IntegrationReview, Project, ProjectOrigin, RebasePreview, SourceFile, State, StateCommit, StateHistory } from '../../../packages/shared/src/index.ts';
 import { isAnalysisInput } from './analysis-paths.ts';
 import { checkArchive, MAX_CHECK_ARCHIVE } from './check-archive.ts';
 import { previewImageBudget, previewImageBytes } from './preview-images.ts';
@@ -12,6 +19,11 @@ import { previewRuntime } from './preview-runtime.ts';
 import { repositoryProfile } from './repository-profile.ts';
 import { previewEntry, renderStaticPreview } from './application-preview.ts';
 import { remoteSource, validateRemoteTree } from './remote.ts';
+import { collectBuilderContext, reviewBuilderChanges } from './builder-changes.ts';
+import type { BuilderChange, BuilderReceipt } from '../../../packages/shared/src/builder.ts';
+import type { RequiredPeerPolicy } from '../../../packages/shared/src/review-policy.ts';
+import type { OrganizationIntentEvidence, TestIntent } from '../../../packages/shared/src/intent-policy.ts';
+import { inspectOrganizationIntents, type ActiveIntentPolicy } from './intent-evidence.ts';
 import type { GitHubApp } from './github.ts';
 import { delta, fetchRemote, pushReview, git, InputError, MAX_FILE, MAX_FILES, readBlobs, sourcePath, tree } from './git.ts';
 
@@ -21,6 +33,8 @@ interface StateRow { id: string; name: string; owner: string; base: string }
 interface IntegrationRecord extends Integration {
   approvalIntent?: IntegrationApproval;
   approvalChecks?: ApprovalCheckEvidence;
+  approvalReview?: IntegrationReview;
+  approvalIntents?: OrganizationIntentEvidence;
   createdAt?: string;
   resolutions?: Record<string, ConflictResolution[]>;
 }
@@ -45,18 +59,23 @@ function publicRebase({ resolutions, ...report }: RebaseRecord): RebasePreview {
   return report;
 }
 
-function publicIntegration({ resolutions, approvalIntent, approvalChecks, createdAt, ...report }: IntegrationRecord): Integration {
-  void resolutions; void approvalIntent; void approvalChecks; void createdAt;
+function publicIntegration({ resolutions, approvalIntent, approvalChecks, approvalReview, approvalIntents, createdAt, ...report }: IntegrationRecord): Integration {
+  void resolutions; void approvalIntent; void approvalChecks; void approvalReview; void approvalIntents; void createdAt;
   return report;
 }
 
 export class Workspace {
+  readonly reviewQueue: ReviewQueue;
+  readonly applicationJournal:ApplicationJournal;
+  readonly previewStartBudget: PreviewStartBudget;
+  readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
   private root: string;
   private active = new Set<string>();
   private analyses = 0;
   private blobs = new Map<string, string>();
   private changes = new Map<string, Awaited<ReturnType<typeof delta>>>();
+  private intentCache = new Map<string, Promise<OrganizationIntentEvidence>>();
   private cachedPaths = 0;
 
   private fetchSource: typeof fetchRemote;
@@ -71,12 +90,21 @@ export class Workspace {
       PRAGMA foreign_keys=ON;
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_intent_policies(project TEXT PRIMARY KEY REFERENCES projects(id), version INTEGER NOT NULL, requirements TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_intent_history(project TEXT REFERENCES projects(id), version INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, requirements TEXT NOT NULL, PRIMARY KEY(project,version));
       CREATE TABLE IF NOT EXISTS origins(project TEXT PRIMARY KEY REFERENCES projects(id), url TEXT NOT NULL, branch TEXT NOT NULL, revision TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS github_links(project TEXT PRIMARY KEY REFERENCES projects(id), installation INTEGER NOT NULL, repository INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS github_repositories ON github_links(installation, repository);
       CREATE TABLE IF NOT EXISTS github_updates(project TEXT PRIMARY KEY REFERENCES github_links(project) ON DELETE CASCADE,
         revision TEXT NOT NULL, receivedAt TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS github_deleted_branches(project TEXT PRIMARY KEY REFERENCES github_updates(project) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS github_deliveries(delivery TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS github_revocations(
+        installation INTEGER NOT NULL, repository INTEGER NOT NULL, delivery TEXT NOT NULL, PRIMARY KEY(installation,repository)
+      );
+      CREATE TABLE IF NOT EXISTS github_revalidations(
+        installation INTEGER NOT NULL, repository INTEGER NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY(installation,repository)
+      );
       CREATE TABLE IF NOT EXISTS states(id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, owner TEXT NOT NULL, base TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS states_project ON states(project);
       CREATE TABLE IF NOT EXISTS state_archives(id TEXT PRIMARY KEY REFERENCES states(id));
@@ -89,8 +117,17 @@ export class Workspace {
       CREATE TABLE IF NOT EXISTS forecasts(project TEXT REFERENCES projects, cache_key TEXT, report TEXT REFERENCES integrations,
         created INTEGER NOT NULL, PRIMARY KEY(project,cache_key));
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
+      CREATE TABLE IF NOT EXISTS builder_applications (
+        project TEXT NOT NULL REFERENCES projects(id), state TEXT NOT NULL REFERENCES states(id),
+        proposal TEXT NOT NULL, receipt TEXT NOT NULL, completed INTEGER NOT NULL,
+        PRIMARY KEY(project,state,proposal)
+      );
 
     `);
+    this.applicationJournal=new ApplicationJournal(this.db);
+    this.reviewQueue = new ReviewQueue(this.db);
+    this.previewStartBudget = new PreviewStartBudget(this.db);
+    this.publicationReceipts=new PublicationReceipts(this.db);
   }
 
   close() { this.db.close(); }
@@ -118,8 +155,8 @@ export class Workspace {
     if (this.archived(id)) throw new InputError('Restore the archived state before making changes', 409);
   }
 
-  private async mutation<T>(project: string, action: () => Promise<T>) {
-    if (this.active.has(project)) throw new InputError('Another change is in progress. Try again shortly.', 409);
+  private async mutation<T>(project: string, action: () => Promise<T>, busyStatus = 409) {
+    if (this.active.has(project)) throw new InputError('Another change is in progress. Try again shortly.', busyStatus);
     this.active.add(project);
     try { return await action(); } finally { this.active.delete(project); }
   }
@@ -189,6 +226,7 @@ export class Workspace {
     const github = this.githubLink(id) ? true : undefined;
     const githubUpdate = github ? this.db.prepare('SELECT revision, receivedAt FROM github_updates WHERE project=?').get(id) as
       unknown as Project['githubUpdate'] : undefined;
+    if(githubUpdate&&this.db.prepare('SELECT 1 FROM github_deleted_branches WHERE project=?').get(id))githubUpdate.deleted=true;
     return { ...row, origin, stable, states: result, github, githubUpdate };
   }
 
@@ -268,25 +306,80 @@ export class Workspace {
     if (!link || link.installation !== expected.installation || link.repository !== expected.repository) {
       throw new InputError('This project is no longer connected to this GitHub installation', 409);
     }
+    this.requireGitHubAccess(link);
     return this.db.prepare('SELECT branch, revision FROM origins WHERE project=?').get(project) as
       unknown as Pick<ProjectOrigin, 'branch' | 'revision'>;
   }
 
-  recordGitHubUpdate(installation: number, repository: number, branch: string, revision: string, delivery: string) {
+  private githubRevocation(link: GitHubLink) {
+    const records = this.db.prepare('SELECT delivery FROM github_revocations WHERE installation=? AND repository IN (0,?) ORDER BY repository')
+      .all(link.installation, link.repository);
+    return records.map(row => String(row.delivery)).join(':');
+  }
+
+  githubAccessBlocked(link: GitHubLink) {
+    const revoked = this.githubRevocation(link);
+    return Boolean(revoked && this.db.prepare('SELECT epoch FROM github_revalidations WHERE installation=? AND repository=?')
+      .get(link.installation, link.repository)?.epoch !== revoked);
+  }
+
+  requireGitHubAccess(link: GitHubLink) {
+    if (this.githubAccessBlocked(link))
+      throw new InputError('GitHub reported that repository access was removed. Revalidate access first.', 409);
+  }
+
+  async revalidateGitHub(project: string, link: GitHubLink, verify: () => Promise<void>) {
+    return this.mutation(project, async () => {
+      const revocation = this.githubRevocation(link);
+      await verify();
+      if (revocation !== this.githubRevocation(link))
+        throw new InputError('A GitHub access update arrived. Refresh and verify again.', 409);
+      this.db.prepare(`INSERT INTO github_revalidations VALUES (?,?,?)
+        ON CONFLICT(installation,repository) DO UPDATE SET epoch=excluded.epoch`).run(link.installation, link.repository, revocation);
+      return { accessBlocked: false };
+    });
+  }
+
+  private recordGitHubDelivery(delivery: string) {
+    const claimed = this.db.prepare('INSERT OR IGNORE INTO github_deliveries VALUES (?)').run(delivery);
+    if (claimed.changes === 0) return false;
+    this.db.exec('DELETE FROM github_deliveries WHERE rowid <= (SELECT rowid FROM github_deliveries ORDER BY rowid DESC LIMIT 1 OFFSET 10000)');
+    return true;
+  }
+
+  revokeGitHubAccess(installation: number, repositories: number[] | null, delivery: string) {
+    const linked = this.db.prepare('SELECT project,repository FROM github_links WHERE installation=?').all(installation);
+    const affected = repositories ? linked.filter(row => repositories.includes(Number(row.repository))) : linked;
+    if (!affected.length) return [];
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.recordGitHubDelivery(delivery)) { this.db.exec('COMMIT'); return []; }
+      const update = this.db.prepare(`INSERT INTO github_revocations VALUES (?,?,?)
+        ON CONFLICT(installation,repository) DO UPDATE SET delivery=excluded.delivery`);
+      for (const repository of repositories ? new Set(affected.map(row => Number(row.repository))) : [0]) {
+        update.run(installation, repository, delivery);
+      }
+      for (const row of affected) this.db.prepare('DELETE FROM github_updates WHERE project=?').run(String(row.project));
+      this.db.exec('COMMIT');
+      return affected.map(row => String(row.project));
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
+  }
+
+  recordGitHubUpdate(installation: number, repository: number, branch: string, revision: string, delivery: string, deleted=false) {
+    if (this.githubAccessBlocked({ installation, repository })) return [];
     const rows = this.db.prepare(`SELECT link.project FROM github_links AS link
       JOIN origins ON origins.project=link.project
       WHERE link.installation=? AND link.repository=? AND origins.branch=?`).all(installation, repository, branch);
     if (!rows.length) return [];
     this.db.exec('BEGIN');
     try {
-      const claimed = this.db.prepare('INSERT OR IGNORE INTO github_deliveries VALUES (?)').run(delivery);
-      if (claimed.changes === 0) { this.db.exec('COMMIT'); return []; }
-      this.db.exec('DELETE FROM github_deliveries WHERE rowid <= (SELECT rowid FROM github_deliveries ORDER BY rowid DESC LIMIT 1 OFFSET 10000)');
+      if (!this.recordGitHubDelivery(delivery)) { this.db.exec('COMMIT'); return []; }
       const upsert = this.db.prepare(`INSERT INTO github_updates VALUES (?,?,?)
         ON CONFLICT(project) DO UPDATE SET revision=excluded.revision, receivedAt=excluded.receivedAt`);
       const receivedAt = new Date().toISOString();
       const projects = rows.map(row => String(row.project));
-      for (const project of projects) upsert.run(project, revision, receivedAt);
+      const deletion=this.db.prepare(deleted?'INSERT OR IGNORE INTO github_deleted_branches VALUES(?)':'DELETE FROM github_deleted_branches WHERE project=?');
+      for (const project of projects) {upsert.run(project, revision, receivedAt);deletion.run(project);}
       this.db.exec('COMMIT');
       return projects;
     } catch (error) {
@@ -295,7 +388,7 @@ export class Workspace {
     }
   }
 
-  async fetchGitHub(project: string, url: string, connection: GitHubImport): Promise<GitHubComparison> {
+  async fetchGitHub(project: string, url: string, connection: GitHubImport, authorize?: () => void): Promise<GitHubComparison> {
     return this.mutation(project, async () => {
       const origin = this.linkedGitHub(project, connection);
       const source = remoteSource(url, origin.branch);
@@ -315,14 +408,18 @@ export class Workspace {
         const tracked = (await git(repo, 'for-each-ref', '--format=%(objectname)', ref)).trim();
         const previous = tracked || origin.revision;
         if (tracked !== revision) {
+          // Copy the validated objects first. The durable tracking ref moves only after the grant is rechecked.
+          authorize?.();
           await git(repo, '-c', 'protocol.file.allow=always', 'fetch', '--update-shallow', '--no-tags',
-            '--no-recurse-submodules', '--no-write-fetch-head', scratch, '+refs/heads/main:' + ref);
+            '--no-recurse-submodules', '--no-write-fetch-head', scratch, 'refs/heads/main');
         }
         const [changes, commonBase, log] = await Promise.all([
           delta(repo, stable, revision),
           git(repo, 'merge-base', stable, revision).then(value => value.trim()).catch(() => undefined),
           git(repo, 'log', '--first-parent', '-z', '--format=%H%x00%aI%x00%s', '--max-count=10', revision, '--'),
         ]);
+        authorize?.();
+        if (tracked !== revision) await git(repo, 'update-ref', ref, revision, tracked || '0'.repeat(40));
         if (pending) this.db.prepare('DELETE FROM github_updates WHERE project=? AND revision=? AND receivedAt=?')
           .run(project, pending.revision, pending.receivedAt);
         return { stable, previous, revision, changes, commonBase, commits: stateCommits(log) };
@@ -346,12 +443,12 @@ export class Workspace {
     return { left, right };
   }
 
-  async branchGitHub(project: string, link: GitHubLink, revision: string, name: string, owner: string) {
+  async branchGitHub(project: string, link: GitHubLink, revision: string, name: string, owner: string, authorize?: () => void) {
     return this.mutation(project, async () => {
       this.linkedGitHub(project, link);
       const current = await git(this.repo(project), 'for-each-ref', '--format=%(objectname)', 'refs/dualstate/github');
       if (current.trim() !== revision) throw new InputError('Fetched revision changed. Fetch and review the comparison again.', 409);
-      return this.createWorktreeState(project, name, owner, revision);
+      return this.createWorktreeState(project, name, owner, revision, { authorize });
     });
   }
 
@@ -364,16 +461,20 @@ export class Workspace {
     });
   }
 
-  private async createWorktreeState(project: string, name: string, owner: string, base: string, head = base, copiedFrom?: string) {
+  private async createWorktreeState(project: string, name: string, owner: string, base: string,
+    options: { head?: string; copiedFrom?: string; authorize?: () => void } = {}) {
+    const { head = base, copiedFrom, authorize } = options;
     const count = this.db.prepare('SELECT count(*) AS count FROM states WHERE project=?').get(project);
     if (Number(count?.count) >= 12) throw new InputError('This project has reached the state limit');
     const repo = this.repo(project);
     const row = { id: randomUUID(), name, owner, base };
     const folder = this.work(project, row.id);
     await mkdir(join(this.root, project, 'work'), { recursive: true });
+    authorize?.();
     await git(repo, 'worktree', 'add', '-b', branch(row.id), folder, head);
     this.db.exec('BEGIN');
     try {
+      authorize?.();
       this.db.prepare('INSERT INTO states VALUES (?,?,?,?,?)').run(row.id, project, name, owner, base);
       if (copiedFrom) this.db.prepare('UPDATE state_rebases SET copy=? WHERE state=?').run(row.id, copiedFrom);
       this.db.exec('COMMIT');
@@ -386,10 +487,10 @@ export class Workspace {
     return this.stateInfo(project, row);
   }
 
-  async createState(project: string, name: string, owner: string) {
+  async createState(project: string, name: string, owner: string, authorize?: () => void) {
     this.requireProject(project);
     return this.mutation(project, async () =>
-      this.createWorktreeState(project, name, owner, await this.head(this.repo(project), 'main')));
+      this.createWorktreeState(project, name, owner, await this.head(this.repo(project), 'main'), { authorize }));
   }
 
   private storedRebase(source: string) {
@@ -476,7 +577,7 @@ export class Workspace {
     });
   }
 
-  async copyRebase(project: string, id: string, preview: string, name: string, owner: string) {
+  async copyRebase(project: string, id: string, preview: string, name: string, owner: string, authorize?: () => void) {
     this.stateRow(project, id);
     return this.mutation(project, async () => {
       this.requireActive(id);
@@ -485,6 +586,7 @@ export class Workspace {
         throw new InputError('Build a clean rebase preview first', 409);
       }
       const { report } = stored;
+      authorize?.();
       if (stored.copy) return this.stateInfo(project, this.stateRow(project, stored.copy));
       const repo = this.repo(project);
       if (await this.head(repo, 'main') !== report.stable || await this.revision(project, id) !== report.head) {
@@ -492,7 +594,7 @@ export class Workspace {
       }
       const candidate = await this.head(repo, 'refs/dualstate/rebases/' + id);
       if (candidate !== report.candidate) throw new InputError('Build a fresh rebase preview', 409);
-      return this.createWorktreeState(project, name, owner, report.stable, candidate, id);
+      return this.createWorktreeState(project, name, owner, report.stable, { head: candidate, copiedFrom: id, authorize });
     });
   }
 
@@ -563,6 +665,11 @@ export class Workspace {
     return text;
   }
 
+  async sourceRevision(project: string, id: string) {
+    this.requireStateAccess(project, id);
+    return this.revision(project, id);
+  }
+
   private async revision(project: string, id: string) {
     this.requireProject(project);
     if (id !== 'stable') this.stateRow(project, id);
@@ -619,7 +726,10 @@ export class Workspace {
       if (entry && entry.size > MAX_FILE) throw new InputError('Source exceeds the editor size limit', 413);
       const previous = entry ? await git(this.repo(project), 'cat-file', 'blob', entry.oid) : undefined;
       if (previous?.includes('\0') || previous?.includes('\uFFFD')) throw new InputError('Only UTF-8 text files can be edited', 415);
-      if (previous === content) return { path, revision, content };
+      if (previous === content) {
+        authorize?.();
+        return { path, revision, content };
+      }
       await this.write(folder, path, content);
       try {
         await git(folder, 'add', '-f', '--', path);
@@ -636,7 +746,129 @@ export class Workspace {
     });
   }
 
-  async transform(project: string, id: string, operation: FileOperation, preview: boolean) {
+  async builderContext(project: string, state: string, revision: string, paths: string[]) {
+    this.requireStateAccess(project, state, true);
+    return collectBuilderContext(this.repo(project), revision, paths);
+  }
+
+  async builderReview(project: string, state: string, revision: string, changes: BuilderChange[]) {
+    const head = await this.revision(project, state);
+    const files = await reviewBuilderChanges(this.repo(project), revision, changes);
+    return { stale: this.archived(state) || head !== revision,
+      files: files.map(({ kind, path, to, before, after }) => ({ kind, path, to, before, after })) };
+  }
+
+  exportAuthoredReviews(actor:string,projects:string[],after:string,limit:number){
+    const rows=this.db.prepare(`SELECT * FROM (
+      SELECT i.id||':note:'||printf('%03d',n.key) recordKey,i.id report,i.project,'note' kind,json_extract(n.value,'$.text') text,json_extract(n.value,'$.at') at,json_extract(n.value,'$.revision') revision,json_extract(n.value,'$.report') originalReport,NULL decision
+      FROM integrations i,json_each(i.report,'$.notes') n WHERE i.project IN (SELECT value FROM json_each(:projects)) AND json_extract(n.value,'$.actor.id')=:actor
+      UNION ALL
+      SELECT i.id||':review:'||printf('%03d',r.key),i.id,i.project,'review',NULL,json_extract(r.value,'$.at'),json_extract(r.value,'$.revision'),NULL,json_extract(r.value,'$.decision')
+      FROM integrations i,json_each(i.report,'$.reviews') r WHERE i.project IN (SELECT value FROM json_each(:projects)) AND json_extract(r.value,'$.actor.id')=:actor
+    ) WHERE recordKey>:after ORDER BY recordKey COLLATE BINARY LIMIT :limit`).all({projects:JSON.stringify(projects),actor,after,limit:limit+1});
+    return {items:rows.slice(0,limit),next:rows.length>limit?String(rows[limit-1].recordKey):null,consistency:'live-keyset',identity:'Context report/kind/array position; reviews are current retained decisions, not a reconstruction of replaced decisions'};
+  }
+
+  exportBuilderApplication(project:string,state:string,proposal:string,base:string,actor:string){
+    this.requireProject(project);
+    const entry=this.db.prepare('SELECT receipt,completed FROM builder_applications WHERE project=? AND state=? AND proposal=?').get(project,state,proposal);
+    if(!entry)return null;
+    this.stateRow(project,state);
+    return applicationEvidence(entry.receipt,entry.completed,state,base,actor);
+  }
+
+  async builderReceipt(project: string, state: string, proposal: string): Promise<BuilderReceipt | null> {
+    this.stateRow(project, state);
+    const entry = this.db.prepare('SELECT receipt,completed FROM builder_applications WHERE project=? AND state=? AND proposal=?')
+      .get(project, state, proposal);
+    if (!entry) return null;
+    const receipt = JSON.parse(String(entry.receipt)) as BuilderReceipt;
+    if (!entry.completed) {
+      const current = await this.revision(project, state);
+      try { await git(this.repo(project), 'merge-base', '--is-ancestor', receipt.revision, current); }
+      catch (issue) {
+        if ((issue as { code?: number }).code === 1) return null;
+        throw issue;
+      }
+      this.db.prepare('UPDATE builder_applications SET completed=1 WHERE project=? AND state=? AND proposal=? AND receipt=?')
+        .run(project, state, proposal, String(entry.receipt));
+    }
+    return receipt;
+  }
+
+  async changeBuilderDisposition(project: string, state: string, proposal: string, change: () => void) {
+    return this.mutation(project, async () => {
+      if (await this.builderReceipt(project, state, proposal)) throw new InputError('The proposal was already applied', 409);
+      change();
+    });
+  }
+
+  async applyBuilderChanges(project:string,state:string,proposal:string,actor:string,base:string,changes:BuilderChange[],authorize:(retry:boolean)=>void){
+    authorize(true);this.stateRow(project,state);
+    const attempt=this.applicationJournal.start(project,state,proposal,actor,base);
+    try{const result=await this.applyBuilderChangesOperation(project,state,proposal,actor,base,changes,authorize,attempt);this.applicationJournal.complete(attempt,result.receipt,result.replayed);return result;}
+    catch(issue){this.applicationJournal.fail(attempt,issue instanceof InputError?issue.statusCode:null);throw issue;}
+  }
+  exportBuilderAttempts(project:string,state:string,proposal:string,actor:string,base:string,after:number,limit:number){
+    this.stateRow(project,state);return this.applicationJournal.page(project,state,proposal,actor,base,after,limit);
+  }
+
+  private async applyBuilderChangesOperation(project: string, state: string, proposal: string, actor: string, base: string,
+    changes: BuilderChange[], authorize: (retry: boolean) => void, attempt:number) {
+    this.stateRow(project, state);
+    return this.mutation(project, async () => {
+      const existing = await this.builderReceipt(project, state, proposal);
+      authorize(Boolean(existing));
+      if (existing) return { receipt: existing, replayed: true };
+      this.requireActive(state);
+      const repo = this.repo(project);
+      if (await this.revision(project, state) !== base)
+        throw new InputError('The state advanced. Request a fresh proposal.', 409);
+      const folder = this.work(project, state);
+      if (await git(folder, 'status', '--porcelain', '--untracked-files=all'))
+        throw new InputError('The managed worktree has pending changes', 409);
+      const files = await reviewBuilderChanges(repo, base, changes);
+      const scratch = join(this.root, project, 'proposal-' + randomUUID());
+      await git(repo, 'worktree', 'add', '--detach', scratch, base);
+      let revision: string;
+      try {
+        for (const file of files) {
+          if (file.to || file.after === null) await rm(join(scratch, file.path));
+          if (file.after !== null) await this.write(scratch, file.to ?? file.path, file.after);
+        }
+        await git(scratch, 'add', '-f', '-A', '--', ...files.flatMap(file => file.to ? [file.path, file.to] : [file.path]));
+        for (const file of files) {
+          if (file.to && file.executable) await git(scratch, 'update-index', '--chmod=+x', '--', file.to);
+        }
+        await git(scratch, 'commit', '-m', 'Apply reviewed Builder proposal ' + proposal);
+        revision = await this.head(scratch, 'HEAD');
+      } finally {
+        await git(repo, 'worktree', 'remove', '--force', scratch);
+      }
+      authorize(false);
+      const receipt: BuilderReceipt = { state, base, revision, actor, acceptedAt: new Date().toISOString(),
+        files: files.map(({ kind, path, to }) => ({ kind, path, to })) };
+      this.applicationJournal.prepared(attempt,receipt);
+      this.db.prepare(`INSERT INTO builder_applications VALUES(?,?,?,?,0)
+        ON CONFLICT(project,state,proposal) DO UPDATE SET receipt=excluded.receipt,completed=0`)
+        .run(project, state, proposal, JSON.stringify(receipt));
+      // Git advances the managed worktree to one commit. A pending receipt can be recovered
+      // after interruption by checking whether that exact commit is reachable from the state.
+      try {
+        await git(folder, 'merge', '--ff-only', '--no-edit', revision);
+      } catch {
+        const applied = await this.builderReceipt(project, state, proposal);
+        if (applied) return { receipt: applied, replayed: false };
+        if (await this.revision(project, state) === base && await git(folder, 'status', '--porcelain', '--untracked-files=all'))
+          await git(folder, 'reset', '--hard', base);
+        throw new InputError('The proposal could not be applied to this state', 409);
+      }
+      this.db.prepare('UPDATE builder_applications SET completed=1 WHERE project=? AND state=? AND proposal=?').run(project, state, proposal);
+      return { receipt, replayed: false };
+    });
+  }
+
+  async transform(project: string, id: string, operation: FileOperation, preview: boolean, authorize?: () => void) {
     const state = this.stateRow(project, id);
     const repo = this.repo(project);
     const path = sourcePath(operation.path);
@@ -655,17 +887,23 @@ export class Workspace {
       })) throw new InputError('Destination conflicts with an existing path', 409);
       const content = await git(repo, 'cat-file', 'blob', entry.oid);
       if (content.includes('\0') || content.includes('\uFFFD')) throw new InputError('Only UTF-8 text files can be changed', 415);
-      if (preview) return this.report(repo, state.base, current, [
-        { path, content: null }, ...(to ? [{ path: to, content }] : []),
-      ]);
+      if (preview) {
+        const report = await this.report(repo, state.base, current, [
+          { path, content: null }, ...(to ? [{ path: to, content }] : []),
+        ]);
+        authorize?.();
+        return report;
+      }
 
       const folder = this.work(project, id);
+      authorize?.();
       try {
         if (to) await this.write(folder, to, content);
         await rm(join(folder, path));
         const affected = to ? [path, to] : [path];
         await git(folder, 'add', '-f', '-A', '--', ...affected);
         if (to && entry.mode === '100755') await git(folder, 'update-index', '--chmod=+x', '--', to);
+        authorize?.();
         await git(folder, 'commit', '-m', to ? 'Rename ' + path + ' to ' + to : 'Delete ' + path);
       } catch (error) {
         await git(folder, 'reset', '--hard', current);
@@ -1005,6 +1243,31 @@ export class Workspace {
     return report.candidate;
   }
 
+  async dispatchCandidateCheck<T>(project: string, report: string, revision: string, dispatch: () => T) {
+    return this.mutation(project, async () => {
+      if (await this.checkCandidate(project, report) !== revision)
+        throw new InputError('The selected candidate revision changed', 409);
+      return dispatch();
+    }, 429);
+  }
+
+  async organizationIntentEvidence(project: string, reportId: string, policy?: ActiveIntentPolicy) {
+    const report = this.integration(project, reportId);
+    if (report.approved) return report.approvalIntents;
+    if (!report.candidate || !policy?.paths.length) return;
+    const key = [project, report.stable, report.candidate, policy.organization, policy.version].join(':');
+    let evidence = this.intentCache.get(key);
+    if (!evidence) {
+      if (this.intentCache.size >= 64) this.intentCache.delete(this.intentCache.keys().next().value!);
+      evidence = inspectOrganizationIntents(this.repo(project), report.stable, report.candidate, policy).catch(issue => {
+        this.intentCache.delete(key);
+        throw issue;
+      });
+      this.intentCache.set(key, evidence);
+    }
+    return evidence;
+  }
+
   requireProjectAccess(project: string) { this.requireProject(project); }
 
   requireStateAccess(project: string, id: string, writable = false) {
@@ -1055,8 +1318,9 @@ export class Workspace {
       preview: { entry, staticHtml: !candidate ? 'no_candidate' : html ? 'entry_detected' : 'unavailable',
         runtime: candidate ? previewRuntime(candidate, text, regular.some(file => file.path === 'package-lock.json')) : null },
       reviews: report.reviews ?? [],
-      approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null },
+      approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null, peerReview: report.approved ? report.approvalReview : undefined },
       publication: report.publication ?? null,
+      publicationEvidence:this.publicationReceipts.list(project,id,report.candidate??null),
     };
   }
 
@@ -1116,6 +1380,21 @@ export class Workspace {
     if (!revision) throw new InputError('Build a clean integration candidate first', 409);
     if (expectedRevision && expectedRevision !== revision) throw new InputError('The preview target changed. Open the latest revision to refresh.', 409);
     return revision;
+  }
+
+  async bindStateEvidence<T>(project:string,state:string,expected:string,path:string|undefined,record:()=>T) {
+    return this.mutation(project,async()=>{
+      if (state !== 'stable') this.requireActive(state);
+      if (await this.revision(project,state) !== expected)
+        throw new InputError('The state revision changed. Refresh the evidence before continuing.',409);
+      if (path) {
+        sourcePath(path);
+        const entries=await tree(this.repo(project),expected,[path]);
+        if (!entries.some(entry=>entry.path===path && ['100644','100755'].includes(entry.mode)))
+          throw new InputError('The confirmed path is absent from this state revision',409);
+      }
+      return record();
+    });
   }
 
   async discoverRepository(project: string, state: string, expected: string) {
@@ -1217,11 +1496,17 @@ export class Workspace {
     });
   }
 
-  note(project: string, id: string, content: string, actor: IntegrationApproval['actor']) {
-    const report = this.integration(project, id);
-    if (report.notes.length >= 100) throw new InputError('This integration has reached the note limit');
-    report.notes.push({ text: content, at: new Date().toISOString(), actor });
-    return this.update(project, report);
+  note(project: string, id: string, content: string, actor: IntegrationApproval['actor'], expected?: string,
+    authorize?: () => void) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      const revision = report.candidate ?? report.stable;
+      if (expected !== undefined && expected !== revision) throw new InputError('The selected review revision changed', 409);
+      authorize?.();
+      if (report.notes.length >= 100) throw new InputError('This integration has reached the note limit');
+      report.notes.push({ text: content, at: new Date().toISOString(), actor, report: id, revision });
+      return this.update(project, report);
+    });
   }
 
   async reviewIntegration(project: string, id: string, revision: string, decision: IntegrationReview['decision'],
@@ -1242,21 +1527,32 @@ export class Workspace {
     });
   }
 
-  async githubPublicationStatus(project: string, id: string, app: GitHubApp) {
+  sharedPublicationEvidence(project:string,id:string) {
+    const report=this.integration(project,id);
+    return this.publicationReceipts.list(project,id,report.candidate??null);
+  }
+  githubPublicationStatus(project: string, id: string, app: GitHubApp) {
+    return this.readPublication(project,id,app,(repository,base,publication)=>app.publicationStatus(repository,base,publication));
+  }
+  githubPublicationEvidence(project:string,id:string,app:GitHubApp,kind:PublicationEvidenceKind,page:number) {
+    return this.readPublication(project,id,app,(repository,base,publication)=>app.publicationEvidence(repository,base,publication,kind,page));
+  }
+  private async readPublication<T>(project:string,id:string,app:GitHubApp,read:(repository:number,base:string,publication:GitHubPublication)=>Promise<T>) {
     const report = this.integration(project, id);
-    if (!report.approved || !report.publication || report.publication.revision !== report.candidate) {
+    if (!report.approved || !report.publication || report.publication.revision !== report.candidate || report.approval?.revision !== report.candidate) {
       throw new InputError('This candidate does not have a recorded GitHub publication', 404);
     }
     const link = this.githubLink(project);
     if (!link || link.installation !== app.installationId) throw new InputError('This project has no active GitHub connection for this installation', 409);
     const origin = this.linkedGitHub(project, link);
-    const status = await app.publicationStatus(link.repository, origin.branch, report.publication);
+    const status = await read(link.repository, origin.branch, report.publication);
     this.linkedGitHub(project, link);
     return status;
   }
 
   async publishGitHub(project: string, id: string, revision: string, app: GitHubApp, authorize?: () => void) {
     return this.mutation(project, async () => {
+      authorize?.();
       const report = this.integration(project, id);
       if (!report.approved || report.approval?.revision !== revision || report.candidate !== revision) {
         throw new InputError('Explicitly approve this integration revision before publishing it', 409);
@@ -1282,8 +1578,24 @@ export class Workspace {
         await this.pushGitHub(repo, source.url, revision, branch, credential);
       }
       authorize?.();
+      const isolated = report.approvalChecks?.run;
+      const body = [
+        'Approved DualState candidate commit: `' + revision + '`',
+        '',
+        '## Revision evidence',
+        '',
+        '- DualState report: `' + report.id + '`',
+        '- Stable base: `' + report.stable + '`',
+        ...report.states.map((state, index) => '- Input ' + (index + 1) + ': `' + state.head + '`' + (state.paths ? ' (selected changes)' : '')),
+        '- Compiler diagnostics recorded: ' + (report.impact?.diagnostics.length ?? 'unavailable'),
+        isolated?.revision === revision
+          ? '- Isolated check at approval: ' + isolated.status + ' (run `' + isolated.id + '`)'
+          : '- No isolated check result for this revision was recorded at approval.',
+        '',
+        'GitHub checks and review rules apply.',
+      ].join('\n');
       let published;
-      try { published = await app.openPullRequest(source, origin.branch, branch, revision, authorize); }
+      try { published = await app.openPullRequest(source, origin.branch, branch, revision, body, authorize); }
       catch (error) {
         if (error instanceof InputError) throw new InputError('The review branch is on GitHub. Pull request creation failed. ' + error.message, error.statusCode);
         throw error;
@@ -1317,7 +1629,65 @@ export class Workspace {
     });
   }
 
-  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], verifyApproval?: () => ApprovalCheckEvidence) {
+  projectIntentPolicy(project: string) {
+    this.requireProject(project);
+    const row=this.db.prepare('SELECT version,requirements FROM project_intent_policies WHERE project=?').get(project);
+    return {version:Number(row?.version??0),requirements:row?testIntentSchema.array().max(16).parse(JSON.parse(String(row.requirements))):[]};
+  }
+  projectIntentHistory(project:string){
+    this.requireProject(project);
+    return this.db.prepare('SELECT version,actor,at,requirements FROM project_intent_history WHERE project=? ORDER BY version DESC LIMIT 100').all(project)
+      .map(row=>({...row,actor:JSON.parse(String(row.actor)),requirements:JSON.parse(String(row.requirements))}));
+  }
+  async setProjectIntentPolicy(project:string, version:number, input:TestIntent[], actor:IntegrationApproval['actor'],authorize:()=>void){
+    const requirements=testIntentSchema.array().max(16).parse(input);
+    if(new Set(requirements.map(requirementKey)).size!==requirements.length)throw new InputError('Duplicate project requirements',422);
+    return this.mutation(project,async()=>{
+      authorize();
+      const current=this.projectIntentPolicy(project);
+      if(version!==current.version)throw new InputError('Project Intent Contracts changed. Refresh first.',409);
+      if(JSON.stringify(requirements)===JSON.stringify(current.requirements))return current;
+      const next=version+1, serialized=JSON.stringify(requirements);
+      this.db.exec('BEGIN IMMEDIATE');
+      try{
+        this.db.prepare('INSERT INTO project_intent_policies VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET version=excluded.version,requirements=excluded.requirements').run(project,next,serialized);
+        this.db.prepare('INSERT INTO project_intent_history VALUES(?,?,?,?,?)').run(project,next,JSON.stringify(actor),Date.now(),serialized);
+        this.db.prepare('DELETE FROM project_intent_history WHERE project=? AND version<=?').run(project,next-100);
+        this.db.exec('COMMIT');
+      }catch(issue){this.db.exec('ROLLBACK');throw issue;}
+      return {version:next,requirements};
+    });
+  }
+
+  async editTestIntents(project: string, id: string, revision: string, actor: IntegrationApproval['actor'],
+    authorize: () => void, edit: (report: Integration) => TestIntent[]) {
+    return this.mutation(project, async () => {
+      const report = this.integration(project, id);
+      if (report.approved || report.approvalIntent || report.candidate !== revision)
+        throw new InputError('Select an open candidate at this revision', 409);
+      await this.requireCurrentInputs(project, report);
+      if (await this.head(this.repo(project), 'main') !== report.stable)
+        throw new InputError('Stable has advanced. Create a fresh preview.', 409);
+      authorize();
+      const current = this.integration(project, id);
+      const tests = edit(current);
+      const keys = tests.map(requirementKey);
+      if (tests.length > 16) throw new InputError('Candidate test requirement limit reached', 429);
+      if (new Set(keys).size !== keys.length) throw new InputError('This test requirement already exists', 409);
+      if (JSON.stringify(keys) === JSON.stringify((current.testIntents ?? []).map(requirementKey))) return publicIntegration(current);
+      const version = (current.testIntentVersion ?? 0) + 1;
+      current.testIntents = tests;
+      current.testIntentVersion = version;
+      current.testIntentAudit = [...(current.testIntentAudit ?? []).slice(-19),
+        { version, actor, at: new Date().toISOString(), count: tests.length }];
+      return this.update(project, current);
+    });
+  }
+
+  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'],
+    verifyApproval?: (report: Integration) => ApprovalCheckEvidence,
+    verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined,
+    intentPolicy?: () => ActiveIntentPolicy | undefined) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -1334,10 +1704,20 @@ export class Workspace {
       if (!recovering) {
         if (stable !== report.stable) throw new InputError('Stable has advanced. Create a fresh preview.', 409);
         await this.requireCurrentInputs(project, report);
-        const checkEvidence = verifyApproval?.();
+        const policy = intentPolicy?.();
+        const intents = policy?.paths.length ? await this.organizationIntentEvidence(project, id, policy) : undefined;
+        const currentPolicy = intentPolicy?.();
+        if (policy?.organization !== currentPolicy?.organization || policy?.version !== currentPolicy?.version)
+          throw new InputError('Organization Intent Contracts changed. Review the current policy first.', 409);
+        if (intents?.files.some(file => file.status === 'changed'))
+          throw new InputError('The candidate changes an organization-protected file. Review the Intent Contracts.', 409);
         const latest = this.integration(project, id);
+        const checkEvidence = verifyApproval?.(latest);
+        const peer = verifyReview?.(latest);
+        latest.approvalReview = peer?.review;
         latest.approvalChecks = checkEvidence;
-        latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate };
+        latest.approvalIntents = intents;
+        latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate, peerPolicy: peer?.policy };
         this.update(project, latest);
         if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
       }

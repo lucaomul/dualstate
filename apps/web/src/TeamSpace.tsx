@@ -3,12 +3,16 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MemoryNotebook } from './CompanionMemory';
 import { TeamChannels } from './TeamChannels';
 import { GitHubDevice } from './GitHubDevice';
+import { OrganizationBilling } from './OrganizationBilling';
+import { OrganizationIntentPolicy } from './OrganizationIntentPolicy';
 import { api } from './api';
 import type { WorkspaceAccess } from '../../../packages/shared/src/index';
+import type { OrganizationReviewPolicy } from '../../../packages/shared/src/review-policy';
 
 type Named = { id: string; name: string };
 interface Directory {
   manages: boolean;
+  transfer: {id:string;sender:string;recipient:string;expires:number}|null;
   people: { actor: string; name: string; administrator: number }[];
   teams: Named[];
   projects: Named[];
@@ -23,7 +27,8 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
     [teamId, selectTeam] = useState(''),
     [code, setCode] = useState('');
   const [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [showPolicy, setShowPolicy] = useState(false);
   const list = useQuery({
     queryKey: ['organizations', access.actor.id],
     queryFn: () => api<(Named & { owner: string })[]>('/organizations'),
@@ -40,6 +45,8 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
   const data = list.error || detail.error ? undefined : detail.data;
   const team = data?.teams.find((row) => row.id === teamId) ?? data?.teams[0];
   const owner = org?.owner === access.actor.id;
+  const policy = useQuery({ queryKey: ['org-review-policy', org?.id, access.actor.id],
+    queryFn: () => api<OrganizationReviewPolicy>(base + '/review-policy'), enabled: Boolean(org && data && showPolicy) });
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
     setError('');
@@ -115,7 +122,44 @@ export function TeamSpace({ access, open }: { access: WorkspaceAccess; open: (id
       {org && data && (
         <>
           <TeamChannels key={org.id} org={org.id} actor={access.actor.id} teams={data.teams} assignments={data.assignments} people={data.people}/>
+          {(owner || data.transfer) && <section className="panel"><details><summary>Organization ownership</summary>
+            {data.transfer ? <div className="stack">
+              <p>Ownership offered to {data.people.find(p=>p.actor===data.transfer?.recipient)?.name}. Expires {new Date(data.transfer.expires).toLocaleString()}.</p>
+              <div className="actions">{data.transfer.recipient===access.actor.id && <button disabled={busy} onClick={()=>{
+                if(window.confirm('Become the owner of this organization?')) void act(()=>api(base+'/ownership/'+data.transfer!.id+'/accept','POST',{confirm:true}));
+              }}>Accept ownership</button>}
+              <button disabled={busy} onClick={()=>void act(()=>api(base+'/ownership/'+data.transfer!.id,'DELETE'))}>Cancel ownership offer</button></div>
+            </div> : data.people.length<2 ? <p>Invite a member before transferring ownership.</p> : <form className="form" onSubmit={e=>{
+              e.preventDefault();
+              const recipient=new FormData(e.currentTarget).get('recipient');
+              if(window.confirm('Offer ownership? This member must accept within 24 hours.')) void act(()=>api(base+'/ownership','POST',{recipient}));
+            }}>
+              <label>New owner<select required name="recipient" defaultValue=""><option disabled value="">Choose a member</option>
+                {data.people.filter(person=>person.actor!==access.actor.id).map(person=><option key={person.actor} value={person.actor}>{person.name}</option>)}
+              </select></label><button disabled={busy}>Offer ownership</button>
+            </form>}
+          </details></section>}
           {owner && <OrganizationGitHub key={org.id} base={base} imported={() => client.invalidateQueries()} />}
+          <OrganizationBilling key={org.id} endpoint={base + '/billing'} actor={access.actor.id} />
+          <OrganizationIntentPolicy key={'intent:' + org.id} endpoint={base + '/intent-policy'} actor={access.actor.id} owner={owner} />
+          <section className="panel"><details onToggle={event => setShowPolicy(event.currentTarget.open)}>
+            <summary>Organization review policy</summary>
+            {showPolicy && policy.isPending && <p role="status">Loading review policy…</p>}
+            {policy.error && <p role="alert">{policy.error.message}</p>}
+            {policy.data && !policy.error && <>
+              <p>{policy.data.requirePeerReview || policy.data.workspaceRequiresPeerReview
+                ? 'A second active maintainer must review candidates for these projects.'
+                : 'An existing maintainer can approve a candidate after required checks.'}</p>
+              {policy.data.workspaceRequiresPeerReview && <p>The workspace requires independent review for all projects.</p>}
+              {owner && !policy.data.workspaceRequiresPeerReview && <button disabled={busy} onClick={() => {
+                const current = policy.data!;
+                const requirePeerReview = !current.requirePeerReview;
+                if (window.confirm(requirePeerReview ? 'Require independent review for all organization projects?'
+                  : 'Turn off the organization’s independent review requirement?')) void act(() =>
+                  api(base + '/review-policy', 'PUT', { version: current.version, requirePeerReview, confirm: true }));
+              }}>{policy.data.requirePeerReview ? 'Turn off organization peer review' : 'Require organization peer review'}</button>}
+            </>}
+          </details></section>
           <section className="panel">
             <h2>{org.name} members</h2>
             {data.people.map((person) => (
@@ -292,11 +336,13 @@ function OrganizationGitHub({ base, imported }: { base: string; imported: () => 
     queryFn: () =>
       api<{
         connected: boolean;
+        accessBlocked?:boolean;
         selfService: boolean;
         binding: 'self_service' | 'operator' | null;
         account: string | null;
         installUrl: string | null;
       }>(source),
+    refetchInterval:15000,
   });
   const repos = useQuery({
     queryKey: [source, 'repositories', page],
@@ -306,7 +352,7 @@ function OrganizationGitHub({ base, imported }: { base: string; imported: () => 
   const repo = repos.data?.items.find((r) => r.id === chosen) ?? repos.data?.items[0];
   const branches = useQuery({
     queryKey: [source, 'branches', repo?.id, branchPage],
-    enabled: !!repo,
+    enabled: connection.data?.connected===true&&!!repo,
     queryFn: () =>
       api<{ items: { name: string }[]; more: boolean }>(
         source + '/repositories/' + repo?.id + '/branches?page=' + branchPage,
@@ -327,7 +373,8 @@ function OrganizationGitHub({ base, imported }: { base: string; imported: () => 
             </p>
           ),
       )}
-      {connection.data?.connected === false && !connection.data.selfService && (
+      {connection.data?.accessBlocked&&<div><p>GitHub installation access was revoked. Restore access at GitHub, then verify it again. Linked repositories keep their own access checks.</p><button type="button" disabled={busy} onClick={async()=>{setBusy(true);try{await api(source+'/revalidate','POST');await imported();}catch(issue){setNotice((issue as Error).message);}finally{setBusy(false);}}}>Verify restored installation access</button></div>}
+      {connection.data?.connected === false && !connection.data.selfService && !connection.data.binding && (
         <p>Ask your workspace operator to bind this organization to a GitHub App installation.</p>
       )}
       {connection.data?.selfService && !connection.data.binding && connection.data.installUrl && (

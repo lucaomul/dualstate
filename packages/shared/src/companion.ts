@@ -29,17 +29,33 @@ export interface Briefing {
   activity: ProjectActivity[];
   policy: QuietHours;
   quiet: boolean;
+  scheduled?: Pick<CompanionJob, 'id' | 'detail' | 'status' | 'revision' | 'report' | 'notifiedAt'>[];
   through: { event: number; activity: number };
   more: boolean;
 }
+export type CompanionTaskKind='analysis'|'candidate_check'|'candidate_review';
+export interface CompanionNotificationPolicy {version:number;enabledKinds:CompanionTaskKind[]}
+export interface CompanionTaskCatalog {version:number;tasks:{kind:CompanionTaskKind;canSchedule:boolean;recurrence:boolean}[];teams:{id:string;name:string}[]}
 export interface CompanionJob {
+  team?:string|null;
+  authorizationExpires?:number;
+  seriesStatus?:'active'|'paused'|'cancelled';
   id: string;
   state: string;
   revision: string;
   due: number;
   updated: number;
   attempts: number;
-  status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
+  status: 'queued' | 'paused' | 'running' | 'complete' | 'cancelled' | 'failed';
   detail: string;
   analysis: { path: string; line: number; code: number; message: string }[] | null;
+  kind?: 'analysis' | 'candidate_check' | 'candidate_review';
+  report?: string;
+  series?: string;
+  occurrence?: number;
+  occurrences?: number;
+  intervalSeconds?: number;
+  checkId?: string;
+  notifiedAt?: number;
+  acknowledgedAt?: number;
 }

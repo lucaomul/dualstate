@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -34,7 +35,10 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     expect((await createBackup(root, backup))).toMatchObject({ projects: 1, states: 1 });
     expect((await verifyBackup(backup)).files).toBeGreaterThan(10);
     await expect(restoreBackup(backup, root)).rejects.toThrow();
-    expect((await restoreBackup(backup, restored))).toMatchObject({ projects: 1, states: 1 });
+    const attempts = await Promise.allSettled([restoreBackup(backup, restored), restoreBackup(backup, restored)]);
+    expect(attempts.filter(result => result.status === 'fulfilled')).toEqual([
+      expect.objectContaining({ value: expect.objectContaining({ projects: 1, states: 1 }) }),
+    ]);
     expect(await readFile(originalMetadata, 'utf8')).toBe(before);
     expect(await readFile(join(restored, project.id, 'work', state.id, '.git'), 'utf8')).toContain(restored);
 
@@ -57,8 +61,67 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     await rm(join(backup, 'data', 'alias'));
     await mkdir(join(parent, 'no-overwrite'));
     await expect(restoreBackup(backup, join(parent, 'no-overwrite'))).rejects.toThrow();
+    const ref = project.id + '/git/refs/heads/main';
+    const badRef = '0'.repeat(40) + '\n';
+    const manifestPath = join(backup, 'manifest.json');
+    const manifest: { entries: Array<{ path: string; size: number; digest: string }> } = JSON.parse(await readFile(manifestPath, 'utf8'));
+    Object.assign(manifest.entries.find(entry => entry.path === ref)!, {
+      size: badRef.length, digest: createHash('sha256').update(badRef).digest('hex'),
+    });
+    await writeFile(join(backup, 'data', ref), badRef);
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const broken = join(parent, 'incomplete');
+    await expect(restoreBackup(backup, broken)).rejects.toThrow();
+    await expect(stat(broken)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readdir(parent)).filter(name => name.startsWith('.dualstate-restore-'))).toEqual([]);
   } finally {
     if (!closed) await api.close();
     await rm(parent, { recursive: true, force: true });
   }
+}, 30_000);
+
+it('restores exact candidate and membership state while retiring an isolated runner lease', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'ds-restore-drill-'));
+  const root = join(parent, 'data'), backup = join(parent, 'backup'), restored = join(parent, 'restored');
+  const token = 'operator-backup-drill-token', runnerToken = 'runner-backup-drill-token';
+  const profile = 'sha256:' + 'b'.repeat(64);
+  const options = { token, runner: { token: runnerToken, profile } };
+  let api = await createApi({ root, ...options });
+  try {
+    async function call(method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: object, expected = 200, key = token,
+      headers: Record<string, string> = {}) {
+      const result = await api.inject({ method, url: '/api' + url, payload, headers: { authorization: 'Bearer ' + key, ...headers } });
+      expect(result.statusCode, result.body).toBe(expected);
+      return result;
+    }
+    const project = (await call('POST', '/projects', { name: 'Restore drill', files: [{ path: 'index.ts', content: 'export const active = true;' }] })).json();
+    const base = '/projects/' + project.id;
+    const reader = (await call('POST', base + '/members', { name: 'Reader', role: 'reader' })).json();
+    const revoked = (await call('POST', base + '/members', { name: 'Revoked reader', role: 'reader' })).json();
+    await call('PATCH', base + '/members/' + revoked.member.id, { role: null });
+    const state = (await call('POST', base + '/states', { name: 'Proposed change', owner: 'Maintainer' })).json();
+    const file = base + '/states/' + state.id + '/file';
+    const edit = (await call('PUT', file, { path: 'index.ts', content: 'export const active = false;', revision: state.head })).json();
+    const candidate = (await call('POST', base + '/integrations', { states: [state.id] })).json();
+    const target = base + '/integrations/' + candidate.id;
+    const pending = (await call('POST', target + '/checks')).json();
+    const leased = (await call('POST', '/runner/claim', { profile }, 200, runnerToken)).json().job;
+    expect(leased.id).toBe(pending.id);
+    const workerHeaders = { 'x-dualstate-lease': leased.lease };
+    await call('GET', '/runner/jobs/' + pending.id + '/lease', undefined, 204, runnerToken, workerHeaders);
+    await api.close();
+    await createBackup(root, backup);
+    await restoreBackup(backup, restored);
+    api = await createApi({ root: restored, ...options });
+    expect((await call('GET', '/operations')).json().runnerLastSeen).toBeNull();
+    const snapshot = (await call('GET', target + '/passport', undefined, 200, reader.token)).json();
+    expect(snapshot).toMatchObject({ merge: { revision: candidate.candidate },
+      checks: { check: { id: pending.id, status: 'error', outcome: 'runner_error', revision: candidate.candidate } },
+      approval: { approved: false } });
+    expect((await call('GET', file + '?path=index.ts', undefined, 200, reader.token)).json().revision).toBe(edit.revision);
+    await call('GET', target + '/passport', undefined, 404, revoked.token);
+    await call('PUT', file, { path: 'index.ts', content: 'export const active = true;', revision: edit.revision }, 403, reader.token);
+    await call('GET', '/runner/jobs/' + pending.id + '/lease', undefined, 409, runnerToken, workerHeaders);
+    expect((await call('GET', base)).json().stable).toBe(project.stable);
+  } finally { await api.close(); await rm(parent, { recursive: true, force: true }); }
 }, 30_000);

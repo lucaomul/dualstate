@@ -24,7 +24,7 @@ type Command = {
   width?: number;
   height?: number;
 };
-export function LiveBrowser({ url, revision }: { url: string; revision: string }) {
+export function LiveBrowser({ url, revision, dailyLimit }: { url: string; revision: string; dailyLimit?: number }) {
   const [session, setSession] = useState<Session>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -67,16 +67,20 @@ export function LiveBrowser({ url, revision }: { url: string; revision: string }
     const s = live.current;
     live.current = undefined;
     setSession(undefined);
-    if (s) {
-      setBusy(true);
-      try {
-        await api(control + s.id, 'DELETE');
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        if (mounted.current) setBusy(false);
-      }
+    if (!s) return true;
+    setBusy(true);
+    try {
+      await api(control + s.id, 'DELETE');
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      if (mounted.current) setBusy(false);
     }
+  }
+  async function restart() {
+    if (await stop() && mounted.current) await start();
   }
   function send(command: Command) {
     const target = live.current;
@@ -125,25 +129,29 @@ export function LiveBrowser({ url, revision }: { url: string; revision: string }
   }, [session?.id]);
   return (
     <section className="live-browser">
+      {dailyLimit && !session && <small>Up to {dailyLimit} interactive starts per UTC day, shared across this organization or standalone project. Reloading an open preview uses the same start.</small>}
+      {dailyLimit === 0 && !session && <p>Interactive preview starts are unavailable under this organization's current allowance.</p>}
       {error && <p role="alert">{error}</p>}
       {!session ? (
-        <button disabled={busy} onClick={() => void start()}>
+        <button disabled={busy || dailyLimit === 0} onClick={() => void start()}>
           {busy ? 'Starting offline browser…' : 'Start interactive preview'}
         </button>
       ) : (
         <>
           <div className="actions">
             <strong>Isolated Chromium</strong>
-            <code>{session.frame.revision.slice(0, 8)}</code>
+            <code title={session.frame.revision}>{session.frame.revision.slice(0, 8)}</code>
+            {session.frame.revision !== revision && <span role="status">Updating to {revision.slice(0, 8)}…</span>}
             {session.frame.update === 'vite-hmr'
-              ? 'Hot update'
+              ? <span>Hot update</span>
               : session.frame.update === 'reload'
-                ? 'Reloaded commit'
+                ? <span>Reloaded commit</span>
                 : ''}
             <button aria-pressed={inspect} onClick={() => setInspect(!inspect)}>
               Inspect source
             </button>
             <button onClick={() => send({ action: 'refresh' })}>Reload app</button>
+            <button onClick={() => void restart()}>Restart live browser</button>
             <button onClick={() => void stop()}>Stop live browser</button>
           </div>
           <button

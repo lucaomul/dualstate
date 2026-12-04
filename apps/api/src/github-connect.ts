@@ -13,6 +13,7 @@ export interface GitHubConnectConfig {
   slug: string;
   pem: string;
   transport?: typeof fetch;
+  webhookSecret?: string;
 }
 export async function readConnectConfig(env: NodeJS.ProcessEnv): Promise<GitHubConnectConfig | undefined> {
   const values = {
@@ -20,6 +21,7 @@ export async function readConnectConfig(env: NodeJS.ProcessEnv): Promise<GitHubC
     clientId: env.DUALSTATE_CONNECT_CLIENT_ID,
     slug: env.DUALSTATE_CONNECT_APP_SLUG,
     file: env.DUALSTATE_CONNECT_PRIVATE_KEY_FILE,
+    webhookSecretFile:env.DUALSTATE_CONNECT_WEBHOOK_SECRET_FILE,
   };
   if (Object.values(values).every((v) => !v)) return;
   const cfg = z
@@ -28,9 +30,10 @@ export async function readConnectConfig(env: NodeJS.ProcessEnv): Promise<GitHubC
       clientId: z.string().regex(/^[A-Za-z0-9._-]{5,100}$/),
       slug: z.string().regex(/^[a-z0-9-]{1,100}$/),
       file: z.string().min(1),
+      webhookSecretFile:z.string().min(1).optional(),
     })
     .parse(values);
-  return { ...cfg, pem: await readFile(cfg.file, 'utf8') };
+  return { ...cfg, pem: await readFile(cfg.file, 'utf8'),webhookSecret:cfg.webhookSecretFile?(await readFile(cfg.webhookSecretFile,'utf8')).trim():undefined };
 }
 
 const positive = z.number().int().positive().safe();
@@ -76,6 +79,7 @@ export class GitHubConnections {
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS github_bindings(org TEXT PRIMARY KEY, installation INTEGER UNIQUE NOT NULL, app TEXT NOT NULL, account TEXT NOT NULL, boundBy TEXT NOT NULL, boundAt TEXT NOT NULL) STRICT;',
     );
+    this.db.exec('CREATE TABLE IF NOT EXISTS github_binding_blocks(org TEXT PRIMARY KEY,installation INTEGER NOT NULL,delivery TEXT NOT NULL,at INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS github_binding_deliveries(delivery TEXT PRIMARY KEY,installation INTEGER NOT NULL)');
     for (const row of this.db.prepare('SELECT * FROM github_bindings').all()) {
       if (
         fixed.has(String(row.org)) ||
@@ -90,18 +94,44 @@ export class GitHubConnections {
     this.sweep = setInterval(() => this.expire(), 30000).unref();
   }
   private app(id: number) {
-    return new GitHubApp(this.config!.appId, id, this.config!.pem, this.transport);
+    return new GitHubApp(this.config!.appId, id, this.config!.pem, this.transport,this.config!.webhookSecret);
   }
-  get(org: string) {
-    return this.fixed.get(org) ?? this.active.get(org);
+  get(org: string,allowBlocked=false) {
+    const app=this.fixed.get(org)??this.active.get(org);
+    return app&&(allowBlocked||!this.blocked(org))?app:undefined;
   }
-  has(org: string) {
-    return !!this.get(org);
+  has(org: string) { return this.fixed.has(org)||this.active.has(org); }
+  private blocked(org:string) {return this.db.prepare('SELECT delivery FROM github_binding_blocks WHERE org=?').get(org)?.delivery;}
+  webhookKeys() {
+    const keys=new Map<number,string>();
+    for(const app of [...this.fixed.values(),...this.active.values()])if(app.webhookSecret)keys.set(app.installationId,app.webhookSecret);
+    return keys;
+  }
+  block(installation:number,delivery:string) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const claimed=this.db.prepare('INSERT OR IGNORE INTO github_binding_deliveries VALUES(?,?)').run(delivery,installation);
+      if(claimed.changes)for(const [org,app]of [...this.fixed.entries(),...this.active.entries()])if(app.installationId===installation)
+        this.db.prepare(`INSERT INTO github_binding_blocks VALUES(?,?,?,?) ON CONFLICT(org) DO UPDATE SET
+          installation=excluded.installation,delivery=excluded.delivery,at=excluded.at`).run(org,installation,delivery,Date.now());
+      this.db.exec('DELETE FROM github_binding_deliveries WHERE rowid<=(SELECT rowid FROM github_binding_deliveries ORDER BY rowid DESC LIMIT 1 OFFSET 10000)');
+      this.db.exec('COMMIT');
+    }catch(issue){this.db.exec('ROLLBACK');throw issue;}
+  }
+  async revalidate(org:string,verify:()=>void,repository?:number) {
+    const app=this.get(org,true),before=this.blocked(org);
+    if(!app)throw new InputError('Organization installation unavailable',409);
+    if(repository===undefined)await app.repositories(1);else await app.source(repository);
+    verify();
+    if(this.get(org,true)!==app||this.blocked(org)!==before)throw new InputError('The GitHub binding or revocation changed during revalidation',409);
+    this.db.prepare('DELETE FROM github_binding_blocks WHERE org=?').run(org);
+    return this.status(org);
   }
   status(org: string) {
     const row = this.db.prepare('SELECT account,boundAt FROM github_bindings WHERE org=?').get(org);
     return {
-      connected: this.has(org),
+      connected: !!this.get(org),
+      accessBlocked:!!this.blocked(org),
       selfService: !!this.config,
       binding: row ? 'self_service' : this.fixed.has(org) ? 'operator' : null,
       account: row?.account ?? null,
@@ -297,6 +327,7 @@ export class GitHubConnections {
     this.db
       .prepare('INSERT INTO github_bindings VALUES(?,?,?,?,?,?)')
       .run(org, installation, this.config!.appId, selected.account.login, actor, new Date().toISOString());
+    this.db.prepare('DELETE FROM github_binding_blocks WHERE org=?').run(org);
     this.active.set(org, app);
     this.sessions.delete(id);
     return this.status(org);
@@ -310,6 +341,7 @@ export class GitHubConnections {
     if (!this.db.prepare('DELETE FROM github_bindings WHERE org=?').run(org).changes)
       throw new InputError('Only operator configuration can remove a fixed binding', 409);
     this.active.delete(org);
+    this.db.prepare('DELETE FROM github_binding_blocks WHERE org=?').run(org);
     for (const [id, d] of this.sessions) if (d.org === org) this.sessions.delete(id);
     return this.status(org);
   }
@@ -357,5 +389,6 @@ export function githubDeviceRoutes(
     const s = scope(req);
     return connections.cancel(s.device, s.org, s.actor);
   });
+  api.post(root+'/revalidate',opts,req=>{const s=scope(req);return connections.revalidate(s.org,s.verify);});
   api.delete(root + '/binding', opts, (req) => connections.disconnect(scope(req).org));
 }

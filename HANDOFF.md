@@ -1,5 +1,13 @@
 # DualState V2 developer handoff
 
+The account-controls continuation is [PR #7](https://github.com/lucaomul/dualstate/pull/7). Builder supports atomic reviewed multi-file changes with recoverable Git receipts. The review workflow retains organization policy and exact-revision check evidence. Pip can schedule a candidate check without claiming that the runner executed it. GitHub revocation blocks the affected connection while preserving local history. [Client contract](docs/FRONTEND_BACKEND_CONTRACT.md) [Detailed verification](docs/TEST_EXECUTION_RESULTS.md)
+
+The same branch adds optional organization billing with Stripe-hosted checkout, read-only Vercel deployment evidence, and operational readiness probes. Provider fixture tests establish protocol and tenant boundaries. Staging credentials, the single-writer deployment migration, and Shay’s frontend remain separate engineering and validation work. [Requirement inventory](docs/SPECIFICATION_TRACEABILITY.md) [Remaining work](docs/REMAINING_WORK_AND_BLOCKERS.md)
+
+The Team view links confirmed features to actual source revisions, independent state ownership and Pip Coordinator work. [Feature map and API](docs/FEATURE_OWNERSHIP.md)
+
+Named users can manage a versioned profile, export their personal summary and close local access. Organization owners can offer a confirmed handover to an existing member. [Account contracts, retention and recovery](docs/ACCOUNT_CONTROLS.md)
+
 The continuation from `139f504` adds team-owned projects, GitHub device authorization, private Builder conversations, scoped BYOK, reviewed proposals and constrained candidates. [Current setup, access rules and API changes](docs/TEAM_WORKSPACES.md)
 
 
@@ -30,7 +38,7 @@ Start with the [review workbench walkthrough](docs/REVIEW_WORKBENCH.md) for orga
 | Operations and backups | Implemented and tested | Offline checksummed backup and relocation, project data persisted in SQLite, and Git worktree repair on restore. Dedicated pilot infrastructure and production monitoring are open. |
 | Pip companion and Coordinator | Implemented and tested | Deterministic findings, exact-revision evidence and destinations, scoped work items and milestones, activity, acknowledgements and notification controls. |
 | Pip starter imagery and motion | Implemented and tested | Approved board archived unchanged. Ten supplied transparent head crops drive eleven moods, with CSS floating, blinking, pose transitions, and notification entrances. Full-body and final 3D assets remain pending. |
-| Personal BYOK providers | Implemented, requires live provider validation | OpenAI, OpenRouter, Anthropic and Gemini adapters, model discovery, streaming, cancellation, reviewed edits and daily caps. |
+| Personal BYOK providers | Implemented, requires live provider validation | OpenAI, OpenRouter, Anthropic, Gemini and xAI adapters, model discovery, streaming, cancellation, reviewed edits and daily caps. |
 
 ## Run the application
 

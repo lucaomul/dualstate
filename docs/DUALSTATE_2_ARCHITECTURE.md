@@ -12,3 +12,11 @@ The verified preflight revision contains the published foundation, V2, GitHub/ru
 - GitHub publication status reads and verifies the recorded PR against its exact candidate, repositories and branch targets. Live status is kept separate from the local publication record.
 
 Keep one API process per runtime data root. The current workspace lock coordinates that topology. A multi-tenant control plane, Postgres migrations, provider brokerage and preview workers need separate lifecycle and isolation decisions. [Security and tenancy](SECURITY_AND_TENANCY_REVIEW.md)
+
+## Completion branch service boundaries
+
+Builder proposals are stored with the private conversation. Only the explicit, authorized apply operation can stage the proposal in detached Git and advance the named state. Workspace SQLite records the proposed result before the Git advance. After interruption, reachability of that candidate commit reconciles the receipt. Stable approval stays a separate operation.
+
+Organizations keep policy versions alongside membership. The approval service re-evaluates the current owner-defined file requirements and separate-maintainer policy against the actual candidate, then captures the results in the Passport. Pip schedules exact candidate checks through the existing durable runner queue. The scheduler records a separate dispatch receipt so a recovered job cannot queue a duplicate check.
+
+The optional Stripe and Vercel adapters use fixed provider hosts and server-only credentials. Stripe billing controls an organization allowance for new interactive preview starts. Vercel supplies observed build evidence only. Both remain disabled without configuration. The workspace lock still enforces a single API writer to the Git runtime, even though individual background checks may execute independently.

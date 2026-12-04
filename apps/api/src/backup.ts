@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, lstatSync } from 'node:fs';
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { git } from './git.ts';
-import { lockWorkspace, workspaceLockFile } from './maintenance.ts';
+import { lockMaintenanceFile, lockWorkspace, workspaceLockFile } from './maintenance.ts';
+import { suspendRestoredWriter, writerFenceFile } from './writer-fence.ts';
+import { resetRestoredEventLineage } from './events.ts';
 
 interface BackupEntry {
   path: string;
@@ -57,21 +59,26 @@ function sameInventory(a: BackupEntry[], b: BackupEntry[]) {
   })) throw new Error('Backup contents do not match the manifest');
 }
 
-async function newOutside(source: string, path: string) {
+async function outside(source: string, path: string) {
   const full = resolve(path);
   const target = join(await realpath(dirname(full)), basename(full));
   const inside = relative(source, target);
   if (!inside || (!isAbsolute(inside) && inside !== '..' && !inside.startsWith('..' + sep))) {
     throw new Error('Place the destination outside the source directory');
   }
-  await mkdir(target, { mode: 0o700 });
   return target;
+}
+
+async function requireNewDestination(target: string) {
+  try { await lstat(target); }
+  catch (issue) { if ((issue as NodeJS.ErrnoException).code === 'ENOENT') return; throw issue; }
+  throw new Error('Restore destination already exists');
 }
 
 function inspectDatabases(root: string) {
   const ids = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const catalog = new Map<string, string[]>();
-  for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite']) {
+  for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite', 'events.sqlite', 'billing.sqlite', writerFenceFile]) {
     const file = join(root, name);
     try {
       if (!lstatSync(file).isFile()) throw new Error('Expected a regular database file ' + name);
@@ -100,7 +107,7 @@ function inspectDatabases(root: string) {
   return catalog;
 }
 
-async function relocateWorktrees(repo: string, states: string[], worktrees: string[]) {
+async function relocateWorktrees(repo: string, project: string, states: string[], destination: string) {
   const repositoryWorktrees = join(repo, 'worktrees');
   const metadata = new Map<string, string>();
   for (const entry of await readdir(repositoryWorktrees, { withFileTypes: true })) {
@@ -111,18 +118,20 @@ async function relocateWorktrees(repo: string, states: string[], worktrees: stri
     if (metadata.has(head)) throw new Error('Backup contains duplicate worktree branch metadata');
     metadata.set(head, directory);
   }
-  for (const [index, state] of states.entries()) {
+  for (const state of states) {
     const directory = metadata.get('ref: refs/heads/state/' + state);
     if (!directory) throw new Error('Backup is missing worktree metadata for a state');
-    const gitfile = join(worktrees[index], '.git');
+    const gitfile = join(dirname(repo), 'work', state, '.git');
     const backlink = join(directory, 'gitdir');
     if (!(await lstat(gitfile)).isFile() || !(await lstat(backlink)).isFile()) {
       throw new Error('Backup contains invalid worktree links');
     }
     // Git 2.39 can prefer an accessible original gitdir during repair. Anchor both
     // regular metadata files to the new workspace using the recorded branch identity.
-    await writeFile(gitfile, 'gitdir: ' + directory + '\n');
-    await writeFile(backlink, gitfile + '\n');
+    const finalGitDir = join(destination, project, 'git', 'worktrees', basename(directory));
+    const finalGitFile = join(destination, project, 'work', state, '.git');
+    await writeFile(gitfile, 'gitdir: ' + finalGitDir + '\n');
+    await writeFile(backlink, finalGitFile + '\n');
   }
 }
 
@@ -131,7 +140,7 @@ async function inspectGit(root: string, repair: boolean) {
   for (const [project, states] of projects) {
     const repo = join(root, project, 'git');
     const worktrees = states.map(state => join(root, project, 'work', state));
-    if (repair && worktrees.length) await relocateWorktrees(repo, states, worktrees);
+    if (repair && worktrees.length) await relocateWorktrees(repo, project, states, root);
     await git(repo, 'rev-parse', '--verify', 'refs/heads/main^{commit}');
     await git(repo, 'fsck', '--connectivity-only', '--no-dangling');
     for (const [index, worktree] of worktrees.entries()) {
@@ -152,7 +161,8 @@ export async function createBackup(data: string, destination: string) {
     await inventory(source, true, true);
     const stats = await inspectGit(source, false);
     const entries = await inventory(source, true);
-    const target = await newOutside(source, destination);
+    const target = await outside(source, destination);
+    await mkdir(target, { mode: 0o700 });
     try {
       await cp(source, join(target, 'data'), { recursive: true,
         filter: value => value === source || dirname(value) !== source || included(basename(value)) });
@@ -186,22 +196,39 @@ async function retireRestoredLeases(root: string) {
   catch (issue) { if ((issue as { code?: string }).code === 'ENOENT') return; throw issue; }
   const database = new DatabaseSync(file);
   try {
+    database.exec('BEGIN IMMEDIATE');
     database.prepare(`UPDATE candidate_checks SET status='error',outcome='runner_error',
       finished=?,lease=NULL,expires=NULL,checksum=NULL WHERE status='running'`).run(Date.now());
+    if (database.prepare("SELECT 1 FROM sqlite_schema WHERE name='runner_heartbeats' AND type='table'").get()) {
+      database.exec('DELETE FROM runner_heartbeats');
+    }
+    database.exec('COMMIT');
   } finally { database.close(); }
 }
 
 export async function restoreBackup(path: string, destination: string) {
   const source = await verifyBackup(path);
-  const target = await newOutside(source.root, destination);
+  const target = await outside(source.root, destination);
+  const parent = dirname(target);
+  const unlock = lockMaintenanceFile(join(parent, '.dualstate-restore.sqlite'));
+  let staging: string | undefined;
   try {
-    await cp(source.data, target, { recursive: true });
-    sameInventory(await inventory(target), source.entries);
-    const stats = await inspectGit(target, true);
-    await retireRestoredLeases(target);
+    await requireNewDestination(target);
+    staging = await mkdtemp(join(parent, '.dualstate-restore-'));
+    await cp(source.data, staging, { recursive: true });
+    sameInventory(await inventory(staging), source.entries);
+    const stats = await inspectGit(staging, true);
+    await retireRestoredLeases(staging);
+    suspendRestoredWriter(staging);
+    resetRestoredEventLineage(staging);
+    for (const [project, states] of inspectDatabases(staging)) {
+      if (states.length) await relocateWorktrees(join(staging, project, 'git'), project, states, target);
+    }
+    await requireNewDestination(target);
+    await rename(staging, target);
+    staging = undefined;
     return { destination: target, files: source.files, ...stats };
-  } catch (error) {
-    await rm(target, { recursive: true, force: true });
-    throw error;
+  } finally {
+    try { if (staging) await rm(staging, { recursive: true, force: true }); } finally { unlock(); }
   }
 }

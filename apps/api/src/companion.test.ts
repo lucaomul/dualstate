@@ -1,6 +1,8 @@
-import { randomBytes } from 'node:crypto';
+import { InputError } from './git.ts';
+import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
 import { createApi } from './server.ts';
@@ -9,10 +11,10 @@ import { CompanionJobs } from './companion-jobs.ts';
 import { ProjectTimeline } from './project-activity.ts';
 import type { Briefing } from '../../../packages/shared/src/companion.ts';
 import type { PipFinding } from '../../../packages/shared/src/pip.ts';
-async function session() {
+async function session(runner?: { token: string; profile: string }) {
   const root = await mkdtemp(join(tmpdir(), 'ds-companion-')),
     admin = randomBytes(32).toString('hex');
-  let api = await createApi({ root, token: admin });
+  let api = await createApi({ root, token: admin, runner });
   async function call(
     token: string,
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -38,6 +40,7 @@ async function session() {
   const enroll = (name: string, role: string) => call(admin, 'POST', base + '/members', { name, role });
   const [a, b] = await Promise.all([enroll('Luca', 'contributor'), enroll('Shay', 'contributor')]);
   return {
+    root,
     admin,
     call,
     base,
@@ -45,7 +48,7 @@ async function session() {
     b,
     restart: async () => {
       await api.close();
-      api = await createApi({ root, token: admin });
+      api = await createApi({ root, token: admin, runner });
     },
     close: async () => {
       await api.close();
@@ -329,3 +332,269 @@ it('keeps content out of the memory audit and honors source retention when a not
     store.db.close();
   }
 });
+
+it('dispatches scheduled candidate checks at the pinned revision and protects stale, revoked, and restarted jobs', async () => {
+  const f = await session({ token: randomBytes(32).toString('hex'), profile: 'sha256:' + 'b'.repeat(64) });
+  const { call, base, a, b, admin } = f;
+  const jobs = base + '/pip/jobs';
+  try {
+    async function prepare(name: string) {
+      const state = await call(a.token, 'POST', base + '/states', { name, owner: 'Maintainer' });
+      const saved = await call(a.token, 'PUT', base + '/states/' + state.id + '/file',
+        { path: 'note.txt', content: name, revision: state.head });
+      const report = await call(a.token, 'POST', base + '/integrations', { states: [state.id] });
+      return { state: state.id, head: saved.revision, request: { report: report.id, revision: report.candidate, delaySeconds: 2 },
+        checks: base + '/integrations/' + report.id + '/checks' };
+    }
+    const current = await prepare('Current'), stale = await prepare('Stale'), revoked = await prepare('Revoked');
+    const due = await call(a.token, 'POST', jobs + '/candidate-check', current.request);
+    expect(await call(a.token, 'POST', jobs + '/candidate-check', current.request)).toEqual(due);
+    const staleJob = await call(a.token, 'POST', jobs + '/candidate-check', stale.request);
+    const revokedJob = await call(b.token, 'POST', jobs + '/candidate-check', revoked.request);
+    await call(b.token, 'DELETE', jobs + '/' + due.id, undefined, 404);
+    await call(admin, 'PATCH', base + '/members/' + b.member.id, { role: 'reader' });
+    await call(a.token, 'PUT', base + '/states/' + stale.state + '/file',
+      { path: 'note.txt', content: 'Newer source', revision: stale.head });
+    await f.restart();
+    const getJob = async (token: string, id: string) => (await call(token, 'GET', jobs)).find((job: { id: string }) => job.id === id);
+    await expect.poll(async () => (await getJob(a.token, due.id)).status, { timeout: 8000 }).toBe('complete');
+    const check = (await call(a.token, 'GET', current.checks)).check;
+    expect(check).toMatchObject({ status: 'queued', revision: current.request.revision });
+    expect(await getJob(a.token, due.id)).toMatchObject({ kind: 'candidate_check', report: current.request.report, checkId: check.id, analysis: null });
+    await expect.poll(async () => (await getJob(a.token, staleJob.id)).status, { timeout: 8000 }).toBe('failed');
+    await expect.poll(async () => (await getJob(b.token, revokedJob.id)).detail, { timeout: 8000 }).toContain('revoked');
+    expect((await call(a.token, 'GET', stale.checks)).check).toBeNull();
+    expect((await call(a.token, 'GET', revoked.checks)).check).toBeNull();
+
+    // Simulate process interruption after durable dispatch and before the Pip receipt was acknowledged.
+    const storage = new DatabaseSync(join(f.root, 'companion.sqlite'));
+    storage.prepare("UPDATE companion_jobs SET status='running',check_id=NULL WHERE id=?").run(due.id);
+    storage.close();
+    await f.restart();
+    await expect.poll(async () => (await getJob(a.token, due.id)).status, { timeout: 8000 }).toBe('complete');
+    expect((await getJob(a.token, due.id)).checkId).toBe(check.id);
+    expect((await call(a.token, 'GET', current.checks)).check.id).toBe(check.id);
+  } finally { await f.close(); }
+}, 30_000);
+
+it('resumes a persisted review summary, keeps delivery quiet and prevents cross-member task access', async () => {
+  const f = await session();
+  const { call, a, b, base } = f;
+  try {
+    const state = await call(a.token, 'POST', base + '/states', { name: 'Session', owner: 'Luca' });
+    await call(a.token, 'PUT', base + '/states/' + state.id + '/file', { path: 'src/session.ts', revision: state.head,
+      content: 'export interface Session { user: string; optional?: boolean }' });
+    const report = await call(a.token, 'POST', base + '/integrations', { states: [state.id] });
+    await call(a.token, 'POST', base + '/integrations/' + report.id + '/notes', { text: 'Ready to review', revision: report.candidate });
+    const pip = base + '/pip';
+    const request = { report: report.id, revision: report.candidate, delaySeconds: 2, requestKey: 'bf63b298-e831-4032-991b-c47ff15775a7' };
+    const job = await call(a.token, 'POST', pip + '/jobs/candidate-review', request);
+    expect(await call(a.token, 'POST', pip + '/jobs/candidate-review', request)).toEqual(job);
+    await call(b.token, 'PATCH', pip + '/jobs/' + job.id, { paused: true }, 404);
+    await call(a.token, 'PATCH', pip + '/jobs/' + job.id, { paused: true });
+    await call(a.token, 'PUT', pip + '/briefing/policy', { start: 0, end: 0, snooze: Date.now() + 60_000 });
+    await f.restart();
+    expect((await call(a.token, 'GET', pip + '/jobs'))[0]).toMatchObject({ status: 'paused', kind: 'candidate_review' });
+    await call(a.token, 'PATCH', pip + '/jobs/' + job.id, { paused: false });
+    await expect.poll(async () => (await call(a.token, 'GET', pip + '/jobs'))[0].status, { timeout: 8000 }).toBe('complete');
+    expect((await call(a.token, 'GET', pip + '/briefing')).scheduled).toEqual([]);
+    await call(a.token, 'PUT', pip + '/briefing/policy', { start: 0, end: 0, snooze: 0 });
+    expect((await call(a.token, 'GET', pip + '/briefing')).scheduled).toMatchObject([
+      { id: job.id, status: 'complete', revision: report.candidate, detail: expect.stringContaining('1 revision-linked notes') },
+    ]);
+    await call(b.token, 'PUT', pip + '/jobs/' + job.id + '/acknowledge', undefined, 404);
+    await call(a.token, 'PUT', pip + '/jobs/' + job.id + '/acknowledge');
+    expect((await call(a.token, 'GET', pip + '/briefing')).scheduled).toEqual([]);
+    expect(await call(a.token, 'POST', pip + '/jobs/candidate-review', request)).toEqual(job);
+    expect(await call(b.token, 'GET', pip + '/jobs')).toEqual([]);
+  } finally { await f.close(); }
+}, 30_000);
+
+it('backs off transient failures and bounds attempts without repeating a completed request', async () => {
+  const store = new CompanionStore(':memory:');
+  let now = 1000;
+  try {
+    const jobs = new CompanionJobs(store.db, () => now);
+    const grant = { actor: 'owner', kind: 'local-member' as const, expires: now + 60_000 };
+    const job = jobs.schedule('project', 'owner', 'state', 'sha', now, grant, undefined, 'request-one');
+    const fail = async () => { throw new InputError('Temporarily unavailable', 503); };
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0]).toMatchObject({ due: 3000, attempts: 1, status: 'queued' });
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0].attempts).toBe(1);
+    now = 3000;
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0]).toMatchObject({ due: 7000, attempts: 2, status: 'queued' });
+    now = 7000;
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0]).toMatchObject({ attempts: 3, status: 'failed' });
+    expect(jobs.schedule('project', 'owner', 'state', 'sha', now, grant, undefined, 'request-one')).toEqual(job);
+    expect(jobs.history('project', 'owner', job.id).map(item => item.status)).toEqual([
+      'queued', 'running', 'queued', 'running', 'queued', 'running', 'failed',
+    ]);
+  } finally { store.db.close(); }
+});
+
+it.each(['revoked','expired','cancelled','complete'])('resumes one recurring occurrence per interval and stops when %s', async outcome => {
+  let now = 1000;
+  const store = new CompanionStore(':memory:', () => now);
+  try {
+    let queue = new CompanionJobs(store.db, () => now);
+    const grant = {actor:'member',kind:'local-member' as const,expires:150000};
+    const candidate = {report:'candidate',kind:'candidate_review' as const};
+    const schedule = () => queue.schedule('tenant','private','','sha',now,grant,candidate,'request',
+      {occurrences:3,intervalSeconds:60});
+    const {id} = schedule();
+    expect(schedule().id).toBe(id);
+    let authorized = true, runs = 0;
+    const run = () => queue.tick((g, p) => authorized && g.actor === 'member' && p === 'tenant', async () => {
+      runs++;
+      return {summary:'Read-only review',diagnostics:null};
+    });
+    await Promise.all([run(),run()]);
+    queue = new CompanionJobs(store.db, () => now);
+    const second = queue.list('tenant','private').find(j => j.occurrence === 2)!;
+    expect(second).toMatchObject({series:id,status:'queued'});
+    expect(queue.list('other','private')).toEqual([]);
+    expect(queue.list('tenant','other')).toEqual([]);
+    expect(() => queue.cancel('other','private',second.id)).toThrow();
+    expect(queue.briefing('tenant','private',true)).toEqual([]);
+    expect(queue.briefing('tenant','private',false)).toMatchObject([{id}]);
+    queue.pause('tenant','private',second.id,true);
+    now = second.due;
+    await run();
+    expect(runs).toBe(1);
+    queue.pause('tenant','private',second.id,false);
+    if (outcome === 'revoked') authorized = false;
+    if (outcome === 'expired') now = grant.expires;
+    if (outcome === 'cancelled') queue.cancel('tenant','private',second.id);
+    await run();
+    now += 60000;
+    await run();
+    await run();
+    expect(runs).toBe(outcome === 'complete' ? 3 : 1);
+    expect(queue.list('tenant','private').filter(j => j.status === 'queued')).toEqual([]);
+    expect(queue.list('tenant','private').find(j => j.id === second.id)?.status)
+      .toBe(outcome === 'complete' ? 'complete' : outcome === 'cancelled' ? 'cancelled' : 'failed');
+  } finally {store.db.close();}
+});
+
+it('filters the trusted task catalog, enforces selected-team grants despite other project access, and persists private preferences',async()=>{
+ const f=await session(),{call,a,b,admin}=f;
+ try{
+ const org='/organizations/'+(await call(a.token,'POST','/organizations',{name:'Scoped tasks'})).id;
+ const invitation=await call(a.token,'POST',org+'/invitations');await call(b.token,'POST','/organizations/join',{code:invitation.code});
+ const p=await call(a.token,'POST',org+'/projects',{name:'Team scheduling'}),base='/projects/'+p.id;
+ const team=(await call(a.token,'POST',org+'/teams',{name:'Platform'})).id;
+ const other=(await call(a.token,'POST',org+'/teams',{name:'Other project access'})).id;
+ for(const t of [team,other]){
+  await call(a.token,'PUT',org+'/teams/'+t+'/members',{actor:b.member.id,enabled:true});
+  await call(a.token,'PUT',org+'/teams/'+t+'/projects/'+p.id,{role:'contributor'});
+ }
+ const catalog=await call(b.token,'GET',base+'/pip/task-catalog');
+ expect(catalog.teams.map((row:{id:string})=>row.id).sort()).toEqual([team,other].sort());
+ expect(catalog.tasks.find((row:{kind:string})=>row.kind==='candidate_check').canSchedule).toBe(false);
+ const state=await call(b.token,'POST',base+'/states',{name:'Scoped state',owner:'Shay'});
+ const job={state:state.id,revision:state.head,delaySeconds:2};
+ const scoped=await call(b.token,'POST',base+'/pip/jobs',{...job,team,requestKey:'28f5b322-8cb7-4359-a47e-20b94365a021'});
+ await call(b.token,'POST',base+'/pip/jobs',{...job,requestKey:'28f5b322-8cb7-4359-a47e-20b94365a021'},409);
+ const projectJob=await call(b.token,'POST',base+'/pip/jobs',job);expect(projectJob.id).not.toBe(scoped.id);
+ await call(b.token,'POST',base+'/pip/jobs',{...job,team:'8b5d26f4-9f8c-4980-a71b-e56e8f4e8391'},403);
+ const db=new DatabaseSync(join(f.root,'companion.sqlite'));
+ const scopedGrant=JSON.parse(String(db.prepare('SELECT grant_json FROM companion_jobs WHERE id=?').get(scoped.id)?.grant_json));
+ const projectGrant=JSON.parse(String(db.prepare('SELECT grant_json FROM companion_jobs WHERE id=?').get(projectJob.id)?.grant_json));db.close();
+ expect(scopedGrant.epoch).toBe(projectGrant.epoch+':team:'+team); // A pre-upgrade worker fails closed.
+ await call(a.token,'PUT',org+'/teams/'+team+'/members',{actor:b.member.id,enabled:false});
+ await expect.poll(async()=>(await call(b.token,'GET',base+'/pip/jobs')).find((row:{id:string})=>row.id===scoped.id)?.detail,{timeout:10000}).toContain('revoked');
+ await expect.poll(async()=>(await call(b.token,'GET',base+'/pip/jobs')).find((row:{id:string})=>row.id===projectJob.id)?.status,{timeout:10000}).toBe('complete');
+ await call(b.token,'POST',base+'/pip/jobs/'+scoped.id+'/retry',{revision:state.head,confirm:true},403);
+ expect(await call(a.token,'GET',base+'/pip/jobs/'+scoped.id+'/history',undefined,404)).toBeDefined();
+ const route=base+'/pip/notifications';
+ await call(b.token,'PUT',route,{version:0,enabledKinds:[]});
+ await call(b.token,'PUT',route,{version:0,enabledKinds:['analysis']},409);
+ await call(b.token,'PUT',route,{version:1,enabledKinds:['shell']},400);
+ await f.restart();expect(await call(b.token,'GET',route)).toEqual({version:1,enabledKinds:[]});
+ expect((await call(admin,'GET',route)).enabledKinds).toHaveLength(3);
+ }finally{await f.close();}
+},30000);
+
+it('exports bounded private task/history pages with restart-stable signed cursors and current authorization',async()=>{
+ const f=await session(),{call,a,b,base,admin}=f;
+ try{
+ const state=await call(a.token,'POST',base+'/states',{name:'Exports',owner:'Luca'});
+ for(let i=0;i<5;i++){const job=await call(a.token,'POST',base+'/pip/jobs',{state:state.id,revision:state.head,delaySeconds:3600,requestKey:crypto.randomUUID()});await call(a.token,'DELETE',base+'/pip/jobs/'+job.id);}
+ await call(b.token,'POST',base+'/pip/jobs',{state:state.id,revision:state.head,delaySeconds:3600});
+ const url=base+'/pip/jobs/export';const first=await call(a.token,'GET',url+'?limit=2');expect(first.items).toHaveLength(2);expect(first.items[0].history.map((h:{status:string})=>h.status)).toEqual(['queued','cancelled']);
+ expect(JSON.stringify(first)).not.toMatch(/grant_json|epoch|issuer|subject|authorizationExpires/);
+ await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);
+ await call(a.token,'GET',url+'?cursor='+first.next+'x',undefined,400);
+ await call(a.token,'GET',url+'?cursor='+first.next+'&limit=3',undefined,400);
+ await call(a.token,'GET',url+'?limit=21',undefined,400);
+ await f.restart();let cursor=first.next;const ids=first.items.map((row:{id:string})=>row.id);
+ while(cursor){const page=await call(a.token,'GET',url+'?cursor='+cursor);ids.push(...page.items.map((row:{id:string})=>row.id));cursor=page.next;}
+ expect(ids).toHaveLength(5);expect(new Set(ids).size).toBe(5);expect(ids).toEqual([...ids].sort());
+ expect((await call(b.token,'GET',url)).items).toHaveLength(1);
+ await call(admin,'PATCH',base+'/members/'+a.member.id,{role:null});
+ await call(a.token,'GET',url+'?cursor='+first.next,undefined,404);
+ }finally{await f.close();}
+},30000);
+
+it('exports opt-in source results with secret omissions, scoped cursors and no execution side effects',async()=>{
+ const f=await session(),{call,a,b,base,admin}=f;
+ const db=new DatabaseSync(join(f.root,'companion.sqlite'));
+ try{
+ const state=await call(a.token,'POST',base+'/states',{name:'Source export',owner:'Luca'});
+ for(let i=0;i<5;i++){
+  const job=await call(a.token,'POST',base+'/pip/jobs',{state:state.id,revision:state.head,delaySeconds:3600,requestKey:crypto.randomUUID()});
+  await call(a.token,'DELETE',base+'/pip/jobs/'+job.id);
+ }
+ db.prepare('UPDATE companion_jobs SET detail=?,analysis=?').run('secret=never-export-this',JSON.stringify([
+  {path:'src/session.ts',line:1,code:2322,message:'Type mismatch',hiddenPrompt:'do not export'},
+  {path:'src/secret.ts',line:2,code:1,message:'Bearer private-token'},
+ ]));
+ const before=JSON.stringify(db.prepare('SELECT * FROM companion_jobs ORDER BY id').all());
+ const history=JSON.stringify(db.prepare('SELECT * FROM job_history').all());
+ const url=base+'/pip/jobs/results/export',metadata=base+'/pip/jobs/export';
+ const page=await call(a.token,'GET',url+'?limit=1');
+ expect(page.project).toBe(base.split('/').pop());
+ expect(page.items[0]).toMatchObject({revision:state.head,detail:null,analysis:[
+  {path:'src/session.ts',line:1,code:2322,message:'Type mismatch'},
+  {path:'src/secret.ts',line:2,code:1,message:null},
+ ],omitted:['detail','analysis.1.message']});
+ expect(JSON.stringify(page)).not.toMatch(/never-export|private-token|hiddenPrompt|grant_json|epoch/);
+ const meta=await call(a.token,'GET',metadata+'?limit=1');
+ expect(meta.items[0]).not.toHaveProperty('detail');
+ await call(a.token,'GET',metadata+'?cursor='+page.next,undefined,400);
+ await call(a.token,'GET',url+'?cursor='+meta.next,undefined,400);
+ await call(b.token,'GET',url+'?cursor='+page.next,undefined,400);
+ await call(a.token,'GET',url+'?cursor='+page.next+'x',undefined,400);
+ await call(a.token,'GET',url+'?cursor='+page.next+'&limit=2',undefined,400);
+ const decoded=JSON.parse(Buffer.from(page.next.split('.')[0],'base64url').toString());
+ const expired=Buffer.from(JSON.stringify({...decoded,expires:Date.now()-1})).toString('base64url');
+ const key=Buffer.from(String(db.prepare('SELECT secret FROM companion_export_key WHERE id=1').get()!.secret),'hex');
+ const signature=createHmac('sha256',key).update(expired).digest('base64url');
+ await call(a.token,'GET',url+'?cursor='+expired+'.'+signature,undefined,400);
+ const foreign=await call(admin,'POST','/projects',{name:'Other'});
+ await call(a.token,'GET','/projects/'+foreign.id+'/pip/jobs/results/export?cursor='+page.next,undefined,404);
+ await f.restart();
+ expect((await call(a.token,'GET',url+'?cursor='+page.next)).items).toHaveLength(1);
+ expect(JSON.stringify(db.prepare('SELECT * FROM companion_jobs ORDER BY id').all())).toBe(before);
+ expect(JSON.stringify(db.prepare('SELECT * FROM job_history').all())).toBe(history);
+ db.prepare("UPDATE companion_jobs SET analysis='{'").run();
+ await call(a.token,'GET',url,undefined,409);
+ expect((await call(a.token,'GET',metadata)).items).toHaveLength(5);
+ for(const malformed of ['{',JSON.stringify([{path:'file.ts',line:-1,code:1,message:'bad'}]),JSON.stringify([{path:'file.ts',line:1,code:1,message:'x'.repeat(8193)}]),JSON.stringify([{path:'file.ts',line:1,code:1,message:'€'.repeat(3000)}])]){
+  db.prepare('UPDATE companion_jobs SET analysis=?').run(malformed);
+  await call(a.token,'GET',url,undefined,409);
+ }
+ const large=JSON.stringify(Array.from({length:7},()=>({path:'file.ts',line:1,code:1,message:'x'.repeat(8000)})));
+ db.prepare('UPDATE companion_jobs SET analysis=?,detail=?').run(large,'Summary');
+ await call(a.token,'GET',url+'?limit=5',undefined,413);
+ // Each field fits its bound, but the aggregate can require a smaller page.
+ expect((await call(a.token,'GET',url+'?limit=1')).items).toHaveLength(1);
+ db.prepare('UPDATE companion_jobs SET analysis=?,detail=?').run('[]','x'.repeat(8193));
+ await call(a.token,'GET',url,undefined,409);
+ await call(admin,'PATCH',base+'/members/'+a.member.id,{role:null});
+ await call(a.token,'GET',url+'?cursor='+page.next,undefined,404);
+ }finally{db.close();await f.close();}
+},30000);

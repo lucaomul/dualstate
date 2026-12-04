@@ -56,3 +56,13 @@ The runtime uses local SQLite and one exclusive data root. Private conversations
 ## Channels and direct messages
 
 Open Team for the whole-organization channel or assigned team channels, and Builder for two-person conversations about a specific project revision. A project grant and an organization or team assignment are independent. Server-side audience checks apply to threads, replies and mentions. [Channel contracts, limits and tested workflows](REVIEW_WORKBENCH.md)
+
+### Recovering a provider attempt
+
+Assistant messages can carry an optional `attempt` field with the model, draft mode and static-impact option. A failed, cancelled or interrupted attempt also supplies its original request inside the same private conversation. Older messages lack this metadata. **Prepare retry** restores the original request, source path and options for review. The previous revision remains the expected revision on resend and a changed state returns 409. A user can clear the retry and prepare a fresh request against the current state. Preparing a retry consumes no provider request. Explicit sends still use the current authorization, provider connection and request budget.
+
+## Organization review policy
+
+The organization owner can require a second active project maintainer to review every integration candidate in the organization. Members can read the policy with `GET /api/organizations/:org/review-policy`. The owner changes it with `PUT` at the same path using `{version, requirePeerReview, confirm: true}`. Owners and delegated administrators can inspect the most recent 100 changes at `GET …/review-policy/history`. Organization policy cannot disable the workspace-wide setting.
+
+The check status and Pip use the effective policy. Approval rechecks it against the current candidate and roles, including candidates created before a policy change. Completed approvals retain the governing policy version and the exact peer review in their Passport. Settings changes apply to future approvals and preserve the historical evidence.

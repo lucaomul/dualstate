@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,9 +12,11 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
   const upstream = join(root, 'upstream');
   await mkdir(upstream);
   const admin = 'github-browser-administrator-fixture';
+  const webhook = randomBytes(32).toString('hex');
   const credential = 'github-browser-installation-fixture';
   const source = { id: 700, full_name: 'example/private-tool', private: true, default_branch: 'trunk' };
   const key = String(generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  let providerCheck='failure';
   let publication: { number: number; state: 'open' | 'closed'; merged_at?: string; head: unknown; base: unknown } | undefined;
   const readRef = async (ref: string) => (await git(upstream, 'rev-parse', '--verify', 'refs/heads/' + ref)).trim();
   const app = new GitHubApp('100', 200, key, async (input, config) => {
@@ -36,10 +38,19 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
         base: { ref: base, repo: { id: 700 } } };
       return Response.json(publication, { status: 201 });
     }
+    if(url.pathname.endsWith('/check-runs') && publication){
+      const head=publication.head as {sha:string};
+      return Response.json({total_count:1,check_runs:[{id:13,name:'Browser suite',head_sha:head.sha,status:'completed',conclusion:providerCheck,completed_at:'2026-01-01T01:00:00Z'}]});
+    }
+    if(url.pathname.endsWith('/pulls/17/reviews') && publication){
+      const head=publication.head as {sha:string};
+      return Response.json([{id:14,user:{login:'fixture-reviewer'},state:'COMMENTED',commit_id:head.sha},
+        {id:15,user:{login:'fixture-reviewer'},state:'APPROVED',commit_id:'b'.repeat(40)}]);
+    }
     if (url.pathname === '/repos/example/private-tool/pulls/17') return Response.json(publication);
     throw new Error('Unexpected mocked provider operation');
   });
-  const api = await createApi({ root, token: admin, github: app, githubPublish: true, webRoot: resolve('apps/web/dist'),
+  const api = await createApi({ root, token: admin, github: app, githubWebhookSecret: webhook, githubPublish: true, webRoot: resolve('apps/web/dist'),
     fetchSource: async (cwd, url, branch, access, depth = 1) => {
       expect(url).toBe('https://github.com/example/private-tool.git');
       expect(access).toBe(credential);
@@ -107,6 +118,40 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
     await page.getByRole('button', { name: 'Create pull request', exact: true }).click();
     await expect(page.getByText('Recorded status · open', { exact: false })).toBeVisible();
     expect(await readRef('trunk')).toBe(after);
+    const reader=await (await page.request.post(endpoint+'/members',{headers,data:{name:'Check reader',role:'reader'}})).json();
+    expect((await page.request.get(endpoint+'/github/integrations/'+report.id+'/publication-evidence?kind=checks',{headers:{authorization:'Bearer '+reader.token}})).status()).toBe(403);
+    await page.getByRole('button',{name:'GitHub check runs',exact:true}).click();
+    await expect(page.getByText('Browser suite · completed · failure')).toBeVisible();
+    if(process.env.DUALSTATE_REVIEW_SCREENSHOTS){
+      await mkdir(process.env.DUALSTATE_REVIEW_SCREENSHOTS,{recursive:true});
+      await page.setViewportSize({width:1440,height:1000});
+      await page.getByRole('region',{name:'Remote pull request evidence'}).scrollIntoViewIfNeeded();
+      await page.screenshot({path:join(process.env.DUALSTATE_REVIEW_SCREENSHOTS,'publication-checks.png'),animations:'disabled'});
+    }
+    const observation=endpoint+'/github/integrations/'+report.id+'/publication-evidence';
+    const previouslySeen=await (await page.request.get(observation+'?kind=checks',{headers})).json();
+    providerCheck='neutral';
+    expect((await page.request.post(observation,{headers,data:{kind:'checks',page:1,revision:report.candidate,
+      confirm:true,fingerprint:previouslySeen.fingerprint}})).status()).toBe(409);
+    providerCheck='failure';
+    const shareButton=page.getByRole('button',{name:'Share counts in Passport'});
+    const passport=endpoint+'/integrations/'+report.id+'/passport';
+    const readerHeaders={authorization:'Bearer '+reader.token};
+    page.once('dialog',dialog=>dialog.dismiss());await shareButton.click();
+    expect((await (await page.request.get(passport,{headers:readerHeaders})).json()).publicationEvidence).toEqual([]);
+    page.once('dialog',dialog=>dialog.accept());await shareButton.click();
+    const sharedPanel=page.getByRole('region',{name:'Shared provider evidence'});
+    await expect(sharedPanel.getByText('1 failure',{exact:true})).toBeVisible();
+    const summary=(await (await page.request.get(passport,{headers:readerHeaders})).json()).publicationEvidence;
+    expect(summary).toHaveLength(1);expect(summary[0].revision).toBe(report.candidate);
+    expect(JSON.stringify(summary)).not.toContain('Browser suite');
+    const deletePath=endpoint+'/integrations/'+report.id+'/shared-publication-evidence/'+summary[0].id;
+    expect((await page.request.delete(deletePath,{headers:readerHeaders,data:{confirm:true}})).status()).toBe(403);
+    page.once('dialog',dialog=>dialog.accept());await sharedPanel.getByRole('button',{name:'Remove shared summary'}).click();
+    await expect(sharedPanel).toHaveCount(0);
+    await page.getByRole('button',{name:'GitHub reviews',exact:true}).click();
+    await expect(page.getByText('fixture-reviewer · commented')).toBeVisible();
+    await expect(page.getByText(/1 review record.*unspecified commit/)).toBeVisible();
     publication!.state = 'closed';
     publication!.merged_at = '2026-01-01T00:00:00Z';
     await page.getByRole('button', { name: 'Refresh GitHub status' }).click();
@@ -114,11 +159,22 @@ test('imports a repository, publishes an approved candidate, and refreshes the e
     await expect(page.getByRole('link', { name: 'Open pull request #17 on GitHub' })).toHaveAttribute('href',
       'https://github.com/example/private-tool/pull/17');
     await page.goto(projectUrl);
+    await expect(page.getByRole('button', { name: 'Fetch and compare' })).toBeEnabled();
+    const event = JSON.stringify({ action: 'removed', installation: { id: 200 }, repositories_removed: [{ id: 700 }] });
+    const signature = createHmac('sha256', webhook).update(event).digest('hex');
+    const delivery = await page.request.post(browserOrigin + '/api/github/webhooks', { data: event, headers: {
+      'content-type': 'application/json', 'x-github-event': 'installation_repositories',
+      'x-github-delivery': randomUUID(), 'x-hub-signature-256': 'sha256=' + signature,
+    } });
+    expect(delivery.status()).toBe(204);
+    await expect(page.getByRole('button', { name: 'Fetch and compare' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Revalidate repository access' }).click();
+    await expect(page.getByRole('button', { name: 'Fetch and compare' })).toBeEnabled();
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm disconnect' }).click();
     await expect(page.getByRole('heading', { name: 'GitHub synchronization' })).toHaveCount(0);
     const disconnected = await (await page.request.get(endpoint, { headers })).json();
     expect(disconnected.github).toBeUndefined();
     expect(disconnected.states).toHaveLength(1);
-  } finally { await api.close(); await rm(root, { force: true, recursive: true }); }
+  } finally { await page.close(); await api.close(); await rm(root, { force: true, recursive: true }); }
 });
