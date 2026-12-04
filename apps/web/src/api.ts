@@ -15,12 +15,13 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
 export function subscribeToWorkspace(onChange: () => void, status: (state: 'connecting' | 'live' | 'polling') => void) {
   const lifetime = new AbortController();
   status('connecting');
+  let cursor: number | undefined;
   let retry: ReturnType<typeof setTimeout>;
   async function connect() {
     try {
       const token = sessionStorage.getItem('dualstate-token');
       const response = await fetch('/api/events', {
-        headers: token ? { Authorization: 'Bearer ' + token } : undefined,
+        headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(cursor !== undefined && { 'Last-Event-ID': String(cursor) }) },
         signal: lifetime.signal,
       });
       if (!response.ok || !response.body) return;
@@ -34,7 +35,19 @@ export function subscribeToWorkspace(onChange: () => void, status: (state: 'conn
         pending += value;
         const frames = pending.split('\n\n');
         pending = frames.pop() ?? '';
-        if (frames.includes('data: workspace')) onChange();
+        let changed = false;
+        for (const frame of frames) {
+          const id = /^id: (\d+)$/m.exec(frame);
+          if (id && frame.includes('event: checkpoint')) { cursor = Number(id[1]); continue; }
+          if (!frame.split('\n').includes('data: workspace')) continue;
+          if (!id) { changed = true; continue; }
+          const seq = Number(id[1]);
+          if (frame.includes('event: reset') || cursor === undefined || seq > cursor) {
+            cursor = seq;
+            changed = true;
+          }
+        }
+        if (changed) onChange();
       }
     } catch {
       // Periodic queries cover proxies and browsers where streaming is unavailable.

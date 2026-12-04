@@ -199,6 +199,7 @@ export interface OperationsStatus {
   projects: number;
   states: number;
   freeBytes: number | null;
+  workspaceEvents?: { retained: number; subscribers: number };
   analysisJobs: Record<string, number>;
   candidateChecks: Record<string, number>;
   checkProfileConfigured: boolean;

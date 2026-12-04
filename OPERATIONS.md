@@ -43,3 +43,9 @@ Static HTML previews require no runtime service. In Code Studio, the Tests view 
 An API process with `DUALSTATE_WORKSPACE_WRITER` set to a fixed HTTP(S) origin runs as a stateless edge. Set `DUALSTATE_HOST` and `DUALSTATE_PORT` to configure the listener. Route all edges to the same trusted writer. Use TLS outside loopback and restrict direct writer access to trusted networks. Run the filesystem and SQLite workspace at the writer only. Edges stream requests, browser events and downloads while the writer performs authorization, Git mutations, lease reconciliation and durable state storage. The existing workspace lock still rejects a second writer.
 
 On a writer outage edges return 502. Reconnect after the writer restarts on the same local volume. Runners retain the existing bounded lease timeout and retry count. Their last heartbeat is stored across API restarts. This topology does not provide active-active Git writers, external durable event replay or automatic cross-host failover.
+
+## Workspace event replay
+
+The single writer stores scoped invalidations in `events.sqlite`. Both serving edges forward `Last-Event-ID` to the writer. Replay rechecks current authorization and returns only invalidations that the subscriber can still read. These events refresh snapshots and never replay Git mutations. The queue retains up to 10,000 events for seven days and admits at most 24 subscribers per process. A cursor outside the replay window of 512 events triggers a snapshot reset. The operations endpoint reports retained events and subscribers.
+
+Compose restarts the writer on process failure. The SQLite write lock stays held for the life of a writer and the OS releases it on exit. This requires a volume with reliable SQLite locking. Moving the writer to another host still requires storage fencing, routing coordination, and a deployment recovery drill.

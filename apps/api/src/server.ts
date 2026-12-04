@@ -210,7 +210,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const timeline = new ProjectTimeline(join(options.root, 'timeline.sqlite'));
   const pendingAnalysis = new Map<string, ReturnType<typeof setTimeout>>();
   const archiveResponses = new Set<string>();
-  const events = new WorkspaceEvents();
+  const events = new WorkspaceEvents(join(options.root, 'events.sqlite'));
   const api = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 30_000 });
   await api.register(rateLimit, { max: requestBudget, timeWindow: '1 minute', cache: 10_000,
     errorResponseBuilder: () => new InputError('Request limit reached. Try again shortly.', 429),
@@ -222,11 +222,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.addContentTypeParser('application/zip', { parseAs: 'buffer', bodyLimit: MAX_ARCHIVE }, (_request, body, done) => done(null, body));
   api.addHook('preClose', async () => {
     readiness.stop();
-    events.close();
+    events.stop();
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { try { await jobs.close(); savedPreviews.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); billing?.close(); } finally { unlock(); } });
+  api.addHook('onClose', async () => { try { await jobs.close(); events.close(); savedPreviews.close(); companion.db.close(); checks.close(); collaboration.close(); timeline.close(); pip.close(); connections.close(); workspace.close(); members.close(); billing?.close(); } finally { unlock(); } });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -338,13 +338,17 @@ export async function createApi(options: { root: string; token?: string; webRoot
       return Boolean(current && (current.admin || Object.keys(current.roles).length));
     }
     if (!canSubscribe(request.access ?? undefined)) throw new InputError('Project membership is required for live updates', 403);
+    const raw = request.headers['last-event-id'];
+    if (raw !== undefined && (typeof raw !== 'string' || !/^\d{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))))
+      throw new InputError('Invalid event replay cursor', 400);
+    const cursor = raw === undefined ? undefined : Number(raw);
     const stream = events.connect(change => {
       const current = auth.access(principal);
       if (!current) return false;
       if (current.admin) return true;
       return Boolean(change.membership === current.actor.id ||
         (change.project && Object.hasOwn(current.roles, change.project)));
-    }, () => canSubscribe(auth.access(principal)));
+    }, () => canSubscribe(auth.access(principal)), cursor);
     let expiration: ReturnType<typeof setTimeout> | undefined;
     if (principal.kind === 'supabase') {
       expiration = setTimeout(() => stream.end(), Math.min(2_147_483_647, principal.identity.expiresAt - Date.now())).unref();
@@ -357,7 +361,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);
     const { status, reasons, freeBytes } = await readiness.status();
     return { since, responses: { ...responses }, ...workspace.counts(),
-      freeBytes, analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
+      freeBytes, workspaceEvents: events.stats(), analysisJobs: jobs.counts(), candidateChecks: checks.counts(),
       checkProfileConfigured: Boolean(profile), runnerLastSeen: checks.lastSeen(), readiness: { status, reasons } };
   });
   api.get('/api/operations/readiness', request => {

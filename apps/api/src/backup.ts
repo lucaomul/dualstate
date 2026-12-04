@@ -71,7 +71,7 @@ async function newOutside(source: string, path: string) {
 function inspectDatabases(root: string) {
   const ids = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const catalog = new Map<string, string[]>();
-  for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite']) {
+  for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite', 'events.sqlite']) {
     const file = join(root, name);
     try {
       if (!lstatSync(file).isFile()) throw new Error('Expected a regular database file ' + name);
