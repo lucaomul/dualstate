@@ -116,6 +116,8 @@ export function reactPreviewRoutes(
           .object({ entry: z.enum(['src/App.tsx', 'src/App.jsx', 'App.tsx', 'App.jsx']), html: z.string().max(262144) })
           .parse(await response.json());
         const sanitized = await renderStaticPreview(revision, 'index.html', data.html, async () => undefined);
+        // A live state can advance while its immutable archive is at the broker.
+        await workspace.previewRevision(project, ref, revision);
         authorize(req, project, 'contributor');
         const result = {
           revision,
