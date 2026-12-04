@@ -28,7 +28,7 @@ try {
     root,
     token,
     webRoot: resolve('apps/web/dist'),
-    liveStartsPerDay: process.env.PLAYWRIGHT_CHROMIUM ? 4 : 2,
+    liveStartsPerDay: process.env.PLAYWRIGHT_CHROMIUM ? 5 : 2,
     builderKey: randomBytes(32).toString('base64'),
     providerTransport: async (url) => String(url).endsWith('/models')
       ? Response.json({ data: [{ id: 'controlled-model' }] })
@@ -92,7 +92,7 @@ try {
     await page.addInitScript((key) => sessionStorage.setItem('dualstate-token', key), token);
     await page.goto(origin + '/#team?project=' + p.id);
     await page.getByLabel('Inspect a development state').selectOption(src);
-    await expect(page.getByText('Up to 4 interactive starts per UTC day', {exact:false})).toBeVisible();
+    await expect(page.getByText('Up to 5 interactive starts per UTC day', {exact:false})).toBeVisible();
     await page.getByRole('button', { name: 'Start interactive preview' }).click();
     const surface = page.getByRole('button', { name: 'Interactive application viewport' });
     await surface.waitFor({ timeout: 40000 });
@@ -137,6 +137,12 @@ try {
     const livePane = page.locator('.live-browser');
     await expect(livePane.getByText('Hot update', { exact: true })).toBeVisible();
     await expect(livePane.locator('code[title="' + committed.revision + '"]')).toBeVisible();
+    await page.getByRole('button', { name: 'Restart live browser' }).click();
+    await surface.waitFor({ timeout: 40000 });
+    await page.getByText('Application text and runtime diagnostics').click();
+    await expect(page.getByText('Reviewed 7', { exact: true })).toBeVisible();
+    await expect(livePane.locator('code[title="' + committed.revision + '"]')).toBeVisible();
+    await expect(livePane.getByText('Hot update', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Stop live browser' }).click();
     console.log('An authorized Builder proposal stayed in the diff until acceptance and updated the open Vite session.');
     await page.getByRole('button', { name: 'Start interactive preview' }).click();
@@ -145,6 +151,28 @@ try {
   }
   const current = await call('GET', src + '/file?path=src/App.tsx');
   await call('POST', live, {revision: current.revision}, 429);
+  const unsupported = await call('POST', '/projects', {
+    name: 'Missing entry fixture', files: [{ path: 'README.md', content: 'No browser entry.' }],
+  });
+  const failure = await call('POST', '/projects/' + unsupported.id + '/states/stable/live-preview',
+    { revision: unsupported.stable }, 422);
+  assert.match(failure.message, /no supported HTML entry or default React App/);
+  const crashing = await call('POST', '/projects', {
+    name: 'Runtime diagnostics fixture',
+    files: [{ path: 'src/App.jsx', content: "import React from 'react';export default function App(){throw new Error('Controlled preview runtime failure');}" }],
+  });
+  const crashingRoot = '/projects/' + crashing.id;
+  const crashed = await call('POST', crashingRoot + '/states/stable/live-preview', { revision: crashing.stable });
+  const crashedSession = crashingRoot + '/live-sessions/' + crashed.id;
+  let crashFrame = crashed.frame;
+  try {
+    for (let attempt = 0; attempt < 8 && !crashFrame.diagnostics.some(text => text.includes('Controlled preview runtime failure')); attempt++) {
+      await wait(250);
+      crashFrame = await call('POST', crashedSession, { revision: crashing.stable, action: { action: 'frame' } });
+    }
+    assert.equal(crashFrame.revision, crashing.stable);
+    assert.ok(crashFrame.diagnostics.some(text => text.includes('Controlled preview runtime failure')));
+  } finally { await call('DELETE', crashedSession); }
   console.log(
     'Offline Chromium executed React, handled a real click, refreshed a committed change and opened the isolated candidate.',
   );

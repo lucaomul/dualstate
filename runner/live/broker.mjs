@@ -10,9 +10,9 @@ const image = process.env.DUALSTATE_LIVE_IMAGE,
 if (!/^sha256:[a-f0-9]{64}$/.test(image ?? '') || !token || token.length < 32)
   throw new Error('Configure a separate live preview token and immutable image ID');
 const digest = (s) => createHash('sha256').update(s).digest();
-async function close(s) {
+async function close(s, reason = 'stopped') {
   if (!sessions.delete(s.id)) return;
-  s.reject?.(new Error('Preview stopped'));
+  s.reject?.(new Error(reason));
   s.child.stdin.destroy();
   s.child.kill();
   await exec('docker', ['rm', '-f', s.name], { timeout: 8000 }).catch(() => {});
@@ -74,7 +74,12 @@ function allocate() {
     try {
       const msg = JSON.parse(buffer.slice(0, end));
       buffer = buffer.slice(end + 1);
-      if (!s.resolve || !msg.ok) throw new Error('Component build or browser action failed');
+      if (!s.resolve) throw new Error('Unexpected worker response');
+      if (!msg.ok) {
+        const reason = msg.error === 'No supported HTML entry or default React App' ? 'missing_entry' : 'worker_failure';
+        void close(s, reason);
+        return;
+      }
       s.resolve(msg.frame);
     } catch {
       void close(s);
@@ -88,7 +93,7 @@ async function request(s, action) {
   if (s.busy) throw new Error('busy');
   s.busy = true;
   s.last = Date.now();
-  const timer = setTimeout(() => void close(s), action.action === 'start' ? 30000 : 12000);
+  const timer = setTimeout(() => void close(s, 'operation_timeout'), action.action === 'start' ? 30000 : 12000);
   try {
     return await new Promise((resolve, reject) => {
       s.resolve = resolve;
@@ -156,10 +161,11 @@ const server = createServer(async (req, res) => {
     const frame = await request(s, input);
     send(200, { id: s.id, expires: s.until, frame });
   } catch (error) {
-    send(error.message === 'busy' ? 409 : 422, {
-      error:
-        error.message === 'busy' ? 'Preview is processing input' : 'Browser session could not complete its operation',
-    });
+    if (error.message === 'busy') return send(409, { code: 'busy' });
+    if (error.message === 'operation_timeout') return send(504, { code: 'operation_timeout' });
+    if (error.message === 'missing_entry') return send(422, { code: 'missing_entry' });
+    const code = creating ? 'startup_failed' : input?.action === 'sync' ? 'update_failed' : 'action_failed';
+    return send(422, { code });
   } finally {
     clearTimeout(bodyTimer);
   }

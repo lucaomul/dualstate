@@ -67,16 +67,20 @@ export function LiveBrowser({ url, revision, dailyLimit }: { url: string; revisi
     const s = live.current;
     live.current = undefined;
     setSession(undefined);
-    if (s) {
-      setBusy(true);
-      try {
-        await api(control + s.id, 'DELETE');
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        if (mounted.current) setBusy(false);
-      }
+    if (!s) return true;
+    setBusy(true);
+    try {
+      await api(control + s.id, 'DELETE');
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      if (mounted.current) setBusy(false);
     }
+  }
+  async function restart() {
+    if (await stop() && mounted.current) await start();
   }
   function send(command: Command) {
     const target = live.current;
@@ -146,6 +150,7 @@ export function LiveBrowser({ url, revision, dailyLimit }: { url: string; revisi
               Inspect source
             </button>
             <button onClick={() => send({ action: 'refresh' })}>Reload app</button>
+            <button onClick={() => void restart()}>Restart live browser</button>
             <button onClick={() => void stop()}>Stop live browser</button>
           </div>
           <button

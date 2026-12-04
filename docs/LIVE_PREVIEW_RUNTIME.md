@@ -67,3 +67,10 @@ The API checks the allowance before archiving and atomically counts a start imme
 Open **Review draft in Code Studio** on a Builder response to see the proposed replacement diff beside the committed application. Starting the isolated browser is explicit. Analyze the draft and choose **Accept & save** to create a commit in the selected development state. The live pane keeps its session while the runtime capability refreshes and syncs to the saved revision. Its badge continues to show the revision actually rendered during the update. Compatible managed React entries use Vite HMR. Other supported changes may require an in-session reload.
 
 The isolated smoke script drives the reference UI through an authenticated OpenAI-compatible provider fixture, draft review, commit, and HMR in a real gVisor Chromium session. Native provider credentials are only needed for a live vendor round trip.
+
+
+## Interactive recovery and diagnostics
+
+The live broker reports distinct startup, synchronization, timeout and missing-entry failures. The API maps recognized codes to fixed descriptions. It leaves raw worker errors, stack traces and operator details behind the worker boundary. Bounded warning and error messages from the running application stay visible in the authenticated session at the rendered revision.
+
+**Restart live browser** stops the current session and starts a fresh browser for the selected revision. Like a new start, a restart consumes a start from a configured daily allowance. Use **Reload app** to reload inside the existing browser without a new start.

@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Interactive preview recovery
+
+Three preview-related API tests passed along with lint, type checks and build. The isolated browser smoke hot-updated a reviewed Builder change, restarted the browser at the accepted revision, and exercised both a missing entry and a real React runtime exception. A controlled broker response verified timeout classification and that the API excludes arbitrary error text.
+
 ## Independent maintainer review policy
 
 All four focused Chromium access journeys passed with lint, strict type checks and the production build. With the policy enabled, a self-review and a current request for changes both prevented approval. Demoting the reviewing maintainer also blocked approval. After a second active maintainer reviewed the exact candidate, the UI enabled explicit approval and the Passport retained that review.

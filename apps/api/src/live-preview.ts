@@ -46,6 +46,18 @@ const frame = z.object({
   text: z.string().max(1500),
 });
 
+const brokerFailure = z.object({
+  code: z.enum(['missing_entry', 'startup_failed', 'update_failed', 'action_failed', 'operation_timeout', 'busy']),
+});
+const messages: Record<z.infer<typeof brokerFailure>['code'], string> = {
+  missing_entry: 'This revision has no supported HTML entry or default React App.',
+  startup_failed: 'The isolated browser could not start this revision. Check the preview requirements and try again.',
+  update_failed: 'The isolated browser could not update to this revision. Start a fresh preview to retry.',
+  action_failed: 'The isolated browser could not complete the action.',
+  operation_timeout: 'The isolated preview timed out. Start a fresh preview to retry.',
+  busy: 'The isolated preview is processing another action.',
+};
+
 type Session = {
   project: string;
   actor: string;
@@ -79,15 +91,12 @@ export function livePreviewRoutes(
     }).catch(() => {
       throw new InputError('Live browser worker is unavailable', 503);
     });
-    if (!res.ok)
-      throw new InputError(
-        res.status === 404
-          ? 'Live browser expired. Start a new session.'
-          : res.status === 429
-            ? 'Live browser capacity reached.'
-            : 'Browser build or action failed',
-        res.status,
-      );
+    if (!res.ok) {
+      if (res.status === 404) throw new InputError('Live browser expired. Start a new session.', 404);
+      if (res.status === 429) throw new InputError('Live browser capacity reached.', 429);
+      const failure = brokerFailure.safeParse(await res.json().catch(() => undefined));
+      throw new InputError(failure.success ? messages[failure.data.code] : 'Browser build or action failed', res.status);
+    }
     return res.json();
   }
   async function stop(id: string) {

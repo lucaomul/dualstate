@@ -68,3 +68,35 @@ it('enforces a shared organization limit across concurrent project starts, a wor
     await rm(root, {recursive: true, force: true});
   }
 });
+
+it('reports allowlisted live-preview failures without forwarding worker text', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-preview-failure-'));
+  const token = randomBytes(32).toString('hex');
+  let status = 504;
+  let code = 'operation_timeout';
+  const broker = createServer((req, res) => {
+    req.resume();
+    res.writeHead(status, {'Content-Type':'application/json'}).end(JSON.stringify({code, error:'arbitrary worker detail'}));
+  });
+  await new Promise<void>(resolve => broker.listen(0, '127.0.0.1', resolve));
+  const address = broker.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+  const api = await createApi({ root, token, liveBroker: {port: address.port, token: randomBytes(32).toString('hex')} });
+  const headers = { authorization: 'Bearer ' + token };
+  try {
+    const {id, stable} = (await api.inject({method:'POST',url:'/api/projects',headers,payload:{name:'Worker failures'}})).json();
+    const start = () => api.inject({method:'POST',url:'/api/projects/'+id+'/states/stable/live-preview',headers,payload:{revision:stable}});
+    const expired = await start();
+    expect(expired.statusCode).toBe(504);
+    expect(expired.json().message).toContain('timed out');
+    status = 422;
+    code = 'missing_entry';
+    expect((await start()).json().message).toContain('no supported HTML entry');
+    code = 'arbitrary worker detail';
+    expect((await start()).json()).toEqual({message:'Browser build or action failed'});
+  } finally {
+    await api.close();
+    await new Promise<void>(resolve => broker.close(() => resolve()));
+    await rm(root,{recursive:true,force:true});
+  }
+});
