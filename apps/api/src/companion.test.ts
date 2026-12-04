@@ -1,5 +1,5 @@
 import { InputError } from './git.ts';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -537,4 +537,64 @@ it('exports bounded private task/history pages with restart-stable signed cursor
  await call(admin,'PATCH',base+'/members/'+a.member.id,{role:null});
  await call(a.token,'GET',url+'?cursor='+first.next,undefined,404);
  }finally{await f.close();}
+},30000);
+
+it('exports opt-in source results with secret omissions, scoped cursors and no execution side effects',async()=>{
+ const f=await session(),{call,a,b,base,admin}=f;
+ const db=new DatabaseSync(join(f.root,'companion.sqlite'));
+ try{
+ const state=await call(a.token,'POST',base+'/states',{name:'Source export',owner:'Luca'});
+ for(let i=0;i<5;i++){
+  const job=await call(a.token,'POST',base+'/pip/jobs',{state:state.id,revision:state.head,delaySeconds:3600,requestKey:crypto.randomUUID()});
+  await call(a.token,'DELETE',base+'/pip/jobs/'+job.id);
+ }
+ db.prepare('UPDATE companion_jobs SET detail=?,analysis=?').run('secret=never-export-this',JSON.stringify([
+  {path:'src/session.ts',line:1,code:2322,message:'Type mismatch',hiddenPrompt:'do not export'},
+  {path:'src/secret.ts',line:2,code:1,message:'Bearer private-token'},
+ ]));
+ const before=JSON.stringify(db.prepare('SELECT * FROM companion_jobs ORDER BY id').all());
+ const history=JSON.stringify(db.prepare('SELECT * FROM job_history').all());
+ const url=base+'/pip/jobs/results/export',metadata=base+'/pip/jobs/export';
+ const page=await call(a.token,'GET',url+'?limit=1');
+ expect(page.project).toBe(base.split('/').pop());
+ expect(page.items[0]).toMatchObject({revision:state.head,detail:null,analysis:[
+  {path:'src/session.ts',line:1,code:2322,message:'Type mismatch'},
+  {path:'src/secret.ts',line:2,code:1,message:null},
+ ],omitted:['detail','analysis.1.message']});
+ expect(JSON.stringify(page)).not.toMatch(/never-export|private-token|hiddenPrompt|grant_json|epoch/);
+ const meta=await call(a.token,'GET',metadata+'?limit=1');
+ expect(meta.items[0]).not.toHaveProperty('detail');
+ await call(a.token,'GET',metadata+'?cursor='+page.next,undefined,400);
+ await call(a.token,'GET',url+'?cursor='+meta.next,undefined,400);
+ await call(b.token,'GET',url+'?cursor='+page.next,undefined,400);
+ await call(a.token,'GET',url+'?cursor='+page.next+'x',undefined,400);
+ await call(a.token,'GET',url+'?cursor='+page.next+'&limit=2',undefined,400);
+ const decoded=JSON.parse(Buffer.from(page.next.split('.')[0],'base64url').toString());
+ const expired=Buffer.from(JSON.stringify({...decoded,expires:Date.now()-1})).toString('base64url');
+ const key=Buffer.from(String(db.prepare('SELECT secret FROM companion_export_key WHERE id=1').get()!.secret),'hex');
+ const signature=createHmac('sha256',key).update(expired).digest('base64url');
+ await call(a.token,'GET',url+'?cursor='+expired+'.'+signature,undefined,400);
+ const foreign=await call(admin,'POST','/projects',{name:'Other'});
+ await call(a.token,'GET','/projects/'+foreign.id+'/pip/jobs/results/export?cursor='+page.next,undefined,404);
+ await f.restart();
+ expect((await call(a.token,'GET',url+'?cursor='+page.next)).items).toHaveLength(1);
+ expect(JSON.stringify(db.prepare('SELECT * FROM companion_jobs ORDER BY id').all())).toBe(before);
+ expect(JSON.stringify(db.prepare('SELECT * FROM job_history').all())).toBe(history);
+ db.prepare("UPDATE companion_jobs SET analysis='{'").run();
+ await call(a.token,'GET',url,undefined,409);
+ expect((await call(a.token,'GET',metadata)).items).toHaveLength(5);
+ for(const malformed of ['{',JSON.stringify([{path:'file.ts',line:-1,code:1,message:'bad'}]),JSON.stringify([{path:'file.ts',line:1,code:1,message:'x'.repeat(8193)}])]){
+  db.prepare('UPDATE companion_jobs SET analysis=?').run(malformed);
+  await call(a.token,'GET',url,undefined,409);
+ }
+ const large=JSON.stringify(Array.from({length:7},()=>({path:'file.ts',line:1,code:1,message:'x'.repeat(8000)})));
+ db.prepare('UPDATE companion_jobs SET analysis=?,detail=?').run(large,'Summary');
+ await call(a.token,'GET',url+'?limit=5',undefined,413);
+ // Each field fits its bound, but the aggregate can require a smaller page.
+ expect((await call(a.token,'GET',url+'?limit=1')).items).toHaveLength(1);
+ db.prepare('UPDATE companion_jobs SET analysis=?,detail=?').run('[]','x'.repeat(8193));
+ await call(a.token,'GET',url,undefined,409);
+ await call(admin,'PATCH',base+'/members/'+a.member.id,{role:null});
+ await call(a.token,'GET',url+'?cursor='+page.next,undefined,404);
+ }finally{db.close();await f.close();}
 },30000);

@@ -118,7 +118,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
   api.get(root+'/export/projects',route,req=>{
     const {actor,identity}=self(req),page=pagination.context(personalScope(identity),'export-projects',req.query);
     const rows=authorizedProjects(actor).filter(project=>project>page.after).slice(0,page.limit+1);
-    return {version:1,items:rows.slice(0,page.limit).map(project=>({project,pip:'/api/projects/'+project+'/pip/jobs/export',responses:'/api/projects/'+project+'/pip/responses/export',responseHistory:'/api/projects/'+project+'/pip/history/export'})),next:rows.length>page.limit?page.next(rows[page.limit-1]):null,consistency:'live-keyset'};
+    return {version:1,items:rows.slice(0,page.limit).map(project=>({project,pip:'/api/projects/'+project+'/pip/jobs/export',pipResults:'/api/projects/'+project+'/pip/jobs/results/export',responses:'/api/projects/'+project+'/pip/responses/export',responseHistory:'/api/projects/'+project+'/pip/history/export'})),next:rows.length>page.limit?page.next(rows[page.limit-1]):null,consistency:'live-keyset'};
   });
   api.get(root+'/export/memory-history',route,req=>{
     const {identity}=self(req),scope=personalScope(identity),page=pagination.context(scope,'personal-memory-history',req.query);
@@ -131,7 +131,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       {id:'authorized-projects',endpoint:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor'},
       {id:'private-conversations',endpoint:root+'/export/conversations',availability:'available',completion:'complete',pagination:'signed-cursor',transcripts:'Follow each item export link; current project access required'},
       {id:'provider-usage',endpoint:'/api/builder/usage/export',availability:'available',completion:'complete',retentionDays:30,pagination:'after-uuid'},
-      {id:'pip-tasks-and-preferences',discovery:root+'/export/projects',availability:'available',completion:'partial',note:'Retained task metadata/history and current private preferences; raw diagnostic/result text excluded'},
+      {id:'pip-tasks-and-preferences',discovery:root+'/export/projects',availability:'available',completion:'complete',note:'Metadata/history/preferences plus separate opt-in source results with secret-field omission disclosure'},
       {id:'personal-memory',endpoint:'/api/pip/memories',availability:'available',completion:'complete',maximumRecords:100},
       {id:'personal-pip-responses',discovery:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor',note:'Current-scope retained dispositions and personal acknowledgment/dismissal history'},
       {id:'personal-memory-audit',endpoint:root+'/export/memory-history',availability:'available',completion:'complete',pagination:'signed-cursor',retentionDays:30},

@@ -309,6 +309,12 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
     const input=z.object({revision,action:z.enum(['pause','resume','cancel']),confirm:z.literal(true)}).strict().parse(req.body);
     return jobs.controlSeries(project,owner(req),z.object({series:id}).parse(req.params).series,input.revision,input.action,g=>allowed(g,project));
   });
+  api.get(base+'/jobs/results/export',req=>{
+    const project=projectId(req);o.requireRole(req,project,'reader');
+    const page=exporter.page(project,owner(req),req.query,true);
+    o.requireRole(req,project,'reader');
+    return page;
+  });
   api.get(base+'/jobs/export',req=>{
     const project=projectId(req);o.requireRole(req,project,'reader');
     const identity=owner(req),page=exporter.page(project,identity,req.query);
