@@ -2,46 +2,50 @@
   "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE \u2014 CONTINUE ENGINEERING",
   "repository": "lucaomul/dualstate",
   "branch": "feat/dualstate-account-controls",
-  "latestPushedCommit": "0377977bc1d383a7212f81122f0cd388cb1d5d91",
+  "latestPushedCommit": "07a07a66bdf42917d1bf60ddbd26893a07d1f67f",
   "commitSemantics": "Exact verified implementation head. This handoff is committed in a documentation-only successor; resolve that SHA with git log -1 --format=%H -- docs/FULL_BACKEND_CONTINUATION.json. Application code is unchanged in the successor.",
-  "priorCheckpoint": "107b5382aab88591b3476c2917eb1bd7e244d55a",
+  "priorCheckpoint": "ea800a0306b99c13b919965bdb86662a7bbe4e35",
   "sprintCommits": [
-    "11b6bfb25575e8d419810d6b0176c199d2e9131a",
-    "b95ab6d182f60e32a14e2c5d9766a09d0394f751",
-    "0377977bc1d383a7212f81122f0cd388cb1d5d91"
+    "c0a7e826fcd334322c8ec5da426b0e2e73399dec",
+    "6a7bf1bb4f82d60a6293f6ab4158cf25a5151c71",
+    "07a07a66bdf42917d1bf60ddbd26893a07d1f67f"
   ],
   "implemented": [
-    "Account export manifest with explicit collection coverage/availability and additive summary link",
-    "Signed restart-stable authorized project and private assistant conversation indexes; 1\u201320 rows; owner/collection/expiry/page-size binding; dynamic project authorization",
-    "Retained personal Pip finding/disposition and acknowledgment/dismissal history exports; account/project-scoped signed pagination",
-    "Content-free private memory audit export; signed pagination and declared retention",
-    "Private transcript export includes model/request, draft/impact flags, failure and change-scope metadata alongside existing controls/skills/tool receipts"
+    "Read-only account-wide Builder application index and transcript evidence; strict actor/state/source/receipt validation; no Git recovery during export",
+    "Durable bounded journal of new application requests: actual completion/replay, rejection/failure codes, prepared receipts and restart interruption; paginated per-proposal export links",
+    "Signed account/proposal cursors and current owner/project access checks on every application export page",
+    "Own user-authored shared project/direct message export under current author/audience/project authorization; excludes private assistant and AI/system messages"
   ],
   "filesChanged": [
-    "apps/api/src/export-pagination.ts",
-    "apps/api/src/account-routes.ts",
+    "apps/api/src/builder-application-evidence.ts",
+    "apps/api/src/builder-application-evidence.test.ts",
+    "apps/api/src/builder-application-journal.ts",
+    "apps/api/src/builder-application-journal.test.ts",
+    "apps/api/src/workspace.ts",
     "apps/api/src/builder.ts",
+    "apps/api/src/account-routes.ts",
     "apps/api/src/server.ts",
-    "apps/api/src/pip-store.ts",
     "apps/api/src/account-controls.test.ts",
     "docs/ACCOUNT_CONTROLS.md"
   ],
   "tests": {
     "fullVitest": {
-      "passed": 206,
-      "files": 50
+      "passed": 213,
+      "files": 52
     },
-    "focusedAccountAndPipStore": 9,
-    "focusedAccountAndBuilder": 10,
+    "focusedJournalAccountWorkspace": 28,
     "chromium": {
-      "passed": 1,
-      "suite": "tests/account-controls.spec.ts"
+      "passed": 5,
+      "suites": [
+        "tests/account-controls.spec.ts",
+        "tests/team-builder.spec.ts"
+      ]
     },
     "lint": "PASSED",
     "typecheck": "PASSED",
     "productionBuild": "PASSED",
     "isolated": "Not rerun; historical Batch05 evidence only",
-    "evidence": "/workspace/dualstate-portability-evidence"
+    "evidence": "/workspace/dualstate-application-evidence"
   },
   "functionalChecklist": {
     "file": "docs/FUNCTIONAL_COMPLETION.json",
@@ -52,22 +56,24 @@
     "note": "No package promoted based on subcriteria alone; external validation is separate."
   },
   "nextConcreteTask": {
-    "objective": "Export durable Builder proposal-application evidence through private transcript/account export without mutating Git or recovering receipts as a side effect",
+    "objective": "Export own organization-channel posts and integration review notes/decisions under current tenant/team/project authorization, extending the partial shared-authored collection",
     "files": [
+      "apps/api/src/org-channels.ts",
+      "apps/api/src/organizations.ts",
       "apps/api/src/workspace.ts",
-      "apps/api/src/builder.ts",
       "apps/api/src/account-routes.ts",
+      "apps/api/src/server.ts",
       "apps/api/src/account-controls.test.ts",
       "docs/ACCOUNT_CONTROLS.md"
     ],
     "acceptance": [
-      "Add a read-only Workspace application-evidence accessor bound to project/state/proposal (proposal key is room UUID + dash + message ID)",
-      "Include retained receipt plus completed vs recorded-but-incomplete state on exported private proposal messages; require current project access and room ownership",
-      "Do not call the existing Workspace.builderReceipt recovery path from export: it can run Git and mark completion",
-      "Never mark an incomplete recorded receipt as applied/verified; validate malformed JSON and revision/state bindings and fail closed",
-      "Test completed and interrupted receipts, restart, other-project/state records with guessed proposal keys, other room owners, revoked access, and read-only database/Git behavior",
-      "Update manifest builder-application-evidence availability only after implementation/tests pass",
-      "Then implement authorized own-authored shared project/direct/org channel/review record export; the account portability package must remain PARTIAL until this coverage and source-bearing task-result policy are resolved"
+      "Return only records authored by the authenticated account, with original organization/channel/project/report/revision and event identifiers where recorded",
+      "Recheck current organization seat/membership and actual restricted-team assignment for each page; an owner/admin role alone must not grant team-channel data",
+      "Review exports must require current project access and filter each notes/reviews array by exact actor ID; exclude other authors, private prompts, credentials and unrelated report payloads",
+      "Use bounded deterministic signed account/collection-bound pagination with restart persistence, cursor expiry/tamper rejection and explicit retained/live coverage",
+      "Test other tenants/authors, restricted team removal, seat loss/project revocation between pages, restart, pagination and closed-account denial",
+      "Only update manifest collection coverage after executable tests pass; preserve existing APIs and shared Git/audit assets",
+      "After this collection, implement explicit authorized coverage/policy for source-bearing Pip task analysis/detail fields currently omitted; do not mark complete portability until these criteria are closed"
     ]
   },
   "outstandingImplementation": [
@@ -81,11 +87,12 @@
     "Cross-host fencing/recovery contracts and genuine external infrastructure tests"
   ],
   "limitations": [
-    "All new indexes use live keyset semantics rather than frozen cross-store snapshots",
-    "Current access is recomputed per request; revoked project contents are intentionally not exportable through old cursors",
-    "Existing retention remains authoritative; deleted/expired records are not reconstructed",
-    "Signing keys are private SQLite state included in existing backups",
-    "Normal HTTPS git authentication stopped during this sprint; existing gh credentials worked via git -c credential.helper='!gh auth git-credential' push (no global configuration change)"
+    "Application export never runs Git or sets completed bits. Completed means persisted evidence, not independent Git verification; incomplete/prepared receipts require explicit recovery validation",
+    "The new attempt journal retains the last 100 records per proposal while preserving in-flight attempts; canonical protected application receipts are not deleted by journal retention",
+    "Old writers/unrecorded preflight failures/overwritten legacy receipts cannot be reconstructed; journal coverage begins with supporting API code",
+    "All export indexes are live keyset views, not frozen cross-store snapshots; current authorization applies even to previously obtained cursors",
+    "Shared authored export currently covers project discussions/direct messages only, not organization channels or integration reviews",
+    "Source-bearing Pip analysis/detail fields remain outside the metadata-only task export"
   ],
   "externalVerification": [
     "PENDING \u2014 REQUIRES LARGER RUNNER: combined interactive React/Vue/Svelte/simultaneous gVisor workflows; use docs/LOCAL_VERIFICATION_LUCA_SHAY.md",
@@ -108,12 +115,13 @@
       "Retained provider usage/receipts",
       "Pip task metadata/history/preferences",
       "Personal memory notes and audit",
-      "Personal finding dispositions and acknowledgment/dismissal audit"
+      "Personal finding dispositions and acknowledgment/dismissal audit",
+      "Durable Builder application evidence and retained attempt journal",
+      "Own current-authorized project discussion/direct user messages"
     ],
     "missingAcceptance": [
-      "Durable workspace proposal-application receipts in account export",
-      "Current-scope user-authored shared project/direct/org-channel posts and review records",
-      "Explicit complete coverage/policy for source-bearing Pip task analysis/detail fields currently omitted by metadata-only export"
+      "Own current-authorized organization-channel posts and integration review notes/decisions",
+      "Complete source-bearing Pip task analysis/detail export coverage/policy"
     ],
     "externalOnly": [
       "Live Supabase upstream erasure acknowledgment and hosted identity round trips",
