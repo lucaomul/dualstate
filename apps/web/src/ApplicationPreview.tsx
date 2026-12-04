@@ -12,6 +12,11 @@ type Viewport = keyof typeof viewports;
 
 function PreviewFrame({ target, entry, viewport, expanded = false }: { target: PreviewTarget; entry: string; viewport: Viewport; expanded?: boolean }) {
   const [mode, setMode] = useState<'static' | 'react' | 'saved'>('static');
+  const [historical, setHistorical] = useState('');
+  const projectUrl = target.url.split('/').slice(0, 3).join('/');
+  const historyUrl = projectUrl + '/react-preview/saved';
+  const history = useQuery({ queryKey: ['retained-renders', projectUrl], retry: false,
+    queryFn: () => api<{ renders: { revision: string; expires: number }[] }>(historyUrl) });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const renderReact = mode !== 'static';
@@ -22,19 +27,29 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     queryFn: () => api<PreviewRuntimeAvailability>(target.url + '/application-preview/runtime?revision=' + encodeURIComponent(target.revision)),
     staleTime: 30_000, retry: false, placeholderData: previous => previous });
   const available = runtime.isPlaceholderData ? undefined : runtime.data;
-  type ReactOutput = { document: string; entry: string; revision: string };
+  type ReactOutput = { document: string; entry: string; revision: string; expires?: number };
   const reactUrl = target.url + '/react-preview';
   const component = useQuery({
-    queryKey: ['react-render', target.url, target.revision, available?.canRenderReact, mode, mode === 'saved' && available?.savedRenderExpires],
+    queryKey: ['react-render', target.url, target.revision, available?.canRenderReact, mode, historical, mode === 'saved' && available?.savedRenderExpires],
     enabled: renderReact && !!available,
     retry: false,
     staleTime: mode === 'saved' ? 0 : Infinity,
     queryFn: () => {
+      if (mode === 'saved' && historical) return api<ReactOutput>(historyUrl + '/' + historical);
       if (mode === 'saved') return api<ReactOutput>(reactUrl + '/saved?revision=' + target.revision);
       if (available?.canRenderReact) return api<ReactOutput>(reactUrl, 'POST', { revision: target.revision });
       return api<ReactOutput>(reactUrl + '?revision=' + target.revision);
     },
   });
+  const expires = mode === 'saved' ? component.data?.expires : undefined;
+  useEffect(() => {
+    if (!expires) return;
+    const timer = window.setTimeout(() => {
+      setMode('static');
+      setMessage('Saved render expired.');
+    }, Math.max(0, expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expires]);
   async function retain(method: 'POST' | 'DELETE') {
     if (method === 'DELETE' && !window.confirm('Remove this saved render for everyone in this project?')) return;
     setSaving(true);
@@ -42,7 +57,7 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     try {
       await api(reactUrl + '/saved', method, { revision: target.revision });
       if (method === 'DELETE') setMode('static');
-      await runtime.refetch();
+      await Promise.all([runtime.refetch(), history.refetch()]);
       setMessage(method === 'DELETE' ? 'Saved render removed.' : 'Render saved.');
     } catch (error) {
       setMessage((error as Error).message);
@@ -56,13 +71,18 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     {runtime.data?.liveBrowser && <LiveBrowser key={target.url} url={target.url} revision={target.revision} dailyLimit={runtime.data.liveStartsPerDay}/>}
     {(target.branch || target.owner) && <p className="preview-meta muted">{[target.branch, target.owner].filter(Boolean).join(' · ')}</p>}
     <div className="actions">
+      {!!history.data?.renders.length && <label>Retained project revisions<select value={mode === 'saved' ? historical : ''} onChange={event => {
+        setHistorical(event.target.value); setMode(event.target.value ? 'saved' : 'static');
+      }}><option value="">Select a saved revision</option>{history.data.renders.map(row =>
+        <option key={row.revision} value={row.revision}>{row.revision.slice(0, 12)} · expires {new Date(row.expires).toLocaleString()}</option>
+      )}</select></label>}
       {available?.reactRendererConfigured && <button aria-pressed={mode === 'react'}
         onClick={() => setMode(mode === 'react' ? 'static' : 'react')}>
         {mode === 'react' ? 'Show static HTML' : available.canRenderReact ? 'Render React component' : 'View shared React output'}
       </button>}
       {available?.savedRenderExpires && <>
-        <button aria-pressed={mode === 'saved'} onClick={() => setMode(mode === 'saved' ? 'static' : 'saved')}>
-          {mode === 'saved' ? 'Close saved render' : 'View saved render'} · expires {new Date(available.savedRenderExpires).toLocaleDateString()}
+        <button aria-pressed={mode === 'saved'} onClick={() => { setHistorical(''); setMode(mode === 'saved' && !historical ? 'static' : 'saved'); }}>
+          {mode === 'saved' && !historical ? 'Close saved render' : 'View saved render'} · expires {new Date(available.savedRenderExpires).toLocaleDateString()}
         </button>
         {available.canRemoveSavedRender && <button disabled={saving} onClick={() => void retain('DELETE')}>Remove saved render</button>}
       </>}
@@ -72,7 +92,7 @@ function PreviewFrame({ target, entry, viewport, expanded = false }: { target: P
     </div>
     {message && <p role="status">{message}</p>}
     {renderReact && (component.isFetching ? <p role="status">{mode === 'saved' ? 'Loading saved render…' : available?.canRenderReact ? 'Rendering in the isolated worker…' : 'Loading shared output…'}</p> : component.error ? <p role="alert">{component.error.message}</p> :
-      component.data && <><p>{component.data.entry} · server-rendered at {component.data.revision.slice(0,8)}</p><div className="preview-viewport" tabIndex={0} role="region" aria-label={target.label+' React viewport'}><iframe sandbox="" referrerPolicy="no-referrer" style={{'--viewport-width':viewports[viewport]+'px'} as CSSProperties} title={target.label+' React output'} srcDoc={component.data.document}/></div></>)}
+      component.data && (!expires || expires > Date.now()) && <><p>{component.data.entry} · server-rendered at {component.data.revision.slice(0,8)}</p><div className="preview-viewport" tabIndex={0} role="region" aria-label={target.label+' React viewport'}><iframe sandbox="" referrerPolicy="no-referrer" style={{'--viewport-width':viewports[viewport]+'px'} as CSSProperties} title={target.label+' React output'} srcDoc={component.data.document}/></div></>)}
     {!available?.reactRendererConfigured && available?.status === 'worker_unavailable' && <p className="notice">{available.framework} detected. Live execution requires an isolated preview worker.{!available.lockfile && ' No root npm lockfile was found.'}</p>}
     {!renderReact && report.isPending && <p role="status">Preparing static preview…</p>}
     {!renderReact && report.error && <p role="alert" className="notice error">{report.error.message}</p>}
