@@ -219,10 +219,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const archiveResponses = new Set<string>();
   const events = own(new WorkspaceEvents(join(options.root, 'events.sqlite')));
   const api = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 30_000 });
-  let running: AsyncDisposableStack | undefined;
+  const lifecycle: { running?: AsyncDisposableStack } = {};
   await using incompleteApp = new AsyncDisposableStack();
   incompleteApp.defer(async () => {
-    if (!running) await api.close().catch(() => { console.error('Incomplete workspace shutdown was interrupted'); });
+    if (!lifecycle.running) await api.close().catch(() => { console.error('Incomplete workspace shutdown was interrupted'); });
   });
   await api.register(rateLimit, { max: requestBudget, timeWindow: '1 minute', cache: 10_000,
     errorResponseBuilder: () => new InputError('Request limit reached. Try again shortly.', 429),
@@ -238,7 +238,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     for (const timer of pendingAnalysis.values()) clearTimeout(timer);
     pendingAnalysis.clear();
   });
-  api.addHook('onClose', async () => { await running?.disposeAsync(); });
+  api.addHook('onClose', async () => { await lifecycle.running?.disposeAsync(); });
   api.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('X-Frame-Options', 'DENY');
@@ -1269,7 +1269,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     });
   }
   if (options.webRoot) await api.register(serveStatic, { root: options.webRoot, index: 'index.html' });
-  running = services.move();
+  lifecycle.running = services.move();
   return api;
 }
 

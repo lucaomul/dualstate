@@ -297,3 +297,12 @@ The fetched baseline at `8ddb9fa` passed 129 Vitest tests. Batch 02 passed 135 V
 - Offline Chromium verified Vue template hot updates while preserving component state, Vue source inspection, visible compilation errors, clean restart, unchanged stable, and the React HMR regression. The Svelte 5 fixture verified interaction, blocked network access, and revision-bound reload.
 - The policy tests exercised real module-graph differences, inherited organization requirements, candidate replacement authorization, and stale approval rejection.
 - Pip tests exercised pause and resume across restart, retry exhaustion, cancellation, revocation, tenant isolation, quiet-hour deferral and acknowledgment. Chromium scheduled a real revision-bound review summary and acknowledged the persisted result.
+
+## Batch 03 primary workstream verification
+
+The verified starting point was `7499e32991a0cb150256d2069026313f44ed9d13`, with two successful GitHub checks. Local lint, TypeScript, the production build, all 141 Vitest cases across 39 files, and all 45 Chromium journeys passed for the primary workstream. An earlier concurrent regression run timed out in a team Builder fixture. The focused rerun and the complete sequential run passed with the existing timeout.
+
+- `node scripts/smoke-writer-recovery.mjs` used the built CLI and separate writer processes. It verified that the same edge recovered after the original writer was killed, rejected the old epoch and a stale edit, and retained the winning Git revision.
+- The replay and restore tests verified separate local edges, lineage reset after restoring a backup, denial after membership revocation, retirement of pre-backup runner leases, and preservation of candidate and stable revisions. Startup failure tests proved that the workspace lock was released for repair and promotion.
+- The two-developer gVisor smoke rendered both developers' states and the combined candidate at their exact preview revisions. It used signed test identities, real Git, isolated Chromium and controlled provider responses.
+- Cross-host storage fencing and routing were outside the local recovery drill. Validate those prerequisites on two staging hosts before relying on host failover.

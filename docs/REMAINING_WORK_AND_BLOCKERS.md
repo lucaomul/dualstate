@@ -50,3 +50,7 @@ Batch 01 added structured pass, fail and skip evidence for the approved isolated
 - Vue supports live template updates and literal-element source inspection. Svelte supports isolated rendering and revision-bound reload. Additional frameworks and Svelte-specific hot update instrumentation remain open.
 - Candidate and organization policies can require cases, suites and resolved source dependencies. Additional invariant types and policy inheritance remain open.
 - Pip has durable scheduled review summaries and an in-app quiet-hours inbox. Recurrence, external notification delivery and cross-host scheduler continuity remain open.
+
+## Batch 03 infrastructure checkpoint
+
+The primary workstream has operator-managed writer epochs, restored-volume activation, replay lineage and tested same-volume process recovery. A cross-host failover still needs an infrastructure control plane that can revoke old-host storage and network access before replacement activation. Test that fence and edge routing on two staging hosts with a single attached data volume. Validate post-backup membership reconciliation and key rotation before exposing any restored deployment. The five independent product improvements are assigned to the separate Agent B workstream. [Ownership and integration](AGENT_WORKSTREAMS.md)
