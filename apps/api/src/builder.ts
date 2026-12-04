@@ -142,6 +142,7 @@ export function builderRoutes(
       { provider } = z.object({ provider: providerNames }).parse(req.params);
     return { actor, provider, scope: JSON.stringify([actor, provider]) };
   }
+  api.get('/api/builder/usage/export',scoped,req=>usage.exportPage(credentialActor(req),req.query));
   api.get('/api/builder/usage', scoped, (req) => usage.current(credentialActor(req)));
   api.put('/api/builder/usage', scoped, (req) =>
     usage.set(

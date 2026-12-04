@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import type { ProviderTokenUsage } from '../../../packages/shared/src/builder.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { InputError } from './git.ts';
@@ -41,6 +42,13 @@ export class BuilderUsage {
       .all(owner, new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10))
       .map(({source,input,output,...row}) => ({...row, usage: source ? {source, inputTokens: input, outputTokens: output} : null}));
     return { day, maximum, history, used: rows.reduce((n, r) => n + Number(r.requests), 0), rows };
+  }
+  exportPage(owner:string,input:unknown){
+    const {after,limit}=z.object({after:z.uuid().optional(),limit:z.coerce.number().int().min(1).max(20).default(20)}).strict().parse(input);
+    const cutoff=new Date(Date.now()-30*86400000).toISOString().slice(0,10);
+    const rows=this.db.prepare(`SELECT u.id,u.day,u.provider,u.status,u.input_bytes AS inputBytes,u.output_bytes AS outputBytes,r.source,r.input AS inputTokens,r.output AS outputTokens
+      FROM provider_usage u LEFT JOIN provider_receipts r ON r.id=u.id WHERE u.owner=? AND u.day>=? AND u.id>? ORDER BY u.id COLLATE BINARY LIMIT ?`).all(owner,cutoff,after??'',limit+1);
+    return {version:1,items:rows.slice(0,limit),next:rows.length>limit?String(rows[limit-1].id):null,retentionDays:30,consistency:'live-keyset'};
   }
   organizationUsed(organization: string, day = new Date().toISOString().slice(0, 10)) {
     return Number(this.db.prepare('SELECT requests n FROM organization_builder_usage WHERE organization=? AND day=?').get(organization, day)?.n ?? 0);

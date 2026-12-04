@@ -245,3 +245,15 @@ it('exports every private conversation page without another owner or revoked pro
  await call(a.token,'GET',route+'?limit=100',undefined,400);
  expect(JSON.stringify(first)).not.toContain('cipher');
 });
+
+it('exports usage beyond the summary limit without another account’s receipts or credentials',async()=>{
+ const {call,people,sql,restart}=await fixture();const {a,b}=await people();const db=sql('builder');
+ const insert=db.prepare('INSERT INTO provider_usage VALUES(?,?,?,?,?,?,?)');
+ const ids=[];for(let i=0;i<55;i++){const id=randomUUID();ids.push(id);insert.run(id,accountIdentity(a.member.id),new Date().toISOString().slice(0,10),'openai','complete',10,20);}
+ insert.run(randomUUID(),accountIdentity(b.member.id),new Date().toISOString().slice(0,10),'xai','failed',2,0);db.close();
+ const url='/builder/usage/export';let page=await call(a.token,'GET',url+'?limit=20');const result=[...page.items];
+ await restart();while(page.next){page=await call(a.token,'GET',url+'?after='+page.next);result.push(...page.items);}
+ expect(result.map((row:{id:string})=>row.id)).toEqual(ids.sort());expect((await call(b.token,'GET',url)).items).toHaveLength(1);
+ expect(JSON.stringify(result)).not.toMatch(/owner|cipher|authorization/);
+ await call(a.token,'GET',url+'?after=invalid',undefined,400);await call(a.token,'GET',url+'?limit=21',undefined,400);
+});
