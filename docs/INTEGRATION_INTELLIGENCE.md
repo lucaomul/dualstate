@@ -9,3 +9,9 @@ Passport v1 makes that evidence exportable. It records current input heads separ
 Pip marks downstream and overlapping work as potential impacts. Compiler diagnostics and runner outcomes are reported separately. An empty diagnostics list only means the supported analysis found no new diagnostics. Merged appearance is available for supported static entries. The API does not assert runtime compatibility.
 
 Candidate file-preservation constraints, bounded combinations, historical checkpoints and saved renders are implemented. The supported live worker can trace selected JSX elements to source. Organization-wide constraints and provenance for other frameworks remain open. [Review workbench](REVIEW_WORKBENCH.md) [Frontend contract](FRONTEND_BACKEND_CONTRACT.md)
+
+## Independent maintainer approval
+
+Set `DUALSTATE_REQUIRE_PEER_REVIEW=1` on an authenticated deployment to require a positive review from a different named maintainer. At approval, the server rechecks current project roles and the exact candidate revision. A current maintainer request for changes blocks approval until the feedback changes or the team creates a fresh candidate. A lost maintainer grant removes the review from eligibility. Existing check and revision gates still apply. The deployment defaults to advisory feedback.
+
+The authenticated `GET .../integrations/:report/checks` response can include `peerReview.status` with `needs_reviewer`, `changes_requested` or `ready`. Eligibility depends on the viewer. Integration Sandbox shows this gate and permits maintainers to submit feedback there. Approved Passports retain the independent review at `approval.peerReview`, even if the reviewer later changes roles.

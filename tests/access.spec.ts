@@ -123,3 +123,56 @@ test('owner creates a redeem-once invite and a second browser joins the project'
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test('peer review policy requires a different active maintainer and preserves the exact approval evidence', async ({ browser }) => {
+  const root = await mkdtemp(join(tmpdir(), 'dualstate-peer-review-'));
+  const admin = 'browser-fixture-peer-review-administrator';
+  const api = await createApi({ root, token: admin, requirePeerReview: true, webRoot: resolve('apps/web/dist') });
+  const context = await browser.newContext();
+  try {
+    const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+    async function call(token: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', path: string, data?: object, status = 200) {
+      const result = await context.request.fetch(origin + '/api' + path, { method, headers: { authorization: 'Bearer ' + token }, data });
+      expect(result.status(), await result.text()).toBe(status);
+      return result.json();
+    }
+    const project = await call(admin, 'POST', '/projects', { name: 'Team review', files: [{ path: 'example.ts', content: 'export const value = 0;' }] });
+    const base = '/projects/' + project.id;
+    const owner = await call(admin, 'POST', base + '/members', { name: 'Avery', role: 'maintainer' });
+    const peer = await call(admin, 'POST', base + '/members', { name: 'Blair', role: 'maintainer' });
+    const state = await call(owner.token, 'POST', base + '/states', { name: 'Change', owner: 'Avery' });
+    await call(owner.token, 'PUT', base + '/states/' + state.id + '/file', { path: 'example.ts', revision: state.head, content: 'export const value = 1;' });
+    const report = await call(owner.token, 'POST', base + '/integrations', { states: [state.id] });
+    const target = base + '/integrations/' + report.id;
+    const candidate = report.candidate;
+    const review = (token: string, decision: string) => call(token, 'POST', target + '/review', { candidate, decision });
+    await review(owner.token, 'looks_good');
+    await call(owner.token, 'POST', target + '/approve', { candidate }, 409);
+    await review(peer.token, 'needs_changes');
+    await call(owner.token, 'POST', target + '/approve', { candidate }, 409);
+    await review(peer.token, 'looks_good');
+    await call(admin, 'PATCH', base + '/members/' + peer.member.id, { role: 'reader' });
+    await call(owner.token, 'POST', target + '/approve', { candidate }, 409);
+    expect((await call(owner.token, 'GET', base)).stable).toBe(project.stable);
+
+    const page = await context.newPage();
+    await page.addInitScript(value => sessionStorage.setItem('dualstate-token', value), owner.token);
+    await page.goto(origin + '/#integration?project=' + project.id + '&report=' + report.id);
+    const approval = page.getByRole('button', { name: 'Approve and update stable' });
+    await expect(approval).toBeDisabled();
+    await expect(page.getByText('A different active project maintainer must review this candidate before approval.')).toBeVisible();
+    await call(admin, 'PATCH', base + '/members/' + peer.member.id, { role: 'maintainer' });
+    await review(peer.token, 'looks_good');
+    await page.reload();
+    await expect(approval).toBeEnabled();
+    await approval.click();
+    await page.getByRole('dialog', { name: 'Advance stable to this candidate?' }).getByRole('button', { name: 'Approve candidate' }).click();
+    await expect.poll(async () => (await call(owner.token, 'GET', base)).stable).toBe(candidate);
+    await expect.poll(async () => (await call(owner.token, 'GET', target + '/passport')).approval.peerReview)
+      .toMatchObject({ actor: { id: peer.member.id }, revision: candidate, decision: 'looks_good' });
+  } finally {
+    await context.close();
+    await api.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});

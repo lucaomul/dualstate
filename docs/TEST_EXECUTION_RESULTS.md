@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Independent maintainer review policy
+
+All four focused Chromium access journeys passed with lint, strict type checks and the production build. With the policy enabled, a self-review and a current request for changes both prevented approval. Demoting the reviewing maintainer also blocked approval. After a second active maintainer reviewed the exact candidate, the UI enabled explicit approval and the Passport retained that review.
+
 ## Builder attempt history and recovery
 
 All 109 Vitest tests passed, including cancellation metadata and stale retry rejection. Four focused Builder and Pip Chromium journeys passed. The browser observed a real error from the controlled provider transport, reloaded, restored the request details from conversation history, and verified that preparation itself made no provider request. Explicit resend returned a proposal that still required diff review, analysis and manual acceptance. Lint, type checks and production build passed.

@@ -187,10 +187,11 @@ export function App() {
     enabled: page === 'Integration Sandbox' && Boolean(project && integration?.candidate),
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.check?.status ?? '') ? 1_500 : false,
   });
+  const peerReview = checkStatus.data?.peerReview?.status;
   const checksPassed = checkStatus.data?.check?.status === 'passed';
   const canApprove = Boolean(canIntegrate && integration?.candidate && integration.impact && !integration.impact.diagnostics.length &&
     !integration.approved && !integration.pathIntents?.some(item => item.status === 'changed') && !stale && (page !== 'Integration Sandbox' ||
-      (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed))));
+      (checkStatus.isSuccess && (!checkStatus.data.required || checksPassed) && (!peerReview || peerReview === 'ready'))));
   const quickBranch = page === 'Code Studio' && stateId === 'stable' ? 'stable' : state?.id ?? 'stable';
   const quickFiles = useQuery({ queryKey: ['quick-files', tokenEpoch, project?.id, quickBranch, state?.head, project?.stable],
     enabled: quickOpen && Boolean(project), queryFn: () => api<string[]>(stateUrl(project!.id, quickBranch) + '/files'),
@@ -706,17 +707,18 @@ export function App() {
                 await refresh(); selectReport(result.id);
               });
             }} />}
-          {(page === 'Alignment Room' || !!integration.reviews?.length) && <section className="resolution-review" aria-label="Maintainer review">
+          {(page === 'Alignment Room' || !!peerReview || !!integration.reviews?.length) && <section className="resolution-review" aria-label="Maintainer review">
             <h3>Maintainer review</h3>
             {integration.reviews?.length ? <ul className="file-list">{integration.reviews.map(item =>
               <li key={item.actor.id}><strong>{item.actor.name}</strong> · {item.decision === 'looks_good' ? 'Looks good' : 'Needs changes'} · <code>{short(item.revision)}</code></li>)}</ul>
               : <p className="muted">No maintainer feedback on this candidate yet.</p>}
-            {page === 'Alignment Room' && canIntegrate && integration.candidate && !stale && !integration.approved && <>
+            {(page === 'Alignment Room' || peerReview) && canIntegrate && integration.candidate && !stale && !integration.approved && <>
               <p>Feedback is attached to the candidate revision. Stable integration has a separate approval step.</p>
               <div className="actions">{(['looks_good', 'needs_changes'] as const).map(decision =>
                 <button key={decision} disabled={!!busy} onClick={() => void action('Recording review…', async () => {
                   await api(base + '/integrations/' + integration.id + '/review', 'POST', { candidate: integration.candidate, decision });
                   await refresh();
+                  if (page === 'Integration Sandbox') await checkStatus.refetch();
                 })}>{decision === 'looks_good' ? 'Looks good' : 'Request changes'}</button>)}</div>
             </>}
             {page === 'Alignment Room' && <button className="link" onClick={() => go('Integration Sandbox')}>Open integration <ArrowRight size={14} /></button>}
@@ -762,6 +764,8 @@ export function App() {
           {page === 'Integration Sandbox' && <div className="approval-actions">
             {stale && <Notice error>Candidate inputs changed. Build a fresh preview before continuing.</Notice>}
             {!!integration.impact?.diagnostics.length && <Notice error>Resolve the new compiler diagnostics before approving this candidate.</Notice>}
+            {peerReview === 'needs_reviewer' && <Notice>A different active project maintainer must review this candidate before approval.</Notice>}
+            {peerReview === 'changes_requested' && <Notice error>An active maintainer has requested changes. Resolve the feedback before approval.</Notice>}
             <button className="primary" disabled={!!busy || !canApprove} onClick={() => setApprovalId(integration.id)}>
               <CheckCircle2 size={16} /> Approve and update stable
             </button>

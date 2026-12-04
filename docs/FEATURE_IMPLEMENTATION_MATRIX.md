@@ -1,5 +1,7 @@
 # Feature implementation matrix
 
+[Requirement-level implementation and validation inventory](SPECIFICATION_TRACEABILITY.md)
+
 | Product area | Status | Evidence or open requirement |
 | --- | --- | --- |
 | Published-candidate evidence sharing | Implemented and tested locally | Readers can inspect revision-bound counts explicitly shared by authorized maintainers. Coverage includes retention, project isolation and rejection of a changed provider page. Live GitHub installations still need validation. [Contract](GITHUB_INTEGRATION_DESIGN.md#sharing-github-evidence-with-project-readers) |
@@ -14,7 +16,7 @@
 | Collaboration and team presence | Partially implemented | Existing Yjs, reconnect, presence and project activity are tested. The Team gallery, revision-linked discussions and member mentions are available. Two named project members can exchange private revision-linked messages. Organization-wide and team-restricted channels support paginated threads, mentions, idempotent replies and removal during an active session. |
 | State and candidate static application previews | Implemented and tested | Sanitized HTML/CSS and bounded raster images from exact revisions |
 | React/Vite runtime, HMR and visual source mapping | Partially implemented | Offline gVisor browser and SSR profiles run real React/Vite. Chromium tests cover interactive input, a managed entry hot update after explicit Builder draft acceptance, combined candidate startup and JSX source inspection. Additional dependencies, framework profiles and operating-scale validation remain open. |
-| Project review inbox | Implemented and tested locally | Authorized cursor pagination across all reports, maintainer feedback, stale input labels, revision-specific isolated check status, direct links to candidates, and a shared review discussion pinned to the original report revision. [Workflow and contract](REVIEW_WORKBENCH.md#project-review-inbox) |
+| Project review inbox | Implemented and tested locally | Authorized cursor pagination across all reports, maintainer feedback, stale input labels, revision-specific isolated check status, an opt-in independent maintainer approval gate, direct links to candidates, and a shared review discussion pinned to the original report revision. [Workflow and contract](REVIEW_WORKBENCH.md#project-review-inbox) |
 | State Radar, Future State and review | Partially implemented | Real isolated Git merges, static analysis, dependency findings, conflict resolution, checks and approval. The browser can compare two pinned state apps and the combined live candidate against frozen stable. Cross-project dashboards and candidate-scoped file preservation requirements are enforced. Organization-wide intent policies remain open. |
 | Integration Passport API and export | Implemented and tested | JSON evidence, approval-time check snapshot, private download and reference client |
 | Pip Core and Coordinator | Implemented and tested | Existing deterministic rules, project assignments, navigation, quiet and motion settings |

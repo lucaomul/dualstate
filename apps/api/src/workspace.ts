@@ -25,6 +25,7 @@ interface StateRow { id: string; name: string; owner: string; base: string }
 interface IntegrationRecord extends Integration {
   approvalIntent?: IntegrationApproval;
   approvalChecks?: ApprovalCheckEvidence;
+  approvalReview?: IntegrationReview;
   createdAt?: string;
   resolutions?: Record<string, ConflictResolution[]>;
 }
@@ -49,8 +50,8 @@ function publicRebase({ resolutions, ...report }: RebaseRecord): RebasePreview {
   return report;
 }
 
-function publicIntegration({ resolutions, approvalIntent, approvalChecks, createdAt, ...report }: IntegrationRecord): Integration {
-  void resolutions; void approvalIntent; void approvalChecks; void createdAt;
+function publicIntegration({ resolutions, approvalIntent, approvalChecks, approvalReview, createdAt, ...report }: IntegrationRecord): Integration {
+  void resolutions; void approvalIntent; void approvalChecks; void approvalReview; void createdAt;
   return report;
 }
 
@@ -1083,7 +1084,7 @@ export class Workspace {
       preview: { entry, staticHtml: !candidate ? 'no_candidate' : html ? 'entry_detected' : 'unavailable',
         runtime: candidate ? previewRuntime(candidate, text, regular.some(file => file.path === 'package-lock.json')) : null },
       reviews: report.reviews ?? [],
-      approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null },
+      approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null, peerReview: report.approved ? report.approvalReview : undefined },
       publication: report.publication ?? null,
       publicationEvidence:this.publicationReceipts.list(project,id,report.candidate??null),
     };
@@ -1393,7 +1394,7 @@ export class Workspace {
     });
   }
 
-  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], verifyApproval?: () => ApprovalCheckEvidence) {
+  async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'], verifyApproval?: () => ApprovalCheckEvidence, verifyReview?: (report: Integration) => IntegrationReview) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
@@ -1412,6 +1413,7 @@ export class Workspace {
         await this.requireCurrentInputs(project, report);
         const checkEvidence = verifyApproval?.();
         const latest = this.integration(project, id);
+        latest.approvalReview = verifyReview?.(latest);
         latest.approvalChecks = checkEvidence;
         latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate };
         this.update(project, latest);

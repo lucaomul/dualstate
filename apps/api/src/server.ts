@@ -9,7 +9,7 @@ import { mkdir, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import type { ActivityAction, ImpactNotice, IntegrationPassport, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
+import type { ActivityAction, ImpactNotice, Integration, IntegrationPassport, OperationsStatus, StateComparison, WorkspaceAccess } from '../../../packages/shared/src/index.ts';
 import {SavedPreviews} from './saved-previews.ts';
 import {previewPaths,previewTarget} from './preview-target.ts';
 import { livePreviewRoutes } from './live-preview.ts';
@@ -121,6 +121,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   fetchSource?: ConstructorParameters<typeof Workspace>[2];
   pushSource?: ConstructorParameters<typeof Workspace>[3];
   githubPublish?: boolean;
+  requirePeerReview?: boolean;
   githubWebhookSecret?: string;
   runner?: { token: string; profile: string; required?: boolean };
 }) {
@@ -132,6 +133,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const hostedAccount=options.supabase && options.publicAuthKey?{issuer:options.supabase.issuer,key:options.publicAuthKey,providers:options.authProviders??[]}:null;
   const csp=hostedAccount?productionCsp.replace("connect-src 'self'","connect-src 'self' "+new URL(hostedAccount.issuer).origin):productionCsp;
   const membershipEnabled = Boolean(options.token || options.supabase);
+  if (options.requirePeerReview && !membershipEnabled) throw new Error('Named project members are required when peer review is enforced');
   if(options.previewBroker && (!membershipEnabled || options.previewBroker.token.length<32 || !Number.isInteger(options.previewBroker.port) ||
     options.previewBroker.port<1 || options.previewBroker.port>65535 || [options.token,options.runner?.token].includes(options.previewBroker.token))) throw new Error('Configure authentication and a separate loopback preview credential');
 
@@ -929,10 +931,22 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { edits } = z.object({ edits: conflictEdits }).parse(request.body);
     return workspace.resolveIntegration(project, report, edits);
   });
+  function peerReview(project: string, report: Integration, approver: string) {
+    const maintainers = members.projectMaintainers(project);
+    const reviews = (report.reviews ?? []).filter(item =>
+      item.revision === report.candidate && maintainers.has(item.actor.id));
+    const requestedChanges = reviews.some(item => item.decision === 'needs_changes');
+    const peer = reviews.find(item => item.decision === 'looks_good' && item.actor.id !== approver);
+    const status = requestedChanges ? 'changes_requested' : peer ? 'ready' : 'needs_reviewer';
+    return { status, peer };
+  }
   api.get('/api/projects/:project/integrations/:report/checks', request => {
     const { project, report } = reportParams.parse(request.params);
-    workspace.requireIntegration(project, report);
-    return checks.status(project, report);
+    const candidate = workspace.integrationReport(project, report);
+    const status = checks.status(project, report);
+    if (!options.requirePeerReview || candidate.approved) return status;
+    const review = peerReview(project, candidate, request.access!.actor.id);
+    return { ...status, peerReview: { status: review.status } };
   });
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
@@ -1029,7 +1043,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.approve(project, report, candidate, request.access!.actor, () => {
       requireCurrentRole(request, project, 'maintainer');
       return checks.approvalEvidence(project, report, candidate);
-    });
+    }, options.requirePeerReview ? current => {
+      const review = peerReview(project, current, request.access!.actor.id);
+      if (review.status === 'changes_requested') throw new InputError('Resolve the maintainer request for changes before approval', 409);
+      if (!review.peer) throw new InputError('A different active project maintainer must review this candidate before approval', 409);
+      return review.peer;
+    } : undefined);
   });
   if (webhookKeys.size) {
     await registerGitHubWebhooks(api, webhookKeys, (installation,delivery, repo, branch, revision) => {
@@ -1065,6 +1084,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     githubConnect:await readConnectConfig(process.env),
     installations: await organizationInstallations(process.env.DUALSTATE_INSTALLATIONS_FILE),
     github: await configuredGitHub(process.env),
+    requirePeerReview: process.env.DUALSTATE_REQUIRE_PEER_REVIEW === '1',
     githubPublish: process.env.DUALSTATE_GITHUB_ALLOW_PUBLISH === '1',
     githubWebhookSecret: process.env.DUALSTATE_GITHUB_WEBHOOK_SECRET,
     requestsPerMinute: Number(process.env.DUALSTATE_REQUESTS_PER_MINUTE ?? 600),

@@ -106,7 +106,7 @@ export interface IntegrationPassport {
   checks: CandidateCheckStatus & { availability: 'no_candidate' | 'unavailable' | 'not_requested' | 'recorded' };
   preview: { entry: string; staticHtml: 'no_candidate' | 'entry_detected' | 'unavailable'; runtime: PreviewRuntimeAvailability | null };
   reviews: IntegrationReview[];
-  approval: { approved: boolean; decision: IntegrationApproval | null; checkEvidence: ApprovalCheckEvidence | null };
+  approval: { approved: boolean; decision: IntegrationApproval | null; checkEvidence: ApprovalCheckEvidence | null; peerReview?: IntegrationReview };
   publication: GitHubPublication | null;
   publicationEvidence?: SharedPublicationEvidence[];
 }
@@ -153,6 +153,7 @@ export interface CandidateCheckStatus {
   configured: boolean;
   required: boolean;
   runnerLastSeen: string | null;
+  peerReview?: { status: 'needs_reviewer' | 'changes_requested' | 'ready' };
   check: CandidateCheck | null;
 }
 
