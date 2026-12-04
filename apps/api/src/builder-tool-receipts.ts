@@ -1,3 +1,4 @@
+import { InputError } from './git.ts';
 import type { BuilderToolReceipt } from '../../../packages/shared/src/builder.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -28,8 +29,10 @@ export class ToolReceipts {
   }
   list(response:number|bigint):BuilderToolReceipt[] {
     return this.db.prepare('SELECT id,call,name,revision,arguments,result,sha256,status,started,finished,error FROM builder_tool_receipts WHERE response=? ORDER BY started,rowid LIMIT 8').all(response)
-      .map(row=>({id:String(row.id),call:String(row.call),name:String(row.name),revision:String(row.revision),
+      .map(row=>{
+        if(row.result&&createHash('sha256').update(String(row.result)).digest('hex')!==row.sha256)throw new InputError('Tool receipt failed integrity verification',409);
+        return {id:String(row.id),call:String(row.call),name:String(row.name),revision:String(row.revision),
         arguments:JSON.parse(String(row.arguments)),result:row.result?JSON.parse(String(row.result)):null,sha256:row.sha256?String(row.sha256):null,
-        status:String(row.status) as BuilderToolReceipt['status'],started:Number(row.started),finished:row.finished===null?null:Number(row.finished),error:row.error?String(row.error):null}));
+        status:String(row.status) as BuilderToolReceipt['status'],started:Number(row.started),finished:row.finished===null?null:Number(row.finished),error:row.error?String(row.error):null};});
   }
 }

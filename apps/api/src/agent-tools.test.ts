@@ -71,3 +71,42 @@ it('expires grants and rejects results revoked while an asynchronous read is pen
     expect(response.statusCode).toBe(404); expect(response.body).not.toContain('private');
   } finally {await api.close();}
 });
+
+it('bounds literal search and ranged reads to explicitly selected source paths',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'ds-agent-navigation-')),token='agent-navigation-administrator-fixture';
+  const api=await createApi({root,token});
+  const call=async(method:'GET'|'POST',path:string,payload?:object,status=200)=>{const r=await api.inject({method,url:'/api'+path,payload,headers:{authorization:'Bearer '+token}});expect(r.statusCode,r.body).toBe(status);return r.json();};
+  try {
+    const p=await call('POST','/projects',{name:'Approved context',files:[{path:'app.ts',content:'first\nmatch visible\nthird\nfourth'},{path:'private.ts',content:'match PRIVATE'}]});
+    const state=await call('POST','/projects/'+p.id+'/states',{name:'Working',owner:'Engineer'});
+    const base='/projects/'+p.id+'/states/'+state.id+'/agent-tools';
+    const grant=await call('POST',base+'/grants',{revision:state.head,paths:['app.ts'],tools:['search_source','read_source_range'],calls:8,confirm:true});
+    const execute=(tool:string,args:unknown,status=200)=>call('POST',base+'/execute',{token:grant.token,tool,arguments:args},status);
+    expect(await execute('search_source',{query:'match'})).toMatchObject({result:{matches:[{path:'app.ts',line:2,text:'match visible'}],truncated:false}});
+    expect(await execute('read_source_range',{path:'app.ts',start:2,end:3})).toMatchObject({revision:state.head,result:{content:'match visible\nthird',start:2,end:3}});
+    expect(await execute('search_source',{query:'(a+)+$'})).toMatchObject({result:{matches:[]}});
+    await execute('read_source_range',{path:'private.ts',start:1,end:1},403);
+    await execute('read_source_range',{path:'../private.ts',start:1,end:1},400);
+    await execute('read_source_range',{path:'app.ts',start:1,end:201},400);
+    await execute('read_source_range',{path:'app.ts',start:200,end:200},416);
+    await execute('search_source',{query:'x'.repeat(81)},400);
+    await execute('read_source',{path:'app.ts'},403);
+    await execute('search_source',null,400);
+  }finally{await api.close();await rm(root,{recursive:true,force:true});}
+});
+
+it('cancels a native source read even when the underlying read has not settled',async()=>{
+  const {default:Fastify}=await import('fastify');const {agentToolRoutes}=await import('./agent-tools.ts');const {randomUUID}=await import('node:crypto');
+  const api=Fastify(),actor=randomUUID(),project=randomUUID(),state=randomUUID(),revision='b'.repeat(40);
+  let release:((value:{path:string;content:string;revision:string})=>void)|undefined;
+  api.decorateRequest('access',null);api.addHook('preHandler',async req=>{req.access={actor:{id:actor}} as NonNullable<typeof req.access>;});
+  const service=agentToolRoutes(api,{sourceRevision:async()=>revision,file:async()=>new Promise(resolve=>{release=resolve;})} as unknown as import('./workspace.ts').Workspace,()=>{});
+  try {
+    const issued=(await api.inject({method:'POST',url:'/api/projects/'+project+'/states/'+state+'/agent-tools/grants',payload:{revision,paths:['app.ts'],tools:['read_source'],calls:1,confirm:true}})).json();
+    const req={access:{actor:{id:actor}}} as import('fastify').FastifyRequest;
+    const runtime=await service.prepare(req,project,state,revision,issued.token),abort=new AbortController();
+    const operation=runtime.execute('read_source',{path:'app.ts'},abort.signal);
+    await expect.poll(()=>!!release).toBe(true);abort.abort(new Error('Cancelled by the user'));
+    await expect(operation).rejects.toThrow('Cancelled by the user');release!({path:'app.ts',content:'late private output',revision});runtime.release();
+  }finally{await api.close();}
+});

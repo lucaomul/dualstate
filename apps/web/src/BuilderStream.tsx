@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 /** A short-lived authenticated SSE connection. Polling the persisted thread covers interruption. */
 export function BuilderStream({ endpoint, fallback }: { endpoint: string; fallback: string }) {
   const [live, setLive] = useState<string>();
+  const [tool,setTool]=useState<string>();
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined,
@@ -28,7 +29,8 @@ export function BuilderStream({ endpoint, fallback }: { endpoint: string; fallba
             if (!frame.startsWith('data: ')) continue;
             const event = JSON.parse(frame.slice(6));
             if (typeof event.snapshot === 'string') current = event.snapshot;
-            else if (typeof event.chunk === 'string') current += event.chunk;
+            else if (typeof event.chunk === 'string') {current += event.chunk;setTool(undefined);}
+            if(typeof event.tool?.name==='string'&&event.tool.name)setTool(event.tool.name);
             if (!timer)
               timer = setTimeout(() => {
                 timer = undefined;
@@ -46,5 +48,5 @@ export function BuilderStream({ endpoint, fallback }: { endpoint: string; fallba
       clearTimeout(timer);
     };
   }, [endpoint]);
-  return <pre className="patch">{live && live.length > fallback.length ? live : fallback}</pre>;
+  return <>{tool&&<p role="status">Requested read-only tool: {tool}</p>}<pre className="patch">{live!==undefined ? live : fallback}</pre></>;
 }

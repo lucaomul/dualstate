@@ -1,3 +1,4 @@
+import { providerControls, type BuilderControls } from './builder-controls.ts';
 import { z } from 'zod';
 import { InputError } from './git.ts';
 import { request } from './builder-provider.ts';
@@ -21,7 +22,10 @@ const invalid = () => new InputError('Provider returned an invalid tool call', 4
 /** Native wire dialects share a host-owned executor; provider content never supplies permissions. */
 export async function streamToolChat(provider: ProviderName, key: string, model: string,
   messages: {role:string;content:string}[], signal: AbortSignal, onText:(text:string)=>void,
-  runtime: NativeRuntime, transport = fetch): Promise<ProviderTokenUsage|null> {
+  runtime: NativeRuntime, transport = fetch, inputControls:BuilderControls={}): Promise<ProviderTokenUsage|null> {
+  const controls=providerControls(provider,inputControls);
+  const maximum=controls.maxOutputTokens??2048;
+  const sampling=controls.temperature===undefined?{}:{temperature:controls.temperature};
   const system=messages.find(m=>m.role==='system')?.content;
   const conversation: Record<string,unknown>[] = provider==='gemini'
     ? messages.filter(m=>m.role!=='system').map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]}))
@@ -33,15 +37,15 @@ export async function streamToolChat(provider: ProviderName, key: string, model:
     let path='/chat/completions';
     const functions=runtime.tools.map(t=>({name:t.name,description:t.description,parameters:t.parameters}));
     let body: Record<string,unknown>={model,messages:conversation,stream:true,stream_options:{include_usage:true},
-      ...(provider==='openai'?{max_completion_tokens:2048}:{max_tokens:2048}),
+      ...(provider==='openai'?{max_completion_tokens:maximum,...(controls.reasoningEffort?{reasoning_effort:controls.reasoningEffort}:{})}:{max_tokens:maximum}),...sampling,
       ...(functions.length?{tools:functions.map(f=>({type:'function',function:{...f,strict:true}})),tool_choice:'auto',parallel_tool_calls:false}:{})};
     if(provider==='anthropic') {
-      path='/messages'; body={model,system,messages:conversation,stream:true,max_tokens:2048,
+      path='/messages'; body={model,system,messages:conversation,stream:true,max_tokens:maximum,...sampling,
         ...(functions.length?{tools:functions.map(({parameters,...f})=>({...f,input_schema:parameters})),tool_choice:{type:'auto'}}:{})};
     } else if(provider==='gemini') {
       if(!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,199}$/.test(model))throw new InputError('Choose a supported Gemini model');
       path='/models/'+model+':streamGenerateContent?alt=sse';
-      body={systemInstruction:{parts:[{text:system}]},generationConfig:{maxOutputTokens:2048},contents:conversation,
+      body={systemInstruction:{parts:[{text:system}]},generationConfig:{maxOutputTokens:maximum,...sampling},contents:conversation,
         ...(functions.length?{tools:[{functionDeclarations:functions.map(({parameters,...f})=>({...f,parametersJsonSchema:parameters}))}],toolConfig:{functionCallingConfig:{mode:'AUTO'}}}:{})};
     }
     if(Buffer.byteLength(JSON.stringify(body))>512*1024)throw new InputError('Tool conversation exceeds its context limit',413);
@@ -151,7 +155,8 @@ export async function streamToolChat(provider: ProviderName, key: string, model:
       else aggregate={source:terminalUsage.source,inputTokens:input,outputTokens:output};
     } else completeUsage=false;
     if(!calls.length)return completeUsage?aggregate:null;
-    if(!runtime.tools.length||round===4||executed+calls.length>8)throw new InputError('Provider tool-call budget exhausted',429);
+    if(!runtime.tools.length)throw new InputError('Provider requested tools without explicit permission',403);
+    if(round===4||executed+calls.length>8)throw new InputError('Provider tool-call budget exhausted',429);
     runtime.reset?.();
     const results=[];
     for(const call of calls) {

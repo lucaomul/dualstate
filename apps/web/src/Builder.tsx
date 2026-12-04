@@ -1,8 +1,9 @@
+import { BuilderOptions, BuilderToolHistory } from './BuilderOptions';
 import type { BuilderUsageRecord } from '../../../packages/shared/src/builder';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Project, SourceFile, WorkspaceAccess } from '../../../packages/shared/src/index';
-import type { BuilderAttempt, BuilderFailure } from '../../../packages/shared/src/builder';
+import type { BuilderAttempt, BuilderFailure, BuilderControls } from '../../../packages/shared/src/builder';
 import { api } from './api';
 import { BuilderStream } from './BuilderStream';
 import { insertProposalDraft } from './drafts';
@@ -13,6 +14,11 @@ const failures: Record<BuilderFailure, string> = {
   provider: 'The provider request did not complete.',
   invalid_proposal: 'The provider did not return valid changes for the selected paths.',
   timeout: 'The provider request timed out.',
+  tool_permission: 'Tool access is unavailable. Check membership and explicitly grant the selected reads again.',
+  tool_arguments: 'The provider requested invalid tool arguments. Review the selected paths before retrying.',
+  stale_revision: 'The source revision changed. Review the current state and issue a fresh grant.',
+  tool_limit: 'The approved tool-call budget was exhausted. Choose a smaller request or grant a bounded retry.',
+  context_limit: 'The selected context or tool result is too large. Request fewer files or a line range.',
   interrupted: 'The service restarted before the request finished.',
 };
 
@@ -50,7 +56,7 @@ export function Builder({
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<{ room: string; response: number; request: string; path?: string; revision: string;
-    draft: boolean; includeImpact: boolean; changePaths?: string[] }>();
+    draft: boolean; includeImpact: boolean; changePaths?: string[];controls?:BuilderControls }>();
   const writable = access.admin || ['contributor', 'maintainer'].includes(access.roles[project.id]);
   const rooms = useQuery({
     queryKey: ['spaces', project.id, access.actor.id],
@@ -362,6 +368,8 @@ export function Builder({
               <article key={m.id} data-role={m.role}>
                 <strong>{m.name}</strong> · {m.status} · <code>{m.revision.slice(0, 8)}</code>
                 {m.attempt && <p>{m.attempt.model} · {m.attempt.changePaths ? 'Multi-file proposal' : m.attempt.draft ? 'Replacement proposal' : 'Review request'}</p>}
+                {m.attempt?.controls&&<p>Model controls: {JSON.stringify(m.attempt.controls)}</p>}
+                {!!m.attempt?.skills?.length&&<BuilderToolHistory endpoint={endpoint+'/messages/'+m.id+'/tools'}/>}
                 {m.attempt?.failure && <p role="status">{failures[m.attempt.failure]}</p>}
                 {m.path && (
                   <p>
@@ -380,7 +388,7 @@ export function Builder({
                     setProvider(m.name);
                     setModel(attempt.model);
                     setRetry({ room: room.id, response: m.id, request: attempt.retryText, path: m.path ?? undefined,
-                      revision: m.revision, draft: attempt.draft, includeImpact: attempt.includeImpact, changePaths: attempt.changePaths });
+                      revision: m.revision, draft: attempt.draft, includeImpact: attempt.includeImpact, changePaths: attempt.changePaths, controls:attempt.controls });
                   }}>Prepare retry</button>
                 )}
                 {room.kind === 'assistant' && writable && (m.status === 'draft' || m.status === 'rejected') && (
@@ -431,7 +439,22 @@ export function Builder({
                   fields = new FormData(form);
                 void act(async () => {
                   const changePaths = String(fields.get('changePaths') ?? '').split(/\r?\n/).map(path => path.trim()).filter(Boolean);
-                  await api(endpoint + '/messages', 'POST', {
+                  const controls:BuilderControls={
+                    ...(fields.get('maximumTokens')?{maxOutputTokens:Number(fields.get('maximumTokens'))}:{}),
+                    ...(fields.get('temperature')?{temperature:Number(fields.get('temperature'))}:{}),
+                    ...(fields.get('reasoningEffort')?{reasoningEffort:String(fields.get('reasoningEffort')) as BuilderControls['reasoningEffort']}:{})};
+                  let toolGrant:string|undefined, expectedRevision=prepared?.revision;
+                  const agentState='/projects/'+project.id+'/states/'+room.state+'/agent-tools';
+                  if(room.kind==='assistant'&&fields.has('allowTools')) {
+                    const paths=String(fields.get('toolPaths')??'').split(/\r?\n/).map(p=>p.trim()).filter(Boolean);
+                    if(!paths.length)throw new Error('Select source paths before allowing read-only tools.');
+                    const current=await api<Project>('/projects/'+project.id);
+                    expectedRevision=expectedRevision??current.states.find(s=>s.id===room.state)?.head;
+                    if(!expectedRevision)throw new Error('The development state is unavailable.');
+                    toolGrant=(await api<{token:string}>(agentState+'/grants','POST',{revision:expectedRevision,paths,tools:fields.getAll('toolSkills'),calls:Number(fields.get('toolCalls')??4),confirm:true})).token;
+                  }
+                  try {await api(endpoint + '/messages', 'POST', {
+                    toolGrant,controls:Object.keys(controls).length?controls:undefined,
                     text: fields.get('text'),
                     path: fields.get('path') || undefined,
                     provider: room.kind === 'assistant' ? provider : undefined,
@@ -440,8 +463,8 @@ export function Builder({
                     changePaths: changePaths.length ? changePaths : undefined,
                     includeImpact: fields.has('impact'),
                     mention: fields.get('mention') || undefined,
-                    expectedRevision: prepared?.revision,
-                  });
+                    expectedRevision,
+                  });}catch(issue){if(toolGrant)await api(agentState+'/revoke','POST',{token:toolGrant}).catch(()=>undefined);throw issue;}
                   form.reset();
                   setRetry(undefined);
                   pageHistory(undefined);
@@ -473,6 +496,7 @@ export function Builder({
                   </select>
                 </label>
               )}
+              {room.kind==='assistant'&&<BuilderOptions key={activeRetry?.response??room.id} provider={provider} state={'/projects/'+project.id+'/states/'+room.state} controls={activeRetry?.controls}/>}
               {room.kind === 'assistant' && (
                 <label className="checkbox">
                   <input type="checkbox" name="impact" defaultChecked={activeRetry?.includeImpact} />

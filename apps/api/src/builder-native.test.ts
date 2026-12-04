@@ -50,7 +50,7 @@ it('rejects malformed, unauthorized, repeated and excessive tool calls without g
   await expect(run(async()=>sse(callEvents('openai','repeated')))).rejects.toMatchObject({statusCode:422});expect(execute).toHaveBeenCalledTimes(1);
   execute.mockClear();let n=0;
   await expect(run(async()=>sse(callEvents('openai','round_'+n++)))).rejects.toMatchObject({statusCode:429});expect(execute).toHaveBeenCalledTimes(4);
-  execute.mockClear();await expect(run(async()=>sse(callEvents('openai')),{tools:[],execute})).rejects.toMatchObject({statusCode:429});expect(execute).not.toHaveBeenCalled();
+  execute.mockClear();await expect(run(async()=>sse(callEvents('openai')),{tools:[],execute})).rejects.toMatchObject({statusCode:403});expect(execute).not.toHaveBeenCalled();
 });
 it('cancels a stalled stream without executing partial calls',async()=>{
   const controller=new AbortController(), execute=vi.fn(), cancel=vi.fn(), delta=vi.fn();

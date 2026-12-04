@@ -225,3 +225,35 @@ test('reviews a multi-file proposal, applies it once, and opens an exact-revisio
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a developer explicitly grants native read skills, selects model controls and reviews private execution history',async({page})=>{
+  const root=await mkdtemp(join(tmpdir(),'native-builder-ui-')),token=randomBytes(24).toString('hex');
+  let calls=0;
+  const app=await createApi({root,token,webRoot:resolve('apps/web/dist'),builderKey:randomBytes(32).toString('base64'),providerTransport:async(url,init)=>{
+    if(String(url).endsWith('/models'))return Response.json({data:[{id:'controlled-model'}]});
+    const body=JSON.parse(String(init?.body));expect(body.max_completion_tokens).toBe(512);expect(body.temperature).toBe(0);calls++;
+    if(body.messages.at(-1).role==='tool')return new Response('data: {"choices":[{"delta":{"content":"Approved source reviewed"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    expect(body.tools.map((t:{function:{name:string}})=>t.function.name)).toEqual(['read_source','list_selected_paths']);
+    return new Response('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read_one","function":{"name":"read_source","arguments":"{\\"path\\":\\"contract.ts\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+  }});
+  try {
+    const origin=await app.listen({host:'127.0.0.1',port:0}),headers={authorization:'Bearer '+token};
+    const project=await(await page.request.post(origin+'/api/projects',{headers,data:{name:'Native review',files:[{path:'contract.ts',content:'export const ready = true;'}]}})).json();
+    const base='/api/projects/'+project.id;
+    await page.request.post(origin+base+'/states',{headers,data:{name:'Review',owner:'Engineer'}});
+    await page.addInitScript(key=>sessionStorage.setItem('dualstate-token',key),token);
+    await page.goto(origin+'/#builder?project='+project.id);
+    await page.getByLabel('Conversation title').fill('Read with permission');await page.getByLabel('Audience').selectOption('assistant');await page.getByRole('button',{name:'Start conversation'}).click();
+    await page.getByLabel('Personal API key').fill(randomBytes(24).toString('hex'));await page.getByRole('button',{name:'Connect provider'}).click();
+    await page.getByText('Model controls and read-only skills',{exact:true}).click();
+    await page.getByLabel('Maximum output tokens (optional)').fill('512');await page.getByLabel('Temperature (optional)').fill('0');
+    await page.getByLabel('Choose a source path').selectOption('contract.ts');
+    await page.getByLabel('Allow the selected read actions on these paths for this request').check();
+    await page.getByLabel('Request',{exact:true}).fill('Review the approved source.');await page.getByRole('button',{name:'Send to provider'}).click();
+    await expect(page.getByText('Approved source reviewed',{exact:true})).toBeVisible();expect(calls).toBe(2);
+    await page.getByText('Read-only tool execution history',{exact:true}).click();
+    await expect(page.getByText('read_source',{exact:true})).toBeVisible();await page.getByText('Granted read and result',{exact:true}).click();
+    await expect(page.getByText(/export const ready = true/)).toBeVisible();await expect(page.getByText('Result digest',{exact:false})).toBeVisible();
+    await page.reload();await page.getByText('Read-only tool execution history',{exact:true}).click();await expect(page.getByText('read_source',{exact:true})).toBeVisible();
+  }finally{await page.close();await app.close();await rm(root,{recursive:true,force:true});}
+});

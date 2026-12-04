@@ -1,3 +1,4 @@
+import { builderControls, controlCapabilities, providerControls } from './builder-controls.ts';
 import { streamToolChat } from './builder-native.ts';
 import type { AgentTools } from './agent-tools.ts';
 import { ToolReceipts } from './builder-tool-receipts.ts';
@@ -76,6 +77,7 @@ export function builderRoutes(
       response INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
       paths TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS builder_runtime_options(response INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,controls TEXT NOT NULL,skills TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS builder_failures (
       response INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
       reason TEXT NOT NULL
@@ -168,6 +170,7 @@ export function builderRoutes(
     if (!vault || !row) throw new InputError('Connect a personal provider key first', 409);
     return vault.open(String(row.cipher), JSON.stringify([actor, provider]));
   }
+  api.get(providerRoot + '/:provider/capabilities', scoped, req => controlCapabilities(credentials(req).provider));
   api.get(providerRoot + '/:provider/models', scoped, (req) => {
     const { actor, provider } = credentials(req);
     return discoverModels(provider, key(actor, provider), transport);
@@ -232,18 +235,20 @@ export function builderRoutes(
     const history = db
       .prepare(
         `SELECT m.id,m.actor,m.name,m.role,m.text,m.path,m.revision,m.status,
-          a.model,a.draft,a.impact,c.paths,f.reason failure,
+          a.model,a.draft,a.impact,c.paths,f.reason failure,r.controls,r.skills,
           CASE WHEN m.status IN ('failed','cancelled','interrupted') THEN original.text ELSE NULL END retryText
           FROM messages m
           LEFT JOIN builder_attempts a ON a.response=m.id
           LEFT JOIN builder_change_scopes c ON c.response=m.id
           LEFT JOIN builder_failures f ON f.response=m.id
+          LEFT JOIN builder_runtime_options r ON r.response=m.id
           LEFT JOIN messages original ON original.id=a.request AND original.room=m.room
           WHERE m.room=? AND m.id<? ORDER BY m.id DESC LIMIT 26`,
       )
-      .all(row.id, before) as unknown as (Message & { model: string | null; draft: number | null; impact: number | null; retryText: string | null; paths: string | null; failure: BuilderFailure | null })[];
-    const messages = history.slice(0, 25).reverse().map(({ model, draft, impact, retryText, paths, failure, ...message }) => {
+      .all(row.id, before) as unknown as (Message & { model: string | null; draft: number | null; impact: number | null; retryText: string | null; paths: string | null; failure: BuilderFailure | null; controls:string|null;skills:string|null })[];
+    const messages = history.slice(0, 25).reverse().map(({ model, draft, impact, retryText, paths, failure, controls, skills, ...message }) => {
       const attempt: BuilderAttempt | undefined = model ? {
+        ...(controls&&{controls:JSON.parse(controls)}),...(skills&&{skills:JSON.parse(skills)}),
         model, draft: Boolean(draft), includeImpact: Boolean(impact), retryText: retryText ?? undefined,
         changePaths: paths ? JSON.parse(paths) as string[] : undefined,
         failure: failure ?? (message.status === 'interrupted' ? 'interrupted' : undefined),
@@ -261,7 +266,7 @@ export function builderRoutes(
   api.get(root + '/:room/messages/:response/tools', req => {
     const row=room(req);const {response}=z.object({response:z.coerce.number().int().positive().safe()}).parse(req.params);
     if(row.kind!=='assistant'||!db.prepare('SELECT 1 FROM messages WHERE room=? AND id=? AND role=?').get(row.id,response,'assistant'))throw new InputError('Tool history not found',404);
-    return {receipts:toolReceipts.list(response),retentionDays:30};
+    return {receipts:toolReceipts.list(response),retentionDays:30,maxRecords:1000,maxResultBytes:32768};
   });
   api.get(root + '/:room/live', (req, reply) => {
     const row = room(req),
@@ -340,6 +345,7 @@ export function builderRoutes(
     const input = z
       .object({
         toolGrant: z.string().length(43).optional(),
+        controls:builderControls.optional(),
         text: z.string().trim().min(1).max(4000),
         path: z.string().max(240).optional(),
         provider: providerNames.optional(),
@@ -351,7 +357,7 @@ export function builderRoutes(
         changePaths: changePaths.optional(),
       })
       .parse(req.body);
-    if(input.toolGrant && row.kind!=='assistant')throw new InputError('Tool grants require a private Builder conversation',403);
+    if((input.toolGrant||input.controls) && row.kind!=='assistant')throw new InputError('Tool grants require a private Builder conversation',403);
     if (input.draft && !input.path) throw new InputError('Select a file for a replacement draft');
     if (input.changePaths && (row.kind !== 'assistant' || input.path || input.draft))
       throw new InputError('Multi-file proposals are available separately in private Builder conversations');
@@ -398,6 +404,8 @@ export function builderRoutes(
       return { accepted: true };
     }
     if (!input.provider || !input.model) throw new InputError('Choose a connected provider and model');
+    if(input.controls)providerControls(input.provider,input.controls);
+    const useNative=!!input.toolGrant||!!input.controls;
     if (file && Buffer.byteLength(file.content) > 48 * 1024)
       throw new InputError('Selected file exceeds the provider context limit', 413);
     const credentialId = credentialActor(req);
@@ -478,6 +486,7 @@ export function builderRoutes(
       responseId = result.lastInsertRowid;
       db.prepare('INSERT INTO builder_attempts VALUES(?,?,?,?,?)')
         .run(responseId, requestId, input.model, Number(input.draft), Number(input.includeImpact));
+      if(useNative)db.prepare('INSERT INTO builder_runtime_options VALUES(?,?,?)').run(responseId,JSON.stringify(input.controls??{}),JSON.stringify(permittedTools?.tools.map(t=>t.name)??[]));
       if (paths) db.prepare('INSERT INTO builder_change_scopes VALUES(?,?)').run(responseId, JSON.stringify(paths));
       db.exec('COMMIT');
     } catch (error) {
@@ -517,11 +526,11 @@ export function builderRoutes(
       const signal=AbortSignal.any([controller.signal,timeout]);
       const roundUsage=new Map<number,string>();
       try {
-        const respond = permittedTools ? (
+        const respond = useNative ? (
           provider:Parameters<typeof streamChat>[0], key:string, model:string, messages:Parameters<typeof streamChat>[3],
           signal:AbortSignal, onText:(text:string)=>void, transport:typeof fetch,
         ) => streamToolChat(provider,key,model,messages,signal,onText,{
-          tools:permittedTools.tools,
+          tools:permittedTools?.tools??[],
           roundStart:(round,bytes)=>{
             authorize(req,row.project,'contributor');
             if(round===0){roundUsage.set(round,usageId);db.prepare('UPDATE provider_usage SET input_bytes=? WHERE id=?').run(bytes,usageId);}
@@ -532,6 +541,7 @@ export function builderRoutes(
           delta:call=>{authorize(req,row.project,'contributor');for(const [stream,verify]of run.subscribers){verify();if(!stream.write('data: '+JSON.stringify({tool:call})+'\n\n'))stream.destroy();}},
           execute:async(call,signal)=>{
             signal.throwIfAborted();authorize(req,row.project,'contributor');
+            if(!permittedTools)throw new InputError('No tool permission was granted',403);
             const audit=toolReceipts.start(responseId,revision,call);
             try {
               const result=await permittedTools.execute(call.name,call.arguments,signal);
@@ -540,7 +550,7 @@ export function builderRoutes(
               toolReceipts.finish(audit,'complete',result);return result;
             }catch(issue){toolReceipts.finish(audit,signal.aborted?'cancelled':'failed',undefined,issue instanceof InputError?String(issue.statusCode):'tool_error');throw issue;}
           },
-        },transport) : streamChat;
+        },transport,input.controls) : streamChat;
         receipt = await respond(
           input.provider!,
           credential,
@@ -566,7 +576,7 @@ export function builderRoutes(
         controller.signal.throwIfAborted();
         timeout.throwIfAborted();
         authorize(req, row.project, 'contributor');
-        if(permittedTools&&await workspace.sourceRevision(row.project,row.state)!==revision)throw new InputError('Agent tool revision is stale',409);
+        if(useNative&&await workspace.sourceRevision(row.project,row.state)!==revision)throw new InputError('Agent tool revision is stale',409);
         if (!run.text.trim()) throw new Error('Empty response');
         if (paths) {
           failure = 'invalid_proposal';
@@ -581,14 +591,14 @@ export function builderRoutes(
       } catch (issue) {
         status = controller.signal.aborted ? 'cancelled' : 'failed';
         if (status === 'failed') failure = timeout.aborted ? 'timeout' : failure ??
-          (issue instanceof InputError && issue.statusCode === 429 ? 'rate_limited' : 'provider');
+          (issue instanceof z.ZodError?'tool_arguments':issue instanceof InputError && [403,404].includes(issue.statusCode)?'tool_permission':issue instanceof InputError&&issue.statusCode===409?'stale_revision':issue instanceof InputError&&[400,416,422].includes(issue.statusCode)?'tool_arguments':issue instanceof InputError&&issue.statusCode===413?'context_limit':issue instanceof InputError&&issue.statusCode===429?(issue.message.includes('tool-call')||issue.message.includes('tool call')?'tool_limit':'rate_limited'):'provider');
       } finally {
         clearInterval(guard);
         for (const stream of run.subscribers.keys()) stream.end();
         db.prepare('UPDATE messages SET text=?,status=? WHERE id=?').run(run.text, status, responseId);
         if (failure && status === 'failed') db.prepare('INSERT INTO builder_failures VALUES(?,?)').run(responseId, failure);
         permittedTools?.release();
-        if(permittedTools)db.prepare('UPDATE provider_usage SET status=? WHERE id=?').run(status,usageId);
+        if(useNative)db.prepare('UPDATE provider_usage SET status=? WHERE id=?').run(status,usageId);
         else usage.finish(usageId, status, Buffer.byteLength(run.text), receipt);
         runs.delete(row.id);
       }

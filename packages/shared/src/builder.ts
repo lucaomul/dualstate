@@ -1,4 +1,12 @@
+export interface BuilderControls {
+  maxOutputTokens?: number;
+  temperature?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+}
+
 export interface BuilderAttempt {
+  controls?: BuilderControls;
+  skills?: string[];
   model: string;
   draft: boolean;
   includeImpact: boolean;
@@ -7,7 +15,7 @@ export interface BuilderAttempt {
   failure?: BuilderFailure;
 }
 
-export type BuilderFailure = 'rate_limited' | 'provider' | 'invalid_proposal' | 'timeout' | 'interrupted';
+export type BuilderFailure = 'rate_limited' | 'provider' | 'invalid_proposal' | 'timeout' | 'interrupted' | 'tool_permission' | 'tool_arguments' | 'stale_revision' | 'tool_limit' | 'context_limit';
 
 export type BuilderChange =
   | { kind: 'add' | 'update'; path: string; content: string }
