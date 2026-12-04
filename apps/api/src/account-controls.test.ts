@@ -187,7 +187,7 @@ it('revokes local access and erases private storage while preserving a teammateâ
   await call(b.token, 'DELETE', '/account', { challenge: second.challenge, confirmation: 'CLOSE' }, 409);
   expect(
     await call(a.token, 'DELETE', '/account', { challenge: second.challenge, confirmation: 'CLOSE' }),
-  ).toEqual({ closed: true, cleanupPending: false });
+  ).toMatchObject({ closed: true, cleanupPending: false,erasure:{local:'complete',upstream:'not_applicable'} });
   await call(a.token, 'GET', '/account/export', undefined, 401);
   for (const table of ['rooms', 'credentials', 'request_limits'])
     expect(db.prepare('SELECT count(*) n FROM ' + table).get()?.n).toBe(0);
@@ -228,4 +228,20 @@ it('retries private erasure on restart and denies new signed sessions for a clos
   const ledger = sql('access');
   expect(ledger.prepare('SELECT * FROM account_cleanup').all()).toEqual([]);
   ledger.close();
+});
+
+it('exports every private conversation page without another owner or revoked project granting access',async()=>{
+ const {call,people,sql,restart}=await fixture();const {a,b,project}=await people();const db=sql('builder');
+ const room=randomUUID();db.prepare('INSERT INTO rooms VALUES(?,?,?,?,?,?,?)').run(room,project,'state','revision',a.member.id,'assistant','Private export');
+ const insert=db.prepare('INSERT INTO messages(room,actor,name,role,text,revision,status) VALUES(?,?,?,?,?,?,?)');
+ for(let i=0;i<5;i++)insert.run(room,a.member.id,'Author','user','Private '+i,'revision','complete');
+ db.close();await restart();
+ await call(a.token,'GET','/operations/account-deletions',undefined,403);
+ await call(a.token,'GET','/operations/account-deletions/'+room,undefined,403);
+ const route='/projects/'+project+'/spaces/'+room+'/export';
+ const first=await call(a.token,'GET',route);expect(first.items).toHaveLength(4);expect(first.next).toBeGreaterThan(0);
+ const second=await call(a.token,'GET',route+'?after='+first.next);expect(second.items.map((row:{text:string})=>row.text)).toEqual(['Private 4']);expect(second.next).toBeNull();
+ await call(b.token,'GET',route,undefined,404);
+ await call(a.token,'GET',route+'?limit=100',undefined,400);
+ expect(JSON.stringify(first)).not.toContain('cipher');
 });

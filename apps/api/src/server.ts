@@ -1,3 +1,5 @@
+import {supabaseEraser,type IdentityEraser} from './account-erasure.ts';
+import {readFile} from 'node:fs/promises';
 import { builtinIntegrationCapabilities } from './integration-capabilities.ts';
 import { agentToolRoutes } from './agent-tools.ts';
 import { evaluateTestIntents, testIntentSchema, requirementKey } from './test-intents.ts';
@@ -133,6 +135,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   pushSource?: ConstructorParameters<typeof Workspace>[3];
   githubPublish?: boolean;
   requirePeerReview?: boolean;
+  identityErasure?:IdentityEraser;
   requiredTestIntents?: readonly TestIntent[];
   billing?: StripeBillingConfig;
   billingTransport?: typeof fetch;
@@ -960,7 +963,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       timeline.add({ project, actor: 'Pip scheduled check', action: 'checks_queued', report, revision });
     },
   });
-  accountRoutes(api,{
+  accountRoutes(api,{identityErasure:options.identityErasure,
     members,companion,personalData:builder.personalData,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
     erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
@@ -1339,6 +1342,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if ((!['127.0.0.1', '::1'].includes(host) && !token && !supabaseConfig) || (token && token.length < 24)) {
       throw new Error('Set a high-entropy DUALSTATE_TOKEN of at least 24 characters for network access');
     }
+    if(process.env.DUALSTATE_SUPABASE_ERASURE_KEY_FILE&&!supabaseConfig)throw new Error('Identity erasure requires configured Supabase authentication');
     const runnerToken = process.env.DUALSTATE_RUNNER_TOKEN;
     const runnerProfile = process.env.DUALSTATE_CHECK_PROFILE;
     const requireChecks = process.env.DUALSTATE_REQUIRE_CHECKS === '1';
@@ -1356,6 +1360,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       liveBroker:process.env.DUALSTATE_LIVE_TOKEN?{token:process.env.DUALSTATE_LIVE_TOKEN,port:Number(process.env.DUALSTATE_LIVE_PORT??3318)}:undefined,
       previewBroker: process.env.DUALSTATE_PREVIEW_TOKEN ? {token:process.env.DUALSTATE_PREVIEW_TOKEN,port:Number(process.env.DUALSTATE_PREVIEW_PORT??3317)} : undefined,
       builderKey: process.env.DUALSTATE_BUILDER_KEY || undefined,
+      identityErasure:process.env.DUALSTATE_SUPABASE_ERASURE_KEY_FILE&&supabaseConfig?supabaseEraser(supabaseConfig.issuer,(await readFile(process.env.DUALSTATE_SUPABASE_ERASURE_KEY_FILE,'utf8')).trim()):undefined,
       supabase: supabaseConfig && new SupabaseAuth(supabaseConfig),
       publicAuthKey:process.env.DUALSTATE_SUPABASE_PUBLISHABLE_KEY || undefined,
       authProviders:z.array(z.enum(['github','google'])).parse((process.env.DUALSTATE_SUPABASE_LOGIN_PROVIDERS??'').split(',').map(p=>p.trim()).filter(Boolean)),

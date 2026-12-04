@@ -34,3 +34,7 @@ Report vulnerabilities privately to the repository maintainers. Avoid including 
 ## Pip
 
 Pip routes share the project authorization hook. Readers can record a personal response to a current finding. Contributor or higher access is required to maintain work items and milestones. Assignees, states and dependent work items are checked against the project. Completion and acknowledgements have no Git or check-runner effects. Pull request references use validated GitHub URLs and open separately. User-provided titles and decisions render as text. Keep personal finding responses and coordination history private with the rest of the workspace backup.
+
+## Identity erasure continuation
+
+Upstream identity deletion is a separately consented operation (`deleteIdentity:true` on the authenticated, challenged account closure). Existing callers retain local-only closure. A mounted operator administrative credential authorizes only the configured Supabase issuer; it is never returned to the browser or exported. Unconfigured requests remain pending, failed attempts never become delivery/deletion success, and audit stores generic outcomes rather than vendor error bodies. Local deletion must finish before provider dispatch. Shared team assets and attribution remain under the existing retention policy. The erasure ledger is part of the access database backup; pending requests must be reconciled before resuming a restored writer. Never infer provider or backup deletion from local cleanup completion.

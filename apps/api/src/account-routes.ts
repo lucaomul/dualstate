@@ -1,3 +1,4 @@
+import type {IdentityEraser} from './account-erasure.ts';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -37,6 +38,7 @@ const profile = z
   })
   .strict();
 interface Services {
+  identityErasure?:IdentityEraser;
   members: WorkspaceMembers;
   companion: CompanionStore;
   personalData: (identity: string) => unknown;
@@ -66,12 +68,18 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       api.log.error('Pending account cleanup will retry');
     }
   }
-  clean();
-  const timer = setInterval(clean, 60000).unref();
+  let processing:Promise<void>|undefined;
+  const cycle=()=>{clean();if(!processing)processing=store.erasures.tick(services.identityErasure).catch(()=>{api.log.error('Identity erasure worker will retry');}).finally(()=>{processing=undefined;});};
+  cycle();
+  const timer = setInterval(cycle, 60000).unref();
   api.addHook('preClose', async () => {
     clearInterval(timer);
     challenges.clear();
+    await processing;
   });
+  api.get('/api/operations/account-deletions',req=>{if(!req.access?.admin)throw new InputError('Administrator required',403);return {configured:!!services.identityErasure,requests:store.erasures.list()};});
+  api.get('/api/operations/account-deletions/:request',req=>{if(!req.access?.admin)throw new InputError('Administrator required',403);return store.erasures.history(z.object({request:z.uuid()}).parse(req.params).request);});
+  api.post('/api/operations/account-deletions/:request/retry',req=>{if(!req.access?.admin)throw new InputError('Administrator required',403);z.object({confirm:z.literal(true)}).strict().parse(req.body);store.erasures.retry(z.object({request:z.uuid()}).parse(req.params).request);return {queued:true};});
   api.get(root, route, (req) => {
     const { actor } = self(req);
     return { ...store.profile(actor), ownsOrganization: store.ownsOrganization(actor.id) };
@@ -114,7 +122,7 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
   api.delete(root, route, (req, reply) => {
     const { actor, identity } = self(req);
     const input = z
-      .object({ challenge: z.uuid(), confirmation: z.literal('CLOSE') })
+      .object({ challenge: z.uuid(), confirmation: z.literal('CLOSE'),deleteIdentity:z.literal(true).optional() })
       .strict()
       .parse(req.body);
     const challenge = challenges.get(identity);
@@ -126,15 +134,15 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
     )
       throw new InputError('Request a new account closure confirmation', 409);
     challenges.delete(identity);
-    store.close(actor.id, identity);
+    store.close(actor.id, identity,input.deleteIdentity===true);
     changed(actor.id);
     try {
       store.drain(erase, actor.id);
     } catch {
       api.log.error('Account closed with pending private data cleanup');
       reply.code(202);
-      return { closed: true, cleanupPending: true };
+      return { closed: true, cleanupPending: true,erasure:store.erasures.status(actor.id) };
     }
-    return { closed: true, cleanupPending: false };
+    return { closed: true, cleanupPending: false,erasure:store.erasures.status(actor.id) };
   });
 }

@@ -122,6 +122,15 @@ export function builderRoutes(
     if (!row) throw new InputError('Conversation not found', 404);
     return row;
   }
+  api.get('/api/projects/:project/spaces/:room/export',req=>{
+    const selected=room(req);authorize(req,selected.project,'reader');
+    if(selected.kind!=='assistant'||selected.owner!==req.access!.actor.id)throw new InputError('Private assistant conversation not found',404);
+    const {after,limit}=z.object({after:z.coerce.number().int().nonnegative().safe().default(0),limit:z.coerce.number().int().min(1).max(4).default(4)}).strict().parse(req.query);
+    const page=db.prepare('SELECT id,actor,name,role,text,path,revision,status FROM messages WHERE room=? AND id>? ORDER BY id LIMIT ?').all(selected.id,after,limit+1);
+    const items=page.slice(0,limit).map(message=>({...message,tools:toolReceipts.list(Number(message.id)),options:db.prepare('SELECT controls,skills FROM builder_runtime_options WHERE response=?').get(message.id)??null}));
+    authorize(req,selected.project,'reader');
+    return {version:1,room:selected.id,project:selected.project,items,next:page.length>limit?Number(page[limit-1].id):null,consistency:'live-keyset'};
+  });
   const providerRoot = '/api/builder/providers';
   const scoped = { config: { builderAccount: true } };
   function credentialActor(req: FastifyRequest) {

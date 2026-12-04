@@ -1,3 +1,4 @@
+import {AccountErasure} from './account-erasure.ts';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { InputError } from './git.ts';
@@ -11,8 +12,10 @@ export function personalScope(identity: string) {
 }
 export class AccountStore {
   private db: DatabaseSync;
+  readonly erasures:AccountErasure;
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.erasures=new AccountErasure(db);
     db.exec(`CREATE TABLE IF NOT EXISTS member_profiles(
         member TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
         handle TEXT NOT NULL UNIQUE COLLATE NOCASE, version INTEGER NOT NULL);
@@ -71,12 +74,13 @@ export class AccountStore {
   ownsOrganization(actor: string) {
     return !!this.db.prepare('SELECT 1 FROM organizations WHERE owner=?').get(actor);
   }
-  close(actor: string, currentIdentity: string) {
+  close(actor: string, currentIdentity: string, deleteIdentity=false) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (this.ownsOrganization(actor))
         throw new InputError('Transfer organization ownership before closing this account', 409);
       const external = this.db.prepare('SELECT issuer,subject FROM external_identities WHERE member=?').get(actor);
+      this.erasures.request(actor,external?{issuer:String(external.issuer),subject:String(external.subject)}:undefined,deleteIdentity);
       const scopes = new Set([currentIdentity, accountIdentity(actor)]);
       if (external)
         scopes.add(accountIdentity(actor, { issuer: String(external.issuer), subject: String(external.subject) }));
@@ -105,6 +109,7 @@ export class AccountStore {
       try {
         erase(String(row.actor), String(row.identity));
         this.db.prepare('DELETE FROM account_cleanup WHERE identity=?').run(row.identity);
+        if(!this.db.prepare('SELECT 1 FROM account_cleanup WHERE actor=?').get(row.actor))this.erasures.localComplete(String(row.actor));
       } catch {
         incomplete = true;
       }

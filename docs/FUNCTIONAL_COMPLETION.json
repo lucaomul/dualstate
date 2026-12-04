@@ -1,0 +1,232 @@
+{
+  "baseline": "c50e6e1a175fe36ee5f91128ace48c3966bf5c88",
+  "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE \u2014 CONTINUE ENGINEERING",
+  "classificationPolicy": "Conservative functional audit: former external-blocker rows remain PARTIAL until each acceptance criterion is separately audited; this does not assert their existing adapters are unimplemented. Historical validation inventory remains unchanged.",
+  "packages": [
+    {
+      "package": "Passwordless email/onboarding, Google and GitHub identity, recovery and session refresh",
+      "functional": "PARTIAL",
+      "validation": [
+        "External staging pending"
+      ],
+      "note": "Exercise the configured Supabase frontend and JWT boundary with actual staging sign-ins."
+    },
+    {
+      "package": "Username uniqueness and versioned updates",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Hosted account route and local identity collision tests."
+    },
+    {
+      "package": "Organization ownership transfer, invitations, explicit project/team grants and revocation",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Persisted transfer and scoped grants, signed fixtures and two browser sessions."
+    },
+    {
+      "package": "Upstream identity erasure and complete account portability",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Local identity closure and export exist. Complete provider erasure and expand record/artifact coverage."
+    },
+    {
+      "package": "GitHub import, publication transport and readback",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Controlled provider and real local Git validation exist. Complete connection lifecycle and live protection checks."
+    },
+    {
+      "package": "Provider model discovery, streaming and cancellation",
+      "functional": "PARTIAL",
+      "validation": [
+        "External staging pending"
+      ],
+      "note": "Five real adapters and controlled transport tests. Validate account-specific models against authorized provider keys."
+    },
+    {
+      "package": "Builder terminal error, retry and rate-limit evidence",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Conversation history retains bounded failure error codes and retry scope. Controlled 429 and SSE regression tests."
+    },
+    {
+      "package": "General model tool calling, extensible skill permissions and provider-specific options",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Five native tool-call dialects, explicit actor/revision/path/tool grants, bounded read/search/range skills, provider-specific controls, cancellation, private auditable receipts, quota accounting and consent/history UI. Controlled positive/negative transports and Chromium workflow; live model/account validation remains its separate external gate. [Contract](AGENT_TOOLS.md)"
+    },
+    {
+      "package": "Automated feature discovery, evidence, confirmed ownership and assignment",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Git and manifest evidence and binding exist. Expand framework conventions and cross-project workflows."
+    },
+    {
+      "package": "Git-backed state creation, version-checked edits, history, archive and comparison",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Workspace Git integration and browser state tests."
+    },
+    {
+      "package": "Interactive React/Vite preview and managed-entry HMR",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified",
+        "Larger-runner validation pending"
+      ],
+      "note": "Historical real Chromium/offline gVisor exact-revision HMR evidence. Current unified combined interactive validation is PENDING \u2014 ENVIRONMENT BLOCKED \u2014 REQUIRES LARGER RUNNER; additional profiles remain separately tracked."
+    },
+    {
+      "package": "Additional isolated framework and language profiles",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified",
+        "Larger-runner validation pending"
+      ],
+      "note": "Historical React, Vue 3 and Svelte 5 isolated evidence exists; Vue supports template HMR/source inspection. Current unified combined workflows are PENDING \u2014 ENVIRONMENT BLOCKED \u2014 REQUIRES LARGER RUNNER. More profiles remain open."
+    },
+    {
+      "package": "Team preview gallery, context-linked messages and review threads",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified",
+        "Larger-runner validation pending"
+      ],
+      "note": "Named collaborator fixtures and browser journeys."
+    },
+    {
+      "package": "Multi-instance sync, lifecycle-safe membership updates and notification delivery",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Two serving edges share one Git writer. Credential-bound epochs, restore and boot replay checkpoints, idempotent runner invalidations and live revocation are verified. Cross-host storage and routing fencing, distributed workers and external notification delivery remain open."
+    },
+    {
+      "package": "State Radar, Future State candidate and deterministic Git conflicts",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Compiler findings and isolated merge, browser compares both apps and frozen stable."
+    },
+    {
+      "package": "Visual Impact for supported JSX",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Browser selects a real element and resolves verified source at its revision."
+    },
+    {
+      "package": "Intent Contracts, additional deterministic invariants and organization review policy",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Supported contracts cover file preservation, exact case, Vitest suite, required/forbidden direct dependency and declared export. Test/invariant requirements inherit as a union across immutable workspace, versioned organization, audited project and candidate policies. Exact-revision approval fingerprints, current-role checks, independent review and frozen Passport evidence are tested, including negative inheritance/CAS/revocation cases and the policy editor in Chromium. [Scope and limits](INTEGRATION_INTELLIGENCE.md#batch-05-policy-inheritance-and-declared-exports)"
+    },
+    {
+      "package": "History checkpoints, forecast and Integration Passport",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Retained bounded evidence, exact-revision comparisons, bounded ordered combinations and JSON export."
+    },
+    {
+      "package": "Long-term artifact retention, replay and candidate cleanup",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Saved previews expire. Approved Node and Vitest profiles retain bounded, digest-verified per-test artifacts with Passport references and project-scoped retrieval. Broader artifact replay and candidate cleanup remain open."
+    },
+    {
+      "package": "Pip private and project memory, briefings, source-linked evidence and preferences",
+      "functional": "COMPLETE",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Persistent companion tests and supervised Pip browser workflow."
+    },
+    {
+      "package": "Pip team memory, proactive task catalog, scheduled execution, and optional narration",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Membership-filtered team memory and optional local browser voice are implemented. Durable analysis and revision-pinned candidate dispatch exist. Revision-pinned review summaries, pause/resume, bounded retries and quiet-hour inbox delivery are verified. Bounded recurrence controls, trusted task catalog, team/project grants, execution history, explicit retries and durable private inbox preferences are implemented. External delivery and distributed scheduling remain open."
+    },
+    {
+      "package": "Vercel authorization and deployment-status integration",
+      "functional": "PARTIAL",
+      "validation": [
+        "External staging pending"
+      ],
+      "note": "Scoped, read-only status adapter and exact-revision UI tested against a controlled transport. Validate a real Vercel team and known Git build. [Setup](VERCEL_INTEGRATION.md)"
+    },
+    {
+      "package": "Plan, billing adapter, lifecycle and organization entitlements",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Stripe checkout, portal, signed reconciliation and preview allowance are tested with a protocol fixture. Signed reconciliation includes subscription quantity, versioned seat capacity, shared Builder quota and preview usage. Live Stripe validation and additional resource quotas remain open. [Operations](BILLING_OPERATIONS.md)"
+    },
+    {
+      "package": "Runtime and Builder resource quotas, monitoring and restore",
+      "functional": "PARTIAL",
+      "validation": [
+        "Locally verified",
+        "Browser verified"
+      ],
+      "note": "Existing per-user budgets, runner leases and health routes. Staged restore publishes only validated data and retires old runner leases and heartbeats. Administrator diagnostics report replay, worker and sandbox pressure. Broader metering and staging monitoring and restore drills remain open."
+    },
+    {
+      "package": "Production staging and Shay integration",
+      "functional": "PARTIAL",
+      "validation": [
+        "External staging pending",
+        "Production validation pending"
+      ],
+      "note": "Requires the separate frontend, scoped credentials, workers and a protected disposable repository."
+    }
+  ]
+}

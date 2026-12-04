@@ -1,0 +1,15 @@
+{
+  "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE — CONTINUE ENGINEERING",
+  "baseline": "c50e6e1a175fe36ee5f91128ace48c3966bf5c88",
+  "completedThisCheckpoint": ["Durable local/upstream erasure coordination", "Bounded origin-bound Supabase administrative deletion adapter", "Retry/restart/audit/retention and operator recovery", "Paginated private Builder transcript and receipt export"],
+  "interfaces": ["AccountStore.erasures", "IdentityEraser(identity,request,signal)", "GET /api/operations/account-deletions", "POST /api/operations/account-deletions/:request/retry", "GET /api/projects/:project/spaces/:room/export"],
+  "nextConcreteTask": {
+    "objective": "Complete cross-store personal portability with paginated Pip task/history export and remaining private preferences, without exporting WatchGrant credentials or another account's records",
+    "files": ["apps/api/src/account-routes.ts", "apps/api/src/companion-jobs.ts", "apps/api/src/companion-notifications.ts", "apps/api/src/account-controls.test.ts", "docs/ACCOUNT_CONTROLS.md"],
+    "acceptance": ["Explicit cursor and bounded pages, no silently truncated completeness claim", "Actor/project authorization for every page", "Exclude grant_json and provider credentials", "Restart and concurrent-page tests", "Preserve shared assets and closed-account denial"]
+  },
+  "remaining": ["Complete portability and account/organization suspension lifecycle", "Candidate cleanup with approved/stable protection", "Artifact replay/retention completion", "Proposal rename/interruption recovery", "Supported language/profile discovery gaps", "External notification delivery outbox/adapters", "Remaining quotas/trial policy only with approved business rules", "Cross-host fencing/recovery contracts and genuine external infrastructure tests"],
+  "validation": {"commands": ["npm test", "npm run lint", "npm run typecheck", "npm run build", "PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npx playwright test tests/account-controls.spec.ts --workers=1"], "evidence": "/workspace/dualstate-completion-evidence", "priorIsolatedEvidence": "Batch 05 only; not rerun for this checkpoint", "heavy": "PENDING — REQUIRES LARGER RUNNER", "liveProviderErasure": "Not executed; controlled transport only"},
+  "risks": ["Legacy closed identities lack recoverable upstream subject mappings", "Provider acknowledgment does not prove backup deletion", "Private transcript pagination is live, not a point-in-time snapshot"],
+  "prohibitions": ["No deployment", "No PR7 merge", "No force push", "No Shay repository edits", "No oversized Docker rebuild"]
+}
