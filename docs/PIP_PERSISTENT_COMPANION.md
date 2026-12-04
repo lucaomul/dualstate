@@ -60,3 +60,11 @@ Run `npm test` and `PLAYWRIGHT_CHROMIUM=/usr/bin/chromium npm run test:e2e` with
 With a configured runner, open an unapproved, current integration candidate, then **Pip → Briefing & memory → Scheduled analysis**. Choose when to enqueue its checks. The schedule records the exact report, revision, runner image and authorizing session. At dispatch, Pip rechecks membership and candidate freshness. The check queue records a durable dispatch receipt so a restarted Pip job cannot enqueue a second run. The job reports the request and links to the candidate. Only the runner can record a check outcome.
 
 `POST /api/projects/:project/pip/jobs/candidate-check` accepts `{report, revision, delaySeconds}` from a current project contributor. `GET …/pip/jobs` includes the optional `kind: "candidate_check"`, `report`, and `checkId`. The existing list and cancellation operations remain scoped to the scheduling user. After dispatch, cancel pending isolated execution from Integration Sandbox.
+
+## Batch 02 scheduled review and recovery
+
+Pip can schedule a read-only candidate review summary against a frozen revision. It records the actual review, discussion and isolated-check status observed at execution. It does not enqueue a check or change Git. A changed candidate or revoked grant blocks the task.
+
+Pending jobs can be paused, resumed or cancelled by their owner. Review, analysis and candidate-check schedules accept a scoped `requestKey` for retries. Execution transitions and history are committed together, and resumed check dispatches keep the same receipt. Timeouts, temporary worker unavailability and queue pressure use bounded backoff. An interrupted writer is recovered through the existing single-writer restart path.
+
+Completed results enter the private project briefing when the owner opens it outside quiet hours. Availability and acknowledgment are persisted separately. Completion also writes a scoped workspace invalidation for connected clients. Delivery is in-app and the API remains subject to current project access. Recurring schedules and external delivery still require separate policies.

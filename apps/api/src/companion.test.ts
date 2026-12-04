@@ -1,3 +1,4 @@
+import { InputError } from './git.ts';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -375,3 +376,61 @@ it('dispatches scheduled candidate checks at the pinned revision and protects st
     expect((await call(a.token, 'GET', current.checks)).check.id).toBe(check.id);
   } finally { await f.close(); }
 }, 30_000);
+
+it('resumes a persisted review summary, keeps delivery quiet and prevents cross-member task access', async () => {
+  const f = await session();
+  const { call, a, b, base } = f;
+  try {
+    const state = await call(a.token, 'POST', base + '/states', { name: 'Session', owner: 'Luca' });
+    await call(a.token, 'PUT', base + '/states/' + state.id + '/file', { path: 'src/session.ts', revision: state.head,
+      content: 'export interface Session { user: string; optional?: boolean }' });
+    const report = await call(a.token, 'POST', base + '/integrations', { states: [state.id] });
+    await call(a.token, 'POST', base + '/integrations/' + report.id + '/notes', { text: 'Ready to review', revision: report.candidate });
+    const pip = base + '/pip';
+    const request = { report: report.id, revision: report.candidate, delaySeconds: 2, requestKey: 'bf63b298-e831-4032-991b-c47ff15775a7' };
+    const job = await call(a.token, 'POST', pip + '/jobs/candidate-review', request);
+    expect(await call(a.token, 'POST', pip + '/jobs/candidate-review', request)).toEqual(job);
+    await call(b.token, 'PATCH', pip + '/jobs/' + job.id, { paused: true }, 404);
+    await call(a.token, 'PATCH', pip + '/jobs/' + job.id, { paused: true });
+    await call(a.token, 'PUT', pip + '/briefing/policy', { start: 0, end: 0, snooze: Date.now() + 60_000 });
+    await f.restart();
+    expect((await call(a.token, 'GET', pip + '/jobs'))[0]).toMatchObject({ status: 'paused', kind: 'candidate_review' });
+    await call(a.token, 'PATCH', pip + '/jobs/' + job.id, { paused: false });
+    await expect.poll(async () => (await call(a.token, 'GET', pip + '/jobs'))[0].status, { timeout: 8000 }).toBe('complete');
+    expect((await call(a.token, 'GET', pip + '/briefing')).scheduled).toEqual([]);
+    await call(a.token, 'PUT', pip + '/briefing/policy', { start: 0, end: 0, snooze: 0 });
+    expect((await call(a.token, 'GET', pip + '/briefing')).scheduled).toMatchObject([
+      { id: job.id, status: 'complete', revision: report.candidate, detail: expect.stringContaining('1 revision-linked notes') },
+    ]);
+    await call(b.token, 'PUT', pip + '/jobs/' + job.id + '/acknowledge', undefined, 404);
+    await call(a.token, 'PUT', pip + '/jobs/' + job.id + '/acknowledge');
+    expect((await call(a.token, 'GET', pip + '/briefing')).scheduled).toEqual([]);
+    expect(await call(a.token, 'POST', pip + '/jobs/candidate-review', request)).toEqual(job);
+    expect(await call(b.token, 'GET', pip + '/jobs')).toEqual([]);
+  } finally { await f.close(); }
+}, 30_000);
+
+it('backs off transient failures and bounds attempts without repeating a completed request', async () => {
+  const store = new CompanionStore(':memory:');
+  let now = 1000;
+  try {
+    const jobs = new CompanionJobs(store.db, () => now);
+    const grant = { actor: 'owner', kind: 'local-member' as const, expires: now + 60_000 };
+    const job = jobs.schedule('project', 'owner', 'state', 'sha', now, grant, undefined, 'request-one');
+    const fail = async () => { throw new InputError('Temporarily unavailable', 503); };
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0]).toMatchObject({ due: 3000, attempts: 1, status: 'queued' });
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0].attempts).toBe(1);
+    now = 3000;
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0]).toMatchObject({ due: 7000, attempts: 2, status: 'queued' });
+    now = 7000;
+    await jobs.tick(() => true, fail);
+    expect(jobs.list('project', 'owner')[0]).toMatchObject({ attempts: 3, status: 'failed' });
+    expect(jobs.schedule('project', 'owner', 'state', 'sha', now, grant, undefined, 'request-one')).toEqual(job);
+    expect(jobs.history('project', 'owner', job.id).map(item => item.status)).toEqual([
+      'queued', 'running', 'queued', 'running', 'queued', 'running', 'failed',
+    ]);
+  } finally { store.db.close(); }
+});

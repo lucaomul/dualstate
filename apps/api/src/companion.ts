@@ -35,6 +35,7 @@ interface Options {
   workspace: Workspace;
   analysis: AnalysisQueue;
   checks: CandidateChecks;
+  taskChanged: (actor: string) => void;
   checkDispatched: (project: string, report: string, revision: string) => void;
   snapshot: (project: string, actor: string) => Promise<PipSnapshot>;
   requireRole: (req: FastifyRequest, project: string, role: 'reader' | 'contributor') => void;
@@ -91,6 +92,18 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
     await jobs.tick(allowed, async (job, signal, check) => {
       if (job.report) {
         const report = job.report;
+        if (job.kind === 'candidate_review') {
+          return workspace.dispatchCandidateCheck(job.project, report, job.revision, () => {
+            check();
+            const candidate = workspace.integrationReport(job.project, report);
+            const current = o.checks.status(job.project, report).check;
+            const result = current?.revision === job.revision ? current : null;
+            const notes = candidate.notes.filter(note => note.revision === job.revision).length;
+            const reviews = (candidate.reviews ?? []).filter(review => review.revision === job.revision).length;
+            return { summary: `${reviews} recorded reviews, ${notes} revision-linked notes, checks ${result?.status ?? 'not recorded'}.`,
+              diagnostics: candidate.impact?.diagnostics.slice(0, 20) ?? null, checkId: result?.id };
+          });
+        }
         const note = (checkId: string) => ({
           summary: 'Check request recorded for this revision. Open the integration to see its result.',
           diagnostics: null, checkId,
@@ -126,7 +139,7 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
           ' unsupported paths',
         diagnostics: report.diagnostics.slice(0, 20),
       };
-    });
+    }, o.taskChanged);
   }
   const timer = setInterval(() => {
     if (!processing)
@@ -227,7 +240,8 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
   api.get(base + '/briefing', (req) => {
     const p = projectId(req);
     workspace.requireProjectAccess(p);
-    return store.briefing(p, owner(req), timeline);
+    const briefing = store.briefing(p, owner(req), timeline);
+    return { ...briefing, scheduled: jobs.briefing(p, owner(req), briefing.quiet) };
   });
   const preference = { config: { readerPreference: true } };
   api.put(base + '/briefing/acknowledge', preference, (req) => {
@@ -264,25 +278,39 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
   api.post(base + '/jobs', async (req) => {
     const p = projectId(req);
     const data = z
-      .object({ state: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0) })
+      .object({ state: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0), requestKey: id.optional() })
       .strict()
       .parse(req.body);
     if ((await workspace.analysisTarget(p, data.state)).revision !== data.revision)
       throw new InputError('The selected revision changed', 409);
     o.requireRole(req, p, 'contributor');
-    return jobs.schedule(p, owner(req), data.state, data.revision, Date.now() + data.delaySeconds * 1000, grant(req));
+    return jobs.schedule(p, owner(req), data.state, data.revision, Date.now() + data.delaySeconds * 1000, grant(req), undefined, data.requestKey);
   });
-  api.post(base + '/jobs/candidate-check', async req => {
-    const project = projectId(req);
-    const { report, revision: candidate, delaySeconds } = z.object({
-      report: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0),
-    }).strict().parse(req.body);
-    const profile = o.checks.profile;
-    if (!profile) throw new InputError('An isolated check runner is not configured', 503);
-    return workspace.dispatchCandidateCheck(project, report, candidate, () => {
-      o.requireRole(req, project, 'contributor');
-      return jobs.schedule(project, owner(req), '', candidate, Date.now() + delaySeconds * 1000, grant(req), { report, profile });
+  for (const kind of ['candidate_check', 'candidate_review'] as const) {
+    api.post(base + '/jobs/' + kind.replace('_', '-'), async req => {
+      const project = projectId(req);
+      const { report, revision: candidate, delaySeconds, requestKey } = z.object({
+        report: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0), requestKey: id.optional(),
+      }).strict().parse(req.body);
+      const profile = o.checks.profile;
+      if (kind === 'candidate_check' && !profile) throw new InputError('An isolated check runner is not configured', 503);
+      return workspace.dispatchCandidateCheck(project, report, candidate, () => {
+        o.requireRole(req, project, 'contributor');
+        return jobs.schedule(project, owner(req), '', candidate, Date.now() + delaySeconds * 1000, grant(req),
+          kind === 'candidate_check' ? { report, profile } : { report, kind }, requestKey);
+      });
     });
+  }
+  api.patch(base + '/jobs/:job', req => {
+    const project = projectId(req);
+    o.requireRole(req, project, 'contributor');
+    const { paused } = z.object({ paused: z.boolean() }).strict().parse(req.body);
+    jobs.pause(project, owner(req), z.object({ job: id }).parse(req.params).job, paused);
+    return { paused };
+  });
+  api.put(base + '/jobs/:job/acknowledge', preference, req => {
+    jobs.acknowledge(projectId(req), owner(req), z.object({ job: id }).parse(req.params).job);
+    return { acknowledged: true };
   });
   api.delete(base + '/jobs/:job', preference, (req) => {
     jobs.cancel(projectId(req), owner(req), z.object({ job: id }).parse(req.params).job);

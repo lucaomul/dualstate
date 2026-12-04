@@ -29,6 +29,7 @@ export interface Briefing {
   activity: ProjectActivity[];
   policy: QuietHours;
   quiet: boolean;
+  scheduled?: Pick<CompanionJob, 'id' | 'detail' | 'status' | 'revision' | 'report' | 'notifiedAt'>[];
   through: { event: number; activity: number };
   more: boolean;
 }
@@ -39,10 +40,12 @@ export interface CompanionJob {
   due: number;
   updated: number;
   attempts: number;
-  status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
+  status: 'queued' | 'paused' | 'running' | 'complete' | 'cancelled' | 'failed';
   detail: string;
   analysis: { path: string; line: number; code: number; message: string }[] | null;
-  kind?: 'analysis' | 'candidate_check';
+  kind?: 'analysis' | 'candidate_check' | 'candidate_review';
   report?: string;
   checkId?: string;
+  notifiedAt?: number;
+  acknowledgedAt?: number;
 }
