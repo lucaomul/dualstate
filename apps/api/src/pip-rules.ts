@@ -9,6 +9,7 @@ export const pipRules: Record<PipRule, { id: string; version: number; input: str
   conflict: { id: 'PIP-INTEGRATION-001', version: 1, input: 'Current integration report with Git conflicts', recommendation: 'Open the integration report and resolve the conflicting paths.' },
   check: { id: 'PIP-TEST-001', version: 1, input: 'Failed isolated check for the exact current candidate', recommendation: 'Open isolated checks on the integration report and inspect the failed stage.' },
   approval: { id: 'PIP-REVIEW-001', version: 1, input: 'Current clean candidate awaiting approval', recommendation: 'Ask a maintainer to review the candidate and explicitly approve it.' },
+  peer_review: { id: 'PIP-REVIEW-002', version: 1, input: 'Current candidate blocked by configured peer review', recommendation: 'Open the integration report to resolve active feedback or request a review from another maintainer.' },
   stale: { id: 'PIP-STALENESS-001', version: 1, input: 'Open integration whose recorded inputs differ from current state or stable refs', recommendation: 'Prepare a fresh integration candidate from the current revisions.' },
   integrated: { id: 'PIP-INTEGRATION-002', version: 1, input: 'Approval record matches the current stable candidate', recommendation: 'Open the integration record to review what was approved.' },
   static: { id: 'PIP-STATIC-001', version: 1, input: 'Current candidate with new static diagnostics', recommendation: 'Review and fix the reported diagnostics before approving.' },
@@ -19,9 +20,9 @@ export const pipRules: Record<PipRule, { id: string; version: number; input: str
 };
 const order = { blocker: 0, warning: 1, suggestion: 2, info: 3 };
 type Input = { project: Project; observedAt: string; reports: ReadonlyMap<string, Impact>; integrations: Integration[];
-  checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome'>>; checksRequired: boolean; tasks: PipTask[]; milestone?: PipMilestone };
+  checks: ReadonlyMap<string, Pick<CandidateCheck, 'id' | 'revision' | 'status' | 'outcome'>>; checksRequired: boolean; peerReview?: ReadonlyMap<string, 'changes_requested' | 'needs_reviewer'>; tasks: PipTask[]; milestone?: PipMilestone };
 
-export function evaluatePip({ project, observedAt, reports, integrations, checks, checksRequired, tasks, milestone }: Input) {
+export function evaluatePip({ project, observedAt, reports, integrations, checks, checksRequired, peerReview, tasks, milestone }: Input) {
   const findings: PipFinding[] = [];
   function evidence(source: PipEvidence['source'], entity: string, label: string, revision?: string, paths?: string[], state?: string): PipEvidence {
     return { source, project: project.id, entity, label, revision, paths, state, observedAt, status: 'verified' };
@@ -127,9 +128,22 @@ export function evaluatePip({ project, observedAt, reports, integrations, checks
         severity: 'blocker', conclusion: 'Required checks have no passing result for this candidate.', action, evidence: items,
       });
     }
-    if (report.candidate && report.impact && !report.impact.diagnostics.length && !report.conflicts.length && !violated.length) add('approval', report.id, {
-      severity: 'blocker', conclusion: 'Human approval is required before local stable can advance.', action, evidence: items,
-    });
+    if (report.candidate && report.impact && !report.impact.diagnostics.length && !report.conflicts.length && !violated.length) {
+      const review = peerReview?.get(report.id);
+      if (review) {
+        add('peer_review', [report.id, report.candidate, review], {
+          severity: 'blocker',
+          conclusion: review === 'changes_requested'
+            ? 'An active maintainer has requested changes on this candidate.'
+            : 'A different active project maintainer must review this candidate before approval.',
+          action, evidence: items,
+        });
+      } else {
+        add('approval', report.id, {
+          severity: 'blocker', conclusion: 'Human approval is required before local stable can advance.', action, evidence: items,
+        });
+      }
+    }
   }
 
   const targets = new Map<string, PipTask[]>();

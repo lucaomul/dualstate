@@ -798,10 +798,19 @@ export async function createApi(options: { root: string; token?: string; webRoot
     }));
     const integrations = workspace.integrations(projectId);
     const results = checks.candidateResults(projectId, integrations.filter(report => !report.approved).map(report => report.id));
+    const pendingPeerReviews = new Map<string, 'changes_requested' | 'needs_reviewer'>();
+    if (options.requirePeerReview) {
+      const maintainers = members.projectMaintainers(projectId);
+      for (const candidate of integrations) {
+        if (candidate.approved || !candidate.candidate) continue;
+        const { status } = peerReview(candidate, actor, maintainers);
+        if (status === 'changes_requested' || status === 'needs_reviewer') pendingPeerReviews.set(candidate.id, status);
+      }
+    }
     const tasks = pip.tasks(projectId);
     const milestones = pip.milestones(projectId);
     const findings = evaluatePip({ project, observedAt: new Date().toISOString(), reports, integrations,
-      checks: results, checksRequired: options.runner?.required === true, tasks, milestone: milestones.find(item => item.status === 'active') });
+      checks: results, checksRequired: options.runner?.required === true, peerReview: pendingPeerReviews, tasks, milestone: milestones.find(item => item.status === 'active') });
     const dispositions = pip.dispositions(projectId, actor);
     return { findings: findings.map(finding => ({ ...finding, disposition: dispositions.get(finding.id) })),
       tasks, milestones, history: pip.history(projectId, actor), people: [adminActor, ...members.projectPeople(projectId)], activity: timeline.list(projectId),
@@ -827,7 +836,12 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { currentReports, changedStates } = snapshot.coverage;
     return { coverage: { currentReports, changedStates }, features };
   });
-  api.get(pipRoute, request => pipSnapshot(projectParams.parse(request.params).project, request.access!.actor.id));
+  api.get(pipRoute, async request => {
+    const { project } = projectParams.parse(request.params);
+    const snapshot = await pipSnapshot(project, request.access!.actor.id);
+    requireCurrentRole(request, project, 'reader');
+    return snapshot;
+  });
   api.put(pipResponseRoute, async request => {
     const { project, finding } = projectParams.extend({ finding: z.string().regex(/^[0-9a-f]{32}$/) }).parse(request.params);
     const { disposition } = z.object({ disposition: z.enum(['acknowledged', 'dismissed']) }).parse(request.body);
@@ -931,8 +945,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { edits } = z.object({ edits: conflictEdits }).parse(request.body);
     return workspace.resolveIntegration(project, report, edits);
   });
-  function peerReview(project: string, report: Integration, approver: string) {
-    const maintainers = members.projectMaintainers(project);
+  function peerReview(report: Integration, approver: string, maintainers: ReadonlySet<string>) {
     const reviews = (report.reviews ?? []).filter(item =>
       item.revision === report.candidate && maintainers.has(item.actor.id));
     const requestedChanges = reviews.some(item => item.decision === 'needs_changes');
@@ -945,7 +958,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const candidate = workspace.integrationReport(project, report);
     const status = checks.status(project, report);
     if (!options.requirePeerReview || candidate.approved) return status;
-    const review = peerReview(project, candidate, request.access!.actor.id);
+    const review = peerReview(candidate, request.access!.actor.id, members.projectMaintainers(project));
     return { ...status, peerReview: { status: review.status } };
   });
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
@@ -1044,7 +1057,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       requireCurrentRole(request, project, 'maintainer');
       return checks.approvalEvidence(project, report, candidate);
     }, options.requirePeerReview ? current => {
-      const review = peerReview(project, current, request.access!.actor.id);
+      const review = peerReview(current, request.access!.actor.id, members.projectMaintainers(project));
       if (review.status === 'changes_requested') throw new InputError('Resolve the maintainer request for changes before approval', 409);
       if (!review.peer) throw new InputError('A different active project maintainer must review this candidate before approval', 409);
       return review.peer;

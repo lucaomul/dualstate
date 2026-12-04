@@ -150,6 +150,12 @@ test('peer review policy requires a different active maintainer and preserves th
     await call(owner.token, 'POST', target + '/approve', { candidate }, 409);
     await review(peer.token, 'needs_changes');
     await call(owner.token, 'POST', target + '/approve', { candidate }, 409);
+    const flagged = await call(owner.token, 'GET', base + '/pip');
+    expect(flagged.findings).toContainEqual(expect.objectContaining({
+      rule: 'peer_review', conclusion: 'An active maintainer has requested changes on this candidate.',
+      action: { kind: 'report', report: report.id },
+      evidence: [expect.objectContaining({ revision: candidate })],
+    }));
     await review(peer.token, 'looks_good');
     await call(admin, 'PATCH', base + '/members/' + peer.member.id, { role: 'reader' });
     await call(owner.token, 'POST', target + '/approve', { candidate }, 409);

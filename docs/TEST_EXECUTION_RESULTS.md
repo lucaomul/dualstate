@@ -1,5 +1,9 @@
 # DualState 2 execution results
 
+## Pip explains active review blockers
+
+Eight focused Chromium journeys passed along with lint, type checks, production build and the Pip rule tests. When peer review is enforced, Pip uses the same current membership and revision policy as the approval endpoint. The browser test verifies that an active request for changes appears as a blocker linked to the exact report and candidate.
+
 ## Builder rejection and full regression
 
 The Builder proposal owner can reject or restore a draft without writing Git. The browser rejected a draft, reloaded, restored it, and still required analysis and explicit acceptance to commit. A different project contributor could not change the private proposal. The full local run passed 110 Vitest tests and 39 Chromium journeys. Lint, type checks, production build and the production dependency audit passed.
