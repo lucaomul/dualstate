@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { git } from './git.ts';
 import { lockWorkspace, workspaceLockFile } from './maintenance.ts';
 import { suspendRestoredWriter, writerFenceFile } from './writer-fence.ts';
+import { resetRestoredEventLineage } from './events.ts';
 
 interface BackupEntry {
   path: string;
@@ -201,6 +202,7 @@ export async function restoreBackup(path: string, destination: string) {
     const stats = await inspectGit(target, true);
     await retireRestoredLeases(target);
     suspendRestoredWriter(target);
+    resetRestoredEventLineage(target);
     return { destination: target, files: source.files, ...stats };
   } catch (error) {
     await rm(target, { recursive: true, force: true });

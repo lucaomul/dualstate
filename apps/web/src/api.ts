@@ -16,15 +16,29 @@ export function subscribeToWorkspace(onChange: () => void, status: (state: 'conn
   const lifetime = new AbortController();
   status('connecting');
   let cursor: number | undefined;
+  let lineage: string | null = null;
+  let credential: string | null = null;
   let retry: ReturnType<typeof setTimeout>;
   async function connect() {
     try {
       const token = sessionStorage.getItem('dualstate-token');
+      if (token !== credential) {
+        cursor = undefined;
+        lineage = null;
+        credential = token;
+      }
       const response = await fetch('/api/events', {
-        headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(cursor !== undefined && { 'Last-Event-ID': String(cursor) }) },
+        headers: {
+          ...(token && { Authorization: 'Bearer ' + token }),
+          ...(cursor !== undefined && { 'Last-Event-ID': String(cursor) }),
+          ...(lineage && { 'x-dualstate-event-lineage': lineage }),
+        },
         signal: lifetime.signal,
       });
       if (!response.ok || !response.body) return;
+      const responseLineage = response.headers.get('x-dualstate-event-lineage');
+      if (lineage !== responseLineage) cursor = undefined;
+      lineage = responseLineage;
       status('live');
       onChange();
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

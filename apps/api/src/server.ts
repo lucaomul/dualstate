@@ -37,7 +37,7 @@ import { CandidateChecks, checkTarget, stateCheckTarget } from './checks.ts';
 import { AnalysisQueue } from './jobs.ts';
 import { acquireWorkspaceWriter, parseWriterEpoch } from './writer-fence.ts';
 import { workspaceGateway } from './workspace-gateway.ts';
-import { WorkspaceEvents } from './events.ts';
+import { eventLineageHeader, eventLineagePattern, WorkspaceEvents } from './events.ts';
 import { InputError, sourcePath } from './git.ts';
 import { Collaboration } from './collaboration.ts';
 import type { FeatureRadar } from '../../../packages/shared/src/feature-map.ts';
@@ -343,20 +343,27 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (raw !== undefined && (typeof raw !== 'string' || !/^\d{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))))
       throw new InputError('Invalid event replay cursor', 400);
     const cursor = raw === undefined ? undefined : Number(raw);
+    const lineage = request.headers[eventLineageHeader];
+    if (lineage !== undefined && (typeof lineage !== 'string' || !eventLineagePattern.test(lineage)))
+      throw new InputError('Invalid event replay lineage', 400);
+    let current: WorkspaceAccess | undefined;
     const stream = events.connect(change => {
-      const current = auth.access(principal);
       if (!current) return false;
       if (current.admin) return true;
       return Boolean(change.membership === current.actor.id ||
         (change.project && Object.hasOwn(current.roles, change.project)));
-    }, () => canSubscribe(auth.access(principal)), cursor);
+    }, () => {
+      current = auth.access(principal) ?? undefined;
+      return canSubscribe(current);
+    }, cursor, lineage);
     let expiration: ReturnType<typeof setTimeout> | undefined;
     if (principal.kind === 'supabase') {
       expiration = setTimeout(() => stream.end(), Math.min(2_147_483_647, principal.identity.expiresAt - Date.now())).unref();
     }
     stream.once('close', () => clearTimeout(expiration));
     reply.raw.once('close', () => stream.destroy());
-    return reply.type('text/event-stream; charset=utf-8').header('X-Accel-Buffering', 'no').send(stream);
+    return reply.type('text/event-stream; charset=utf-8').header('X-Accel-Buffering', 'no')
+      .header('Cache-Control', 'no-store').header(eventLineageHeader, events.lineage).send(stream);
   });
   api.get('/api/operations', async (request): Promise<OperationsStatus> => {
     if (!request.access?.admin) throw new InputError('Workspace administrator access required', 403);

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { WorkspaceEvents } from './events.ts';
+import { resetRestoredEventLineage, WorkspaceEvents } from './events.ts';
 
 it('replays shared invalidations across restart with monotonic cursors and current authorization', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ds-event-replay-'));
@@ -60,4 +60,31 @@ it('resets expired cursors and keeps sequence numbers monotonic after cleanup', 
     restored.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('resets replay after a restore even when an old cursor matches a reused sequence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ds-event-lineage-'));
+  const original = new WorkspaceEvents(join(dir, 'events.sqlite'));
+  original.publish({ project: 'project' });
+  const oldLineage = original.lineage;
+  original.close();
+  resetRestoredEventLineage(dir);
+  const restored = new WorkspaceEvents(join(dir, 'events.sqlite'));
+  try {
+    expect(restored.lineage).not.toBe(oldLineage);
+    restored.publish({ project: 'project' });
+    for (const lineage of [oldLineage, undefined]) {
+      const stream = restored.connect(() => true, () => true, 1, lineage);
+      let output = '';
+      stream.on('data', chunk => { output += String(chunk); });
+      await vi.waitFor(() => expect(output).toContain('id: 2\nevent: reset'));
+      stream.destroy();
+    }
+    const current = restored.connect(() => true, () => true, 1, restored.lineage);
+    let output = '';
+    current.on('data', chunk => { output += String(chunk); });
+    await vi.waitFor(() => expect(output).toContain('id: 2\ndata: workspace'));
+    expect(output).not.toContain('event: reset');
+    current.destroy();
+  } finally { restored.close(); await rm(dir, { recursive: true, force: true }); }
 });

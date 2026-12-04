@@ -35,6 +35,8 @@ it('coordinates writes and membership revocation across two serving instances', 
     const stream = await fetch(origins[1] + '/api/events', {
       headers: { authorization: 'Bearer ' + grant.token }, signal: AbortSignal.timeout(10_000),
     });
+    const lineage = stream.headers.get('x-dualstate-event-lineage');
+    expect(lineage).toMatch(/^[a-f0-9]{32}$/);
     const reader = stream.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain(': connected');
 
@@ -59,14 +61,16 @@ it('coordinates writes and membership revocation across two serving instances', 
     await api.listen({ host: '127.0.0.1', port: Number(new URL(writer).port) });
     expect((await call(1, path + '?path=index.ts', 'GET', undefined, grant.token)).status).toBe(404);
     async function replay(edge: number, actor: string) {
-      return fetch(origins[edge] + '/api/events', { headers: { authorization: 'Bearer ' + actor, 'Last-Event-ID': cursor! },
+      return fetch(origins[edge] + '/api/events', { headers: { authorization: 'Bearer ' + actor, 'Last-Event-ID': cursor!, 'x-dualstate-event-lineage': lineage! },
         signal: AbortSignal.timeout(6000) });
     }
     const excluded = await replay(1, grant.token);
     expect(excluded.status).toBe(403);
     await excluded.body?.cancel();
     for (const edge of [0, 1]) {
-      const connection = (await replay(edge, token)).body!.getReader();
+      const connectionResponse = await replay(edge, token);
+      expect(connectionResponse.headers.get('x-dualstate-event-lineage')).toBe(lineage);
+      const connection = connectionResponse.body!.getReader();
       let replayed = '';
       for (let index = 0; index < 3 && !replayed.includes('data: workspace'); index++)
         replayed += new TextDecoder().decode((await connection.read()).value);
