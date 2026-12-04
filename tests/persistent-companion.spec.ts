@@ -225,7 +225,13 @@ test('Pip schedules a revision-bound candidate check and opens the actual queue'
     await expect(page.getByText('complete · Candidate check request')).toBeVisible({ timeout: 10000 });
     const status = await request('GET', base + '/integrations/' + report.id + '/checks');
     expect(status.check).toMatchObject({ status: 'queued', revision: report.candidate });
-    await page.getByRole('button', { name: 'Open candidate and checks' }).click();
+    await page.getByRole('button', { name: 'Schedule review summary' }).click();
+    await expect(page.getByText('complete · Candidate review summary')).toBeVisible({ timeout: 10000 });
+    const notice = page.locator('article').filter({ hasText: 'Scheduled result' }).filter({ hasText: 'checks queued' });
+    await expect(notice).toBeVisible({ timeout: 12000 });
+    await notice.getByRole('button', { name: 'Mark scheduled result read' }).click();
+    await expect(notice).toHaveCount(0);
+    await page.getByRole('button', { name: 'Open candidate and checks' }).first().click();
     await expect(page.getByRole('region', { name: 'Isolated candidate checks' }).getByText('Queued', { exact: true })).toBeVisible();
   } finally {
     await page.close();

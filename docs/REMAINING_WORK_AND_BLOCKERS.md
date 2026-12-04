@@ -42,3 +42,11 @@ Batch 01 added structured pass, fail and skip evidence for the approved isolated
 - Multiple gateway instances share one durable Git writer. Active-active writers, shared replayable event delivery and automatic cross-host failover still require a distributed storage and recovery design.
 - Signed Stripe reconciliation enforces configured seat counts and Builder limits locally. Live Stripe test-mode quantity changes and checkout, portal and cancellation verification still require staging credentials. Additional CPU, storage and provider cost metering remain open.
 - Named-test Intent Contracts are enforced for complete structured evidence. Contracts for other assertions need their own deterministic evidence adapters.
+
+## Batch 02 boundaries
+
+- Serving edges replay scoped workspace invalidations from the writer's durable event store. Same-volume restart is verified locally. Automatic writer relocation across hosts still needs an infrastructure fence and failover validation.
+- Approved Node and Vitest profiles report structured tests. Additional test frameworks, richer build artifacts and independent test attestations remain open.
+- Vue supports live template updates and literal-element source inspection. Svelte supports isolated rendering and revision-bound reload. Additional frameworks and Svelte-specific hot update instrumentation remain open.
+- Candidate and organization policies can require cases, suites and resolved source dependencies. Additional invariant types and policy inheritance remain open.
+- Pip has durable scheduled review summaries and an in-app quiet-hours inbox. Recurrence, external notification delivery and cross-host scheduler continuity remain open.

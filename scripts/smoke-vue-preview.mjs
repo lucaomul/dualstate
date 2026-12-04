@@ -87,8 +87,17 @@ try {
     const brokenFrame = await call('POST', control + '/sync', { previous: changed.revision, revision: invalid.revision });
     assert.equal(brokenFrame.revision, invalid.revision);
     assert.ok(brokenFrame.diagnostics.some(text => /element|syntax|tag|compile|500/i.test(text)), JSON.stringify(brokenFrame));
-  }
-  await call('DELETE', control);
+    await call('DELETE', control);
+    const fixed = await call('PUT', statePath + '/file', { path: filename, content: app('Vue restarted'), revision: invalid.revision });
+    const restarted = await call('POST', live, { revision: fixed.revision });
+    assert.equal(restarted.frame.revision, fixed.revision);
+    const actual = await call('POST', base + '/live-sessions/' + restarted.id, { revision: fixed.revision, action: { action: 'frame' } });
+    assert.match(actual.text, /Vue restarted 0/);
+    assert.deepEqual(actual.diagnostics, []);
+    assert.equal((await call('GET', base)).stable, project.stable);
+    await call('DELETE', base + '/live-sessions/' + restarted.id);
+
+  } else await call('DELETE', control);
   console.log('Offline gVisor rendered, interacted with, updated, and stopped a ' + framework + ' single-file component at verified revisions.');
 } finally {
   try { await api?.close(); } finally { broker.kill(); await rm(root, { force: true, recursive: true }); }

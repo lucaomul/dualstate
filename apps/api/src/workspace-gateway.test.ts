@@ -42,7 +42,10 @@ it('coordinates writes and membership revocation across two serving instances', 
       path: 'index.ts', revision: state.head, content: 'export const x = ' + (edge + 2) + ';',
     }, grant.token)));
     expect(writes.map(r => r.status).sort()).toEqual([200, 409]);
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain('data: workspace');
+    const committed = new TextDecoder().decode((await reader.read()).value);
+    expect(committed).toContain('data: workspace');
+    const cursor = /^id: (\d+)$/m.exec(committed)?.[1];
+    expect(cursor).toBeTruthy();
     await reader.cancel();
     const good = await writes.find(r => r.ok)!.json();
     const read = await call(0, path + '?path=index.ts', 'GET', undefined, grant.token);
@@ -55,6 +58,22 @@ it('coordinates writes and membership revocation across two serving instances', 
     api = await createApi({ root, token });
     await api.listen({ host: '127.0.0.1', port: Number(new URL(writer).port) });
     expect((await call(1, path + '?path=index.ts', 'GET', undefined, grant.token)).status).toBe(404);
+    async function replay(edge: number, actor: string) {
+      return fetch(origins[edge] + '/api/events', { headers: { authorization: 'Bearer ' + actor, 'Last-Event-ID': cursor! },
+        signal: AbortSignal.timeout(6000) });
+    }
+    const excluded = await replay(1, grant.token);
+    expect(excluded.status).toBe(403);
+    await excluded.body?.cancel();
+    for (const edge of [0, 1]) {
+      const connection = (await replay(edge, token)).body!.getReader();
+      let replayed = '';
+      for (let index = 0; index < 3 && !replayed.includes('data: workspace'); index++)
+        replayed += new TextDecoder().decode((await connection.read()).value);
+      expect(replayed).toMatch(/id: \d+\ndata: workspace/);
+      expect(replayed).not.toContain('id: ' + cursor + '\n');
+      await connection.cancel();
+    }
     const recovered = await call(0, path + '?path=index.ts');
     expect(await recovered.json()).toMatchObject({ revision: good.revision });
 

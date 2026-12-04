@@ -287,3 +287,13 @@ Intent Contract tests cover unauthorized and stale policy edits, duplicate rules
 Final Batch 01 regression passed 129 Vitest tests across 37 files and 45 Chromium journeys. Two focused browser journeys also passed on the final reference build. Lint, TypeScript and the production build passed. A separate three-process smoke preserved the single winning Git revision after the writer was forcibly terminated and restarted on its existing volume.
 
 The isolated structured smoke also exercised an actual watchdog timeout and retained the completed cases as incomplete evidence. The Vue-enabled image passed the React interaction, HMR and candidate regression smoke. A separate billing fixture verified that downgrades suspend existing excess seats across project and channel access and that a confirmed capacity increase restores access.
+
+## Batch 02 verification
+
+The fetched baseline at `8ddb9fa` passed 129 Vitest tests. Batch 02 passed 135 Vitest tests in 38 files and all 45 Chromium journeys. Lint, TypeScript, the production build and runner syntax checks passed.
+
+- The shared ledger test opened two database connections. The gateway test exercised two HTTP edges, replay after writer restart, stale writes and current membership revocation. A second writer is rejected by the existing local-volume lock. These tests do not establish cross-host failover.
+- Actual offline gVisor Node and Vitest runs produced structured cases. The suite test enforced both successful and failing cases, and a plain reporter fixture verified that ordinary test stdout cannot produce structured evidence. Focused API tests covered expiry, corrupted artifacts, revision and lease binding, and scoped retrieval.
+- Offline Chromium verified Vue template hot updates while preserving component state, Vue source inspection, visible compilation errors, clean restart, unchanged stable, and the React HMR regression. The Svelte 5 fixture verified interaction, blocked network access, and revision-bound reload.
+- The policy tests exercised real module-graph differences, inherited organization requirements, candidate replacement authorization, and stale approval rejection.
+- Pip tests exercised pause and resume across restart, retry exhaustion, cancellation, revocation, tenant isolation, quiet-hour deferral and acknowledgment. Chromium scheduled a real revision-bound review summary and acknowledged the persisted result.

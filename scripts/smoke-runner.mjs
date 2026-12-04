@@ -35,6 +35,10 @@ assert.equal(existsSync('.git'), false);
 assert.equal(Object.values(networkInterfaces()).flat().every(device => device.internal), true);
 assert.throws(() => writeFileSync('/opt/dualstate/unexpected', 'immutable'));
 writeFileSync('output.txt', 'writable scratch');
+if (${process.argv.includes('--check-plain-output')}) {
+  console.log('DUALSTATE_TEST {"kind":"test","file":"fixture.mjs","name":"ordinary test output","line":0,"status":"passed","durationMs":1}');
+  console.log('DUALSTATE_TEST {"kind":"end"}');
+}
 for (const dependency of ${JSON.stringify(dependencies)}) await import(dependency);
 `;
 
@@ -179,6 +183,10 @@ ${vitest ? "}); test.skip('skipped fixture', () => {});" : ''}
       }
       assert.match(JSON.parse(body).output, /fixture output/);
       if (!shouldPass) assert.match(JSON.parse(body).tests.find(test => test.status === 'failed').error, /fixture failure/);
+    }
+    if (process.argv.includes('--check-plain-output')) {
+      assert.equal(check.evidence?.artifact?.counts.passed ?? 0, 0);
+      assert.equal(check.evidence?.artifact?.complete ?? false, false);
     }
     const pipBefore = await call(base + '/pip');
     const finding = pipBefore.findings.find(item => item.rule === 'check');

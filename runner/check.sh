@@ -26,5 +26,5 @@ if [ "${DUALSTATE_STRUCTURED_TESTS:-0}" = "vitest" ]; then
 elif [ "${DUALSTATE_STRUCTURED_TESTS:-0}" = "1" ]; then
   node --test --test-reporter /opt/dualstate/test-reporter.mjs || exit 24
 else
-  npm run --offline --ignore-scripts test || exit 24
+  npm run --offline --ignore-scripts test 1>&2 || exit 24
 fi

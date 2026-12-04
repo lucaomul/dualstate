@@ -32,7 +32,12 @@ function config() {
 async function ensureRuntime(profile) {
   const { stdout } = await exec('docker', ['info', '--format', '{{json .Runtimes}}'], { timeout: 10_000 });
   if (!Object.hasOwn(JSON.parse(stdout), 'runsc')) throw new Error('Docker must offer the gVisor runsc runtime');
-  await exec('docker', ['image', 'inspect', '--format', '{{.Id}}', profile], { timeout: 10_000 });
+  const image = await exec('docker', ['image', 'inspect', '--format', '{{json .Config.Env}}', profile], { timeout: 10_000 });
+  const variables = JSON.parse(image.stdout) ?? [];
+  const reporter = variables.filter(value => value.startsWith('DUALSTATE_STRUCTURED_TESTS='));
+  if (reporter.length !== 1) return;
+  if (reporter[0] === 'DUALSTATE_STRUCTURED_TESTS=1') return 'node';
+  if (reporter[0] === 'DUALSTATE_STRUCTURED_TESTS=vitest') return 'vitest';
 }
 
 async function removeExpired(scope) {
@@ -85,7 +90,7 @@ async function download(response) {
   return checksum === expected ? { bytes, checksum } : { outcome: 'runner_error' };
 }
 
-async function run({ profile, scope }, bytes, signal) {
+async function run({ profile, scope, reporter }, bytes, signal) {
   const name = 'dualstate-check-' + randomUUID();
   const controller = new AbortController();
   const deadline = AbortSignal.timeout(MAX_RUN_MS);
@@ -110,7 +115,7 @@ async function run({ profile, scope }, bytes, signal) {
       ], { stdio: ['pipe', 'pipe', 'pipe'], signal: controller.signal });
       // Docker can close stdin on launch failure. The container/CLI exit is the result.
       child.stdin.on('error', () => {});
-      child.stdout.on('data', chunk => output.add(chunk));
+      child.stdout.on('data', chunk => { if (reporter) output.add(chunk); });
       child.stderr.on('data', chunk => {
         if (diagnostics.length < 4096) diagnostics = Buffer.concat([diagnostics, chunk.subarray(0, 4096 - diagnostics.length)]);
       });
@@ -119,7 +124,9 @@ async function run({ profile, scope }, bytes, signal) {
       child.on('close', resolve);
     });
     const outcome = deadline.aborted ? 'timeout' : outcomes[code] ?? 'runner_error';
-    const report = output.finish(outcome);
+    const parsed = output.finish(outcome);
+    const report = parsed && (parsed.framework === reporter || (!parsed.framework && reporter === 'node'))
+      ? { ...parsed, framework: reporter } : undefined;
     const retained = outcome !== 'runner_error' && diagnostics.length ? diagnostics.toString('utf8') : '';
     return { outcome, testReport: retained ? { ...report ?? { complete: false, tests: [], output: '' }, diagnostics: retained } : report };
   } finally {
@@ -201,7 +208,7 @@ async function work(config, signal) {
 async function main() {
   const settings = config();
   const once = process.argv.includes('--once');
-  await ensureRuntime(settings.profile);
+  settings.reporter = await ensureRuntime(settings.profile);
   const shutdown = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
   console.log('Candidate runner ready (gVisor)');
