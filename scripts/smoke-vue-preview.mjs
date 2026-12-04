@@ -18,16 +18,16 @@ const broker = spawn(process.execPath, ['runner/live/broker.mjs'], {
 });
 const svelte = process.argv.includes('--svelte');
 const framework = svelte ? 'Svelte' : 'Vue';
-const filename = svelte ? 'App.svelte' : 'App.vue';
+const filename = svelte ? 'Counter.svelte' : 'App.vue';
 const entry = svelte
   ? "import { mount } from 'svelte'; import App from './App.svelte'; mount(App, {target:document.getElementById('app')});"
   : "import { createApp } from 'vue'; import App from './App.vue'; createApp(App).mount('#app');";
 const app = label => svelte ? `<script>
-  let count = $state(0);
+  let { counter } = $props();
   let network = $state('pending');
   fetch('https://fixture.invalid').then(() => network = 'allowed', () => network = 'blocked');
 </script>
-<button onclick={() => count++}>${label} {count}</button><p>{network}</p>
+<button onclick={() => counter.count++}>${label} {counter.count}</button><p>{network}</p>
 <style>button{position:absolute;top:0;left:0;width:180px;height:80px}p{position:absolute;top:90px}</style>` : `<script setup>import { ref } from 'vue'; const count = ref(0);</script>
 <template><button @click="count++">${label} {{ count }}</button></template>
 <style scoped>button{position:absolute;top:0;left:0;width:180px;height:80px}</style>`;
@@ -47,6 +47,7 @@ try {
     manifest,
     { path: 'index.html', content: '<div id="app"></div><script type="module" src="/main.js"></script>' },
     { path: 'main.js', content: entry },
+    ...(svelte ? [{ path: 'App.svelte', content: '<script>import Counter from "./Counter.svelte"; let counter = $state({count:0});</script><Counter {counter}/>' }] : []),
     { path: filename, content: app(framework + ' count') },
   ] });
   const base = '/projects/' + project.id;
@@ -78,26 +79,36 @@ try {
   const changed = await call('PUT', statePath + '/file', { path: filename, content: app(framework + ' updated'), revision: state.head });
   const synced = await call('POST', control + '/sync', { previous: state.head, revision: changed.revision });
   assert.equal(synced.revision, changed.revision);
-  assert.equal(synced.update, svelte ? 'reload' : 'vite-hmr');
-  await see(changed.revision, new RegExp(framework + ' updated ' + (svelte ? 0 : 1)));
+  assert.equal(synced.update, 'vite-hmr');
+  await see(changed.revision, new RegExp(framework + ' updated 1'));
   await command(changed.revision, { action: 'frame' });
   assert.equal((await call('GET', base)).stable, project.stable);
-  if (!svelte) {
-    const invalid = await call('PUT', statePath + '/file', { path: filename, content: '<template><button>Broken</template>', revision: changed.revision });
+  {
+    const invalid = await call('PUT', statePath + '/file', { path: filename, content: svelte ? '<button>{broken</button>' : '<template><button>Broken</template>', revision: changed.revision });
     const brokenFrame = await call('POST', control + '/sync', { previous: changed.revision, revision: invalid.revision });
     assert.equal(brokenFrame.revision, invalid.revision);
-    assert.ok(brokenFrame.diagnostics.some(text => /element|syntax|tag|compile|500/i.test(text)), JSON.stringify(brokenFrame));
+    const compilerError = svelte ? /expected|unexpected|invalid|unclosed|unterminated|js_parse_error/i : /element|syntax|tag|compile/i;
+    assert.ok(brokenFrame.diagnostics.some(text => compilerError.test(text)), JSON.stringify(brokenFrame.diagnostics));
     await call('DELETE', control);
-    const fixed = await call('PUT', statePath + '/file', { path: filename, content: app('Vue restarted'), revision: invalid.revision });
+    const fixed = await call('PUT', statePath + '/file', { path: filename, content: app(framework + ' restarted'), revision: invalid.revision });
     const restarted = await call('POST', live, { revision: fixed.revision });
     assert.equal(restarted.frame.revision, fixed.revision);
     const actual = await call('POST', base + '/live-sessions/' + restarted.id, { revision: fixed.revision, action: { action: 'frame' } });
-    assert.match(actual.text, /Vue restarted 0/);
-    assert.deepEqual(actual.diagnostics, []);
+    assert.match(actual.text, new RegExp(framework + ' restarted 0'));
+    if (svelte) {
+      assert.match(actual.text, /blocked/);
+      assert.deepEqual(actual.diagnostics.filter(text => text !== 'Failed to load resource: net::ERR_FAILED'), []);
+      const edit = await call('PUT', statePath + '/file', { path: 'index.html', content: '<p>Reloaded shell</p><div id="app"></div><script type="module" src="/main.js"></script>', revision: fixed.revision });
+      const fallback = await call('POST', base + '/live-sessions/' + restarted.id + '/sync', {previous: fixed.revision, revision: edit.revision});
+      assert.equal(fallback.update, 'reload');
+      assert.equal(fallback.revision, edit.revision);
+      const frame = await call('POST', base + '/live-sessions/' + restarted.id, {revision:edit.revision, action:{action:'frame'}});
+      assert.match(frame.text, /Reloaded shell/);
+    } else assert.deepEqual(actual.diagnostics, []);
     assert.equal((await call('GET', base)).stable, project.stable);
     await call('DELETE', base + '/live-sessions/' + restarted.id);
 
-  } else await call('DELETE', control);
+  }
   console.log('Offline gVisor rendered, interacted with, updated, and stopped a ' + framework + ' single-file component at verified revisions.');
 } finally {
   try { await api?.close(); } finally { broker.kill(); await rm(root, { force: true, recursive: true }); }

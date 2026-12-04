@@ -60,7 +60,10 @@ test('two members hand off an organization, export a profile and close only the 
     const download = owner.waitForEvent('download');
     await owner.getByRole('button', { name: 'Download personal JSON' }).click();
     const file = await download;
-    expect(JSON.parse(await readFile((await file.path())!, 'utf8')).profile.handle).toBe('rowan_gray');
+    const exported = JSON.parse(await readFile((await file.path())!, 'utf8'));
+    expect(exported).toMatchObject({ version: 1, profile: {handle: 'rowan_gray'}, briefingPreferences: [], ownershipTransfers: [],
+      organizations: [expect.objectContaining({id, owner: 1})] });
+    expect(JSON.stringify(exported)).not.toContain(first.token);
     await owner.getByText('Close workspace account', { exact: true }).click();
     await owner.getByRole('button', { name: 'Open team settings' }).click();
     await owner.getByText('Organization ownership', { exact: true }).click();

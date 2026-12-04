@@ -1,3 +1,4 @@
+import type { ProviderTokenUsage } from '../../../packages/shared/src/builder.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { InputError } from './git.ts';
 import { randomUUID } from 'node:crypto';
@@ -8,6 +9,9 @@ export class BuilderUsage {
     db.exec(`CREATE TABLE IF NOT EXISTS request_limits(owner TEXT PRIMARY KEY,maximum INTEGER NOT NULL CHECK(maximum BETWEEN 0 AND 100));
       CREATE TABLE IF NOT EXISTS provider_usage(id TEXT PRIMARY KEY,owner TEXT NOT NULL,day TEXT NOT NULL,provider TEXT NOT NULL,
         status TEXT NOT NULL,input_bytes INTEGER NOT NULL,output_bytes INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS provider_receipts(id TEXT PRIMARY KEY, source TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS forget_provider_receipt AFTER DELETE ON provider_usage BEGIN
+        DELETE FROM provider_receipts WHERE id=old.id; END;
       CREATE INDEX IF NOT EXISTS usage_day ON provider_usage(owner,day);
       UPDATE provider_usage SET status='interrupted' WHERE status='started';`);
     this.db.exec('CREATE TABLE IF NOT EXISTS organization_builder_usage(organization TEXT, day TEXT, requests INTEGER NOT NULL, PRIMARY KEY(organization,day))');
@@ -32,7 +36,11 @@ export class BuilderUsage {
         'SELECT provider,status,count(*) requests,sum(input_bytes) inputBytes,sum(output_bytes) outputBytes FROM provider_usage WHERE owner=? AND day=? GROUP BY provider,status ORDER BY provider,status',
       )
       .all(owner, day);
-    return { day, maximum, used: rows.reduce((n, r) => n + Number(r.requests), 0), rows };
+    const history = this.db.prepare(`SELECT u.id,day,provider,status,source,input,output FROM provider_usage u
+      LEFT JOIN provider_receipts USING(id) WHERE owner=? AND day>=? ORDER BY u.rowid DESC LIMIT 50`)
+      .all(owner, new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10))
+      .map(({source,input,output,...row}) => ({...row, usage: source ? {source, inputTokens: input, outputTokens: output} : null}));
+    return { day, maximum, history, used: rows.reduce((n, r) => n + Number(r.requests), 0), rows };
   }
   organizationUsed(organization: string, day = new Date().toISOString().slice(0, 10)) {
     return Number(this.db.prepare('SELECT requests n FROM organization_builder_usage WHERE organization=? AND day=?').get(organization, day)?.n ?? 0);
@@ -50,7 +58,13 @@ export class BuilderUsage {
       ON CONFLICT(organization,day) DO UPDATE SET requests=requests+1`).run(budget.organization, day);
     return id;
   }
-  finish(id: string, status: string, bytes: number) {
-    this.db.prepare('UPDATE provider_usage SET status=?,output_bytes=? WHERE id=?').run(status, bytes, id);
+  finish(id: string, status: string, bytes: number, usage: ProviderTokenUsage | null = null) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const updated = this.db.prepare('UPDATE provider_usage SET status=?,output_bytes=? WHERE id=?').run(status, bytes, id);
+      if (updated.changes && usage) this.db.prepare('INSERT OR REPLACE INTO provider_receipts VALUES(?,?,?,?)')
+        .run(id, usage.source, usage.inputTokens, usage.outputTokens);
+      this.db.exec('COMMIT');
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
   }
 }

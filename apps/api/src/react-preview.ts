@@ -22,6 +22,32 @@ export function reactPreviewRoutes(
 
   const snapshots = new Map<string, { expires: number; result: RenderedOutput }>();
   const revSchema = z.object({ revision: z.string().regex(/^[a-f0-9]{40}$/) });
+  const history = '/api/projects/:project/react-preview/saved';
+  api.get(history, (req) => {
+    const { project } = z.object({ project: z.uuid() }).parse(req.params);
+    authorize(req, project, 'reader');
+    return { renders: saved.inventory(project) };
+  });
+  async function replay(req: FastifyRequest, project: string, revision: string) {
+    authorize(req, project, 'reader');
+    const { output, legacy, ...retention } = saved.lookup(project, revision);
+    if (legacy) {
+      // Legacy rows predate integrity receipts. Reapply the same HTML policy before serving.
+      output.document = (await renderStaticPreview(revision, 'index.html', output.document, async () => undefined)).document;
+      authorize(req, project, 'reader');
+    }
+    if (retention.expires <= Date.now()) throw new InputError('Saved render expired', 404);
+    return { ...output, ...retention };
+  }
+  api.get(history + '/:revision', (req) => {
+    const { project, revision } = revSchema.extend({ project: z.uuid() }).parse(req.params);
+    return replay(req, project, revision);
+  });
+  api.delete(history + '/:revision', (req) => {
+    const { project, revision } = revSchema.extend({ project: z.uuid() }).parse(req.params);
+    authorize(req, project, 'maintainer');
+    return saved.remove(project, revision);
+  });
   for (const path of previewPaths) {
     const endpoint = '/api/projects/:project' + path + '/react-preview';
     const stored = endpoint + '/saved';
@@ -29,8 +55,7 @@ export function reactPreviewRoutes(
       const { project, ref } = previewTarget(req.params),
         { revision } = revSchema.parse(req.query);
       await workspace.previewRevision(project, ref, revision);
-      authorize(req, project, 'reader');
-      return saved.read(project, revision);
+      return replay(req, project, revision);
     });
     api.post(stored, async (req) => {
       const { project, ref } = previewTarget(req.params),

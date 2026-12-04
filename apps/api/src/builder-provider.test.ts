@@ -92,3 +92,20 @@ it('rejects a provider-requested tool action as an incomplete Builder response',
     async () => new Response('data: {"choices":[{"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')))
     .rejects.toThrow('could not complete');
 });
+
+it.each([
+  ['openai', [{usage:{prompt_tokens:7,completion_tokens:2}}, '[DONE]'], 'chat.completions.usage'],
+  ['xai', [{usage:{prompt_tokens:7,completion_tokens:2}}, '[DONE]'], 'chat.completions.usage'],
+  ['openrouter', [{usage:{prompt_tokens:7,completion_tokens:2}}, '[DONE]'], 'chat.completions.usage'],
+  ['anthropic', [{type:'message_start',message:{usage:{input_tokens:7}}},{type:'message_delta',usage:{output_tokens:2}},{type:'message_stop'}], 'messages.usage'],
+  ['gemini', [{candidates:[{finishReason:'STOP'}],usageMetadata:{promptTokenCount:7,candidatesTokenCount:2}}], 'usageMetadata'],
+] as const)('extracts bounded provider-native counts from %s', async (provider, events, source) => {
+  const response = events.map(e => 'data: ' + (typeof e === 'string' ? e : JSON.stringify(e)) + '\n\n').join('');
+  expect(await streamChat(provider, 'fixture', 'model', [], AbortSignal.timeout(1000), () => {}, async () => new Response(response)))
+    .toEqual({source, inputTokens:7, outputTokens:2});
+});
+it.each([{}, {prompt_tokens:-1,completion_tokens:3},{prompt_tokens:'7',completion_tokens:2},{prompt_tokens:1e12,completion_tokens:2}])(
+  'leaves absent or malformed usage unavailable', async usage => {
+    expect(await streamChat('openai','fixture','model',[],AbortSignal.timeout(1000),()=>{},
+      async () => new Response('data: '+JSON.stringify({usage})+'\n\ndata: [DONE]\n\n'))).toBeNull();
+});

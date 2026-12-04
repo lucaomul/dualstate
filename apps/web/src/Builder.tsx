@@ -1,3 +1,4 @@
+import type { BuilderUsageRecord } from '../../../packages/shared/src/builder';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Project, SourceFile, WorkspaceAccess } from '../../../packages/shared/src/index';
@@ -103,6 +104,7 @@ export function Builder({
         day: string;
         maximum: number;
         used: number;
+        history?: BuilderUsageRecord[];
         rows: { provider: string; status: string; requests: number; inputBytes: number; outputBytes: number }[];
       }>('/builder/usage'),
     refetchInterval: 15000,
@@ -270,6 +272,10 @@ export function Builder({
                   output bytes
                 </p>
               ))}
+              {usage.data.history?.map(record => <p key={record.id}>
+                {record.day} · {record.provider} · {record.status} · {record.usage ?
+                  `${record.usage.inputTokens} input tokens · ${record.usage.outputTokens} output tokens (${record.usage.source})` : 'Provider token counts unavailable'}
+              </p>)}
             </details>
           )}
 

@@ -39,3 +39,16 @@ export interface BuilderProposalReview {
   files: BuilderFileReview[];
   receipt: BuilderReceipt | null;
 }
+
+export interface ProviderTokenUsage {
+  source: 'chat.completions.usage' | 'messages.usage' | 'usageMetadata';
+  inputTokens: number;
+  outputTokens: number;
+}
+export interface BuilderUsageRecord {
+  id: string;
+  day: string;
+  provider: string;
+  status: string;
+  usage: ProviderTokenUsage | null;
+}

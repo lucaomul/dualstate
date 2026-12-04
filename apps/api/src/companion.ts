@@ -289,7 +289,10 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
   for (const kind of ['candidate_check', 'candidate_review'] as const) {
     api.post(base + '/jobs/' + kind.replace('_', '-'), async req => {
       const project = projectId(req);
-      const { report, revision: candidate, delaySeconds, requestKey } = z.object({
+      const { report, revision: candidate, delaySeconds, requestKey, recurrence } = z.object({
+        recurrence: kind === 'candidate_review'
+          ? z.object({ occurrences: z.number().int().min(2).max(8), intervalSeconds: z.number().int().min(60).max(86400) }).strict().optional()
+          : z.never().optional(),
         report: id, revision, delaySeconds: z.number().int().min(0).max(86_399).default(0), requestKey: id.optional(),
       }).strict().parse(req.body);
       const profile = o.checks.profile;
@@ -297,7 +300,7 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
       return workspace.dispatchCandidateCheck(project, report, candidate, () => {
         o.requireRole(req, project, 'contributor');
         return jobs.schedule(project, owner(req), '', candidate, Date.now() + delaySeconds * 1000, grant(req),
-          kind === 'candidate_check' ? { report, profile } : { report, kind }, requestKey);
+          kind === 'candidate_check' ? { report, profile } : { report, kind }, requestKey, recurrence);
       });
     });
   }

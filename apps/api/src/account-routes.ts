@@ -85,11 +85,17 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
   });
   api.get(root + '/export', route, (req, reply) => {
     const { actor, identity } = self(req);
+    const scope = personalScope(identity);
+    const preferences = companion.db.prepare(`SELECT project,start,end,snooze FROM inbox
+      WHERE actor=? ORDER BY project LIMIT 101`).all(scope);
+    reply.header('Cache-Control', 'private, no-store');
     reply.header('Content-Disposition', 'attachment; filename="dualstate-personal-account.json"');
     return {
       version: 1,
       exportedAt: new Date().toISOString(),
       ...store.export(actor),
+      briefingPreferences: preferences.slice(0, 100),
+      briefingPreferencesTruncated: preferences.length > 100,
       personalMemories: companion.memories('personal', personalScope(identity)),
       builder: personalData(identity),
     };

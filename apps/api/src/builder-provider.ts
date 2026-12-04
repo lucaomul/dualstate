@@ -1,3 +1,4 @@
+import type { ProviderTokenUsage } from '../../../packages/shared/src/builder.ts';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { InputError } from './git.ts';
@@ -107,10 +108,17 @@ export async function streamChat(
   onText: (text: string) => void,
   transport = fetch,
 ) {
+  let usage: ProviderTokenUsage | null = null;
+  let anthropicInput: unknown;
+  const count = z.number().int().min(0).max(1_000_000_000);
+  function receipt(source: ProviderTokenUsage['source'], input: unknown, output: unknown) {
+    const pair = z.tuple([count, count]).safeParse([input, output]);
+    return pair.success ? { source, inputTokens: pair.data[0], outputTokens: pair.data[1] } : null;
+  }
   const system = messages.find((m) => m.role === 'system')?.content;
   const conversation = messages.filter((m) => m.role === 'assistant' || m.role === 'user');
   let path = '/chat/completions',
-    body: object = { model, messages, stream: true,
+    body: object = { model, messages, stream: true, stream_options: { include_usage: true },
       ...(provider === 'openai' ? { max_completion_tokens: 2048 } : { max_tokens: 2048 }) };
   if (provider === 'anthropic') {
     path = '/messages';
@@ -145,7 +153,7 @@ export async function streamChat(
         pending = pending.slice(end + 1);
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
-        if (data === '[DONE]' && (provider === 'openai' || provider === 'openrouter' || provider === 'xai')) return;
+        if (data === '[DONE]' && (provider === 'openai' || provider === 'openrouter' || provider === 'xai')) return usage;
         const chunk = JSON.parse(data);
         const reason = chunk.choices?.[0]?.finish_reason;
         if (
@@ -160,7 +168,10 @@ export async function streamChat(
             !['end_turn', 'stop_sequence'].includes(chunk.delta.stop_reason)
           )
             throw new InputError('Provider returned an incomplete response', 502);
-          if (chunk.type === 'message_stop') return;
+          if (chunk.type === 'message_start') anthropicInput = chunk.message?.usage?.input_tokens;
+          if (chunk.type === 'message_delta' && chunk.usage)
+            usage = receipt('messages.usage', anthropicInput, chunk.usage.output_tokens);
+          if (chunk.type === 'message_stop') return usage;
           if (
             chunk.type === 'content_block_delta' &&
             chunk.delta?.type === 'text_delta' &&
@@ -175,9 +186,12 @@ export async function streamChat(
             throw new InputError('Provider returned an incomplete response', 502);
           for (const part of choice?.content?.parts ?? [])
             if (!part.thought && typeof part.text === 'string') onText(part.text);
-          if (choice?.finishReason === 'STOP') return;
+          if (chunk.usageMetadata)
+            usage = receipt('usageMetadata', chunk.usageMetadata.promptTokenCount, chunk.usageMetadata.candidatesTokenCount);
+          if (choice?.finishReason === 'STOP') return usage;
           continue;
         }
+        if (chunk.usage) usage = receipt('chat.completions.usage', chunk.usage.prompt_tokens, chunk.usage.completion_tokens);
         const delta = chunk.choices?.[0]?.delta?.content;
         if (typeof delta === 'string') onText(delta);
       }

@@ -116,12 +116,12 @@ async function discoverProfile() {
   if (typeof dependencies.svelte === 'string') return 'svelte';
   return typeof dependencies.vue === 'string' ? 'vue' : 'default';
 }
-const vueBridge = {
-  name: 'dualstate-vue-events',
+const componentBridge = {
+  name: 'dualstate-component-events',
   transformIndexHtml() {
     return [{ tag: 'script', attrs: { type: 'module' }, injectTo: 'head', children: `
       import { createHotContext } from '/@vite/client';
-      const hot = createHotContext('/@dualstate-vue-events');
+      const hot = createHotContext('/@dualstate-component-events');
       hot.on('vite:afterUpdate', payload => {
         requestAnimationFrame(() => window.dualstateComponentUpdated(payload.updates.map(item => item.acceptedPath)));
       });
@@ -217,7 +217,7 @@ async function open() {
     envFile: false,
     logLevel: 'silent',
     cacheDir: '/work/cache',
-    plugins: vuePlugin ? [vueBridge, vueSource, vuePlugin] : sveltePlugin ? [sveltePlugin] : [adapter, instrument],
+    plugins: vuePlugin ? [componentBridge, vueSource, vuePlugin] : sveltePlugin ? [componentBridge, sveltePlugin] : [adapter, instrument],
     resolve: vue ? { alias: { vue: vueRoot + '/vue/dist/vue.runtime.esm-browser.js' } } : undefined,
     css: { postcss: { plugins: [] } },
     server: { host: '127.0.0.1', port: 4173, strictPort: true, fs: vue || svelte ? { allow: [root, vue ? vueRoot : svelteRoot] } : undefined },
@@ -287,11 +287,22 @@ async function execute(m) {
       } else if ((await discoverProfile()) !== profile) {
         throw new Error('Preview profile changed');
       } else if (changed.length === 1 && (changed[0] === managedEntry ||
-        (profile === 'vue' && changed[0].endsWith('.vue'))) && await hot.then(paths =>
-          paths && (profile !== 'vue' || paths.some(path => typeof path === 'string' && path.split('?')[0] === '/' + changed[0])))) {
+        (profile === 'vue' && changed[0].endsWith('.vue')) ||
+        (profile === 'svelte' && changed[0].endsWith('.svelte'))) && await hot.then(paths =>
+          paths && (profile === 'default' || paths.some(path => typeof path === 'string' && path.split('?')[0] === '/' + changed[0])))) {
         update = 'vite-hmr';
       } else {
-        await page.reload({ waitUntil: 'domcontentloaded' });
+        // An HTML edit can make Vite navigate while the broker requests its fallback reload.
+        // Confirm a main-frame commit before accepting Chromium's superseded navigation.
+        const committed = page.waitForEvent('framenavigated', {
+          predicate: frame => frame === page.mainFrame(), timeout: 4500,
+        }).then(() => true, () => false);
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+        } catch (issue) {
+          if (!String(issue.message).includes('net::ERR_ABORTED') || !(await committed)) throw issue;
+          await page.waitForLoadState('domcontentloaded');
+        }
         update = 'reload';
       }
     } finally {

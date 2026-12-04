@@ -97,7 +97,10 @@ it('requires a named member, enforces unique versioned handles and scopes the ex
   await call(b.token, 'PUT', '/account', { ...put, handle: 'admin' }, 400);
   await call(b.token, 'PUT', '/account', { ...put, id: a.member.id }, 400);
   await call(a.token, 'POST', '/pip/memories', { note: 'Prefer small reviews', source: 'Personal setting' });
+  await call(a.token, 'PUT', '/projects/' + project + '/pip/briefing/policy', { start: 21, end: 6, snooze: 0 });
+  expect((await call(b.token, 'GET', '/account/export?actor=' + a.member.id)).briefingPreferences).toEqual([]);
   const mine = await call(a.token, 'GET', '/account/export');
+  expect(mine.briefingPreferences).toEqual([{ project, start: 21, end: 6, snooze: 0 }]);
   expect(mine.profile.handle).toBe('ari_lee');
   expect(mine.projectGrants).toEqual([{ project, role: 'contributor' }]);
   expect(mine.personalMemories.map((m: { note: string }) => m.note)).toEqual(['Prefer small reviews']);
@@ -139,6 +142,10 @@ it('requires two parties for ownership, permits cancellation and immediately rem
   await call(a.token, 'POST', path, { recipient }, 409);
   disconnect();
   const current = await call(a.token, 'POST', path, { recipient });
+  expect((await call(b.token, 'GET', '/account/export')).ownershipTransfers).toEqual([
+    expect.objectContaining({ org: org.split('/').pop(), direction: 'incoming' }),
+  ]);
+  expect((await call(c.token, 'GET', '/account/export')).ownershipTransfers).toEqual([]);
   bind();
   await call(b.token, 'POST', path + '/' + current.id + '/accept', { confirm: true }, 409);
   disconnect();
@@ -181,7 +188,7 @@ it('revokes local access and erases private storage while preserving a teammateâ
   expect(
     await call(a.token, 'DELETE', '/account', { challenge: second.challenge, confirmation: 'CLOSE' }),
   ).toEqual({ closed: true, cleanupPending: false });
-  await call(a.token, 'GET', '/projects', undefined, 401);
+  await call(a.token, 'GET', '/account/export', undefined, 401);
   for (const table of ['rooms', 'credentials', 'request_limits'])
     expect(db.prepare('SELECT count(*) n FROM ' + table).get()?.n).toBe(0);
   db.close();

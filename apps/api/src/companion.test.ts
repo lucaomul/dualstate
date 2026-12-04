@@ -434,3 +434,47 @@ it('backs off transient failures and bounds attempts without repeating a complet
     ]);
   } finally { store.db.close(); }
 });
+
+it.each(['revoked','expired','cancelled','complete'])('resumes one recurring occurrence per interval and stops when %s', async outcome => {
+  let now = 1000;
+  const store = new CompanionStore(':memory:', () => now);
+  try {
+    let queue = new CompanionJobs(store.db, () => now);
+    const grant = {actor:'member',kind:'local-member' as const,expires:150000};
+    const candidate = {report:'candidate',kind:'candidate_review' as const};
+    const schedule = () => queue.schedule('tenant','private','','sha',now,grant,candidate,'request',
+      {occurrences:3,intervalSeconds:60});
+    const {id} = schedule();
+    expect(schedule().id).toBe(id);
+    let authorized = true, runs = 0;
+    const run = () => queue.tick((g, p) => authorized && g.actor === 'member' && p === 'tenant', async () => {
+      runs++;
+      return {summary:'Read-only review',diagnostics:null};
+    });
+    await Promise.all([run(),run()]);
+    queue = new CompanionJobs(store.db, () => now);
+    const second = queue.list('tenant','private').find(j => j.occurrence === 2)!;
+    expect(second).toMatchObject({series:id,status:'queued'});
+    expect(queue.list('other','private')).toEqual([]);
+    expect(queue.list('tenant','other')).toEqual([]);
+    expect(() => queue.cancel('other','private',second.id)).toThrow();
+    expect(queue.briefing('tenant','private',true)).toEqual([]);
+    expect(queue.briefing('tenant','private',false)).toMatchObject([{id}]);
+    queue.pause('tenant','private',second.id,true);
+    now = second.due;
+    await run();
+    expect(runs).toBe(1);
+    queue.pause('tenant','private',second.id,false);
+    if (outcome === 'revoked') authorized = false;
+    if (outcome === 'expired') now = grant.expires;
+    if (outcome === 'cancelled') queue.cancel('tenant','private',second.id);
+    await run();
+    now += 60000;
+    await run();
+    await run();
+    expect(runs).toBe(outcome === 'complete' ? 3 : 1);
+    expect(queue.list('tenant','private').filter(j => j.status === 'queued')).toEqual([]);
+    expect(queue.list('tenant','private').find(j => j.id === second.id)?.status)
+      .toBe(outcome === 'complete' ? 'complete' : outcome === 'cancelled' ? 'cancelled' : 'failed');
+  } finally {store.db.close();}
+});
