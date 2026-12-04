@@ -84,6 +84,19 @@ test('contributors confirm source evidence and claim two states before inspectin
     }
     await page.getByRole('button', { name: 'Compare current states' }).click();
     await expect(page).toHaveURL(/[?&]compare=/);
+    await page.getByRole('button', { name: 'Build combined candidate' }).click();
+    await expect(page).toHaveURL(/#integration\?.*&report=/);
+    await expect(page.getByText('Conflicts found', { exact: true })).toBeVisible();
+    const reportId = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('report');
+    const report = await first.request.get(origin + '/api' + base + '/integrations/' + reportId, {
+      headers: { authorization: 'Bearer ' + a.token },
+    });
+    expect(report.ok()).toBe(true);
+    expect(await report.json()).toMatchObject({
+      stable: project.stable, candidate: null, approved: false, conflicts: ['src/main.ts'],
+      states: expect.arrayContaining([expect.objectContaining({ id: desktop.id }), expect.objectContaining({ id: mobile.id })]),
+    });
+    await page.goBack();
     await page.goBack();
     await page.getByText('Feature map and work ownership', { exact: true }).click();
     await page
@@ -92,8 +105,9 @@ test('contributors confirm source evidence and claim two states before inspectin
       .getByRole('button', { name: 'Open Coordinator' })
       .click();
     await expect(page).toHaveURL(/coordinator/);
-    await page.getByText('Show evidence', { exact: true }).first().click();
-    await expect(page.getByText(/open work items reference the same implementation path/).first()).toBeVisible();
+    const overlap = page.getByText(/open work items reference the same implementation path/);
+    await page.locator('details').filter({ has: overlap }).getByText('Show evidence', { exact: true }).click();
+    await expect(overlap).toBeVisible();
     await page.goto(origin + '/#team?project=' + project.id);
     await page.getByText('Feature map and work ownership', { exact: true }).click();
     const alex = page.getByRole('listitem').filter({ hasText: 'Alex · Desktop launch · in progress' });

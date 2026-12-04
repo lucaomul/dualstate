@@ -2,6 +2,8 @@
 
 Use the branch head for the handoff. The verified application SHA is `4c019b076fb97503bb1ad3a2ffb2b6a6ce872edb`. [Cross-browser checks and isolated runtime evidence](TEST_EXECUTION_RESULTS.md#cross-browser-verification-for-the-review-inbox)
 
+On Team, load feature State Radar when the feature map is open. Use the existing Code Studio and private Builder routes for active claims. Pass the exact comparison heads to the forecast API when preparing a combined candidate, then open the returned report in Review. [Ownership and Builder](FEATURE_OWNERSHIP.md) · [Comparison to candidate](REVIEW_WORKBENCH.md#from-a-comparison-to-a-combined-candidate)
+
 For Home, fetch the review queue by project and open the original report ID. Show pending and locally integrated candidates separately. The inbox works across the complete history. [Review inbox contract](REVIEW_WORKBENCH.md#project-review-inbox)
 
 In Studio, read the optional `liveStartsPerDay` alongside the live-preview capability. Show the daily limit before Start and keep an open session usable when the daily allowance has been reached. [Runtime contract and consumption rules](LIVE_PREVIEW_RUNTIME.md#daily-interactive-start-allowance)

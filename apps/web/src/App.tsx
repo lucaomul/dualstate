@@ -579,7 +579,14 @@ export function App() {
           <CommitHistory project={project.id} state={row} />
         </Panel>)}
         {project.states.length > 1 && <Compare key={project.id + ':' + (location.compare ?? '')} project={project} theme={theme}
-          initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined} /> }
+          initial={location.compare ? { left: stateId, right: location.compare, file: selectedFile } : undefined}
+          building={Boolean(busy)} forecast={canEdit ? inputs => {
+            void action('Building combined preview…', async () => {
+              const result = await api<{ report: string }>(base + '/forecasts', 'POST', { stable: project.stable, states: inputs });
+              await refresh();
+              navigate({ page: 'Integration Sandbox', project: project.id, report: result.report });
+            });
+          } : undefined} /> }
       </div> : page === 'Coordinator' && pipProject && identity ? <Suspense fallback={<Notice>Opening Coordinator…</Notice>}>
         <Pip key={pipProject.id + ':' + identity} project={pipProject} actor={identity} state={state?.id} coordinator
           signed={!!access.data?.membershipEnabled} canEdit={canEdit} fix={access.data?.membershipEnabled?fixFinding:undefined} openAction={openPipAction} openActivity={() => go('Activity')} />
@@ -830,7 +837,10 @@ function StateSelector({ project, value, select, stable = false }: { project: Pr
   </select>;
 }
 
-function Compare({ project, theme, initial }: { project: Project; theme: string; initial?: { left: string; right: string; file: string } }) {
+function Compare({ project, theme, initial, forecast, building }: {
+  project: Project; theme: string; initial?: { left: string; right: string; file: string };
+  forecast?: (inputs: {id: string; head: string}[]) => void; building: boolean;
+}) {
   const [left, setLeft] = useState(project.states.find(state => state.id === initial?.left)?.id ?? project.states[0].id);
   const [right, setRight] = useState(project.states.find(state => state.id === initial?.right)?.id ?? project.states[1].id);
   const [file, setFile] = useState(initial?.file ?? '');
@@ -862,6 +872,12 @@ function Compare({ project, theme, initial }: { project: Project; theme: string;
           <span>Isolated checks {side.check ?? 'unavailable or not run'}</span>
         </div>)}</div>
       {comparison.data.overlap.length > 0 && <p className="notice">{comparison.data.overlap.length} {comparison.data.overlap.length === 1 ? 'file' : 'files'} changed in both states. Build an integration candidate to check for Git conflicts.</p>}
+      {forecast && !a.archived && !b.archived && (
+        <button disabled={building || comparison.isFetching || Boolean(comparison.error)} onClick={() => {
+          const result = comparison.data;
+          if (result) forecast([{id: a.id, head: result.left.head}, {id: b.id, head: result.right.head}]);
+        }}>Build combined candidate</button>
+      )}
       <Changes changes={comparison.data.changes} />
       {!!comparison.data.changes.length && <div className="actions">
         <label>Compare file<select value={file} onChange={event => setFile(event.target.value)}>

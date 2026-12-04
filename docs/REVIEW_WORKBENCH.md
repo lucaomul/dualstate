@@ -85,3 +85,7 @@ Each item contains report ID, stable base, candidate revision (nullable), state 
 
 
 Pending rows also include `validation` for the currently configured isolated-runner profile. Only a run for that row's exact candidate revision is eligible. The field distinguishes unavailable checks, no candidate, a run that has yet to be requested, and each actual worker status. Integrated history links to the original Passport for approval-time evidence. GitHub checks remain in the publication view.
+
+## From a comparison to a combined candidate
+
+Contributors can build a combined candidate directly from **Compare states**, including when arriving from Feature State Radar. The request keeps the comparison order and the two displayed commit IDs, along with the loaded stable revision. The existing forecast endpoint checks all three revisions under the project mutation guard and reuses an identical forecast. Open the returned report in Integration Sandbox to review its actual Git conflicts or inspect the combined preview and checks. Stable advancement still requires authorized human approval.
