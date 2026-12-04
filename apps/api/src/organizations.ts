@@ -58,6 +58,7 @@ export class Organizations {
     if (!db.prepare('PRAGMA table_info(org_intent_versions)').all().some(column => column.name === 'tests'))
       db.exec("ALTER TABLE org_intent_versions ADD COLUMN tests TEXT NOT NULL DEFAULT '[]'");
     this.channels = new OrganizationChannels(db);
+    db.exec('CREATE INDEX IF NOT EXISTS channel_posts_author_export ON channel_posts(author,id)');
   }
   private one(sql: string, ...args: string[]) {
     return this.db.prepare(sql).get(...args);
@@ -250,6 +251,13 @@ export class Organizations {
   private seatLimit?: (org: string) => number | undefined;
   configureSeatLimit(limit: (org: string) => number | undefined) { this.seatLimit = limit; }
   seatsUsed(org: string) { return Number(this.one('SELECT count(*) n FROM org_people WHERE org=?', org)?.n ?? 0); }
+
+  exportAuthoredPosts(actor:string,after:number,limit:number){
+    const rows=this.db.prepare(`SELECT p.id,p.org,p.channel,p.parent,p.at,p.title,p.text FROM channel_posts p JOIN channel_posts root ON root.id=coalesce(p.parent,p.id)
+      WHERE p.author=? AND p.id>? AND root.updated>? ORDER BY p.id LIMIT ?`).all(actor,after,Date.now()-90*86400000,limit+1);
+    const items=rows.slice(0,limit).filter(row=>!!this.one('SELECT 1 FROM org_people WHERE org=? AND actor=?',String(row.org),actor)&&this.hasSeat(String(row.org),actor)&&(row.channel==='general'||this.isTeamMember(String(row.org),String(row.channel),actor)));
+    return {items,next:rows.length>limit?String(rows[limit-1].id):null,retentionDays:90,consistency:'live-keyset',pagination:'Scanned own records; a page can be empty with a continuation when access was revoked'};
+  }
 
   hasSeat(org: string, actor: string) {
     const limit = this.seatLimit?.(org);

@@ -963,7 +963,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       timeline.add({ project, actor: 'Pip scheduled check', action: 'checks_queued', report, revision });
     },
   });
-  accountRoutes(api,{identityErasure:options.identityErasure,
+  accountRoutes(api,{identityErasure:options.identityErasure,authoredReviewExport:(actor,projects,after,limit)=>workspace.exportAuthoredReviews(actor,projects,after,limit),
     members,companion,personalData:builder.personalData,privateConversationIndex:builder.privateConversationIndex,applicationExportIndex:builder.applicationExportIndex,authoredMessageExport:builder.authoredMessageExport,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
     erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},

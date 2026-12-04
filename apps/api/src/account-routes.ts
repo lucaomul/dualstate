@@ -39,6 +39,7 @@ const profile = z
   })
   .strict();
 interface Services {
+  authoredReviewExport:(actor:string,projects:string[],after:string,limit:number)=>{next:string|null;[key:string]:unknown};
   authoredMessageExport:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
   applicationExportIndex:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
   privateConversationIndex:(actor:string,scope:string,projects:string[],query:unknown)=>unknown;
@@ -97,6 +98,14 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
     return result;
   });
   const authorizedProjects=(actor:{id:string;name:string})=>Object.keys(members.session(actor).roles).sort();
+  api.get(root+'/export/organization-posts',route,req=>{
+    const {actor,identity}=self(req),page=pagination.context(personalScope(identity),'organization-authored-posts',req.query);
+    const result=members.organizations.exportAuthoredPosts(actor.id,Number(page.after||0),page.limit);return {...result,version:1,next:result.next?page.next(result.next):null};
+  });
+  api.get(root+'/export/reviews',route,req=>{
+    const {actor,identity}=self(req),page=pagination.context(personalScope(identity),'integration-authored-records',req.query);
+    const result=services.authoredReviewExport(actor.id,authorizedProjects(actor),page.after,page.limit);return {...result,version:1,next:result.next?page.next(result.next):null};
+  });
   api.get(root+'/export/authored-messages',route,req=>{
     const {actor,identity}=self(req);return services.authoredMessageExport(actor.id,personalScope(identity),authorizedProjects(actor),req.query);
   });
@@ -127,7 +136,9 @@ export function accountRoutes(api: FastifyInstance, services: Services) {
       {id:'personal-pip-responses',discovery:root+'/export/projects',availability:'available',completion:'complete',pagination:'signed-cursor',note:'Current-scope retained dispositions and personal acknowledgment/dismissal history'},
       {id:'personal-memory-audit',endpoint:root+'/export/memory-history',availability:'available',completion:'complete',pagination:'signed-cursor',retentionDays:30},
       {id:'builder-application-evidence',endpoint:root+'/export/builder-applications',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Retained request/proposal markers, durable receipt and paginated attempt journal links; older unrecorded attempts unavailable; no Git recovery during export'},
-      {id:'shared-authored-records',endpoint:root+'/export/authored-messages',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Own project/direct user messages only; organization channels and reviews not yet covered'},
+      {id:'shared-authored-records',endpoint:root+'/export/authored-messages',availability:'available',completion:'partial',pagination:'signed-cursor',note:'Own current-authorized project/direct user messages; organization posts and review records are separate collections'},
+      {id:'organization-authored-posts',endpoint:root+'/export/organization-posts',availability:'available',completion:'complete',pagination:'signed-cursor',retentionDays:90},
+      {id:'integration-authored-records',endpoint:root+'/export/reviews',availability:'available',completion:'complete',pagination:'signed-cursor',note:'Current retained own notes/decisions only; no replaced/deleted history reconstruction'},
       {id:'browser-drafts',availability:'client_only',completion:'external',note:'Not stored on the API host'}
     ],excluded:['credentials','BYOK keys','authorization grants','signing keys','other accounts private records']};
   });

@@ -346,3 +346,31 @@ it('journals actual application completion, idempotent replay, rejection and int
  const last=await call(a.token,'GET',url+'?cursor='+next.next);expect(last.items[0]).toMatchObject({status:'interrupted',application:{status:'recorded_incomplete',recovery:'requires_explicit_validation'}});
  const after=sql('workspace');expect(after.prepare('SELECT status FROM builder_application_journal ORDER BY id DESC LIMIT 1').get()?.status).toBe('interrupted');after.close();
 });
+
+it('exports own organization posts and reviews with live membership, team and project fences',async()=>{
+ const {call,people,sql,restart,admin}=await fixture();const {a,b,project}=await people();
+ const org='/organizations/'+(await call(b.token,'POST','/organizations',{name:'Export org'})).id;
+ const invitation=await call(b.token,'POST',org+'/invitations');await call(a.token,'POST','/organizations/join',{code:invitation.code});
+ const team=(await call(b.token,'POST',org+'/teams',{name:'Restricted'})).id;await call(b.token,'PUT',org+'/teams/'+team+'/members',{actor:a.member.id,enabled:true});
+ const foreign='/organizations/'+(await call(b.token,'POST','/organizations',{name:'Unrelated org'})).id;
+ const access=sql('access'),post=access.prepare('INSERT INTO channel_posts(org,channel,parent,nonce,author,name,at,updated,title,text,mention) VALUES(?,?,NULL,?,?,?,?,?,?,?,NULL)');
+ const orgId=org.split('/').at(-1)!,foreignId=foreign.split('/').at(-1)!;
+ for(let i=0;i<25;i++)post.run(orgId,i<20?'general':team,randomUUID(),a.member.id,'Author',Date.now(),Date.now(),'Own title','Own post '+i);
+ post.run(orgId,'general',randomUUID(),b.member.id,'Other',Date.now(),Date.now(),'Other title','Other body');post.run(foreignId,'general',randomUUID(),a.member.id,'Author',Date.now(),Date.now(),'Forbidden','Other tenant');
+ const url='/account/export/organization-posts',first=await call(a.token,'GET',url+'?limit=20');expect(first.items).toHaveLength(20);expect(first.next).toBeTruthy();await call(b.token,'GET',url+'?cursor='+first.next,undefined,400);await call(a.token,'GET',url+'?cursor='+first.next+'bad',undefined,400);
+ const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now()+3600001);try{await call(a.token,'GET',url+'?cursor='+first.next,undefined,400);}finally{clock.mockRestore();}
+ await restart();expect((await call(a.token,'GET',url+'?cursor='+first.next)).items).toHaveLength(5);
+ await call(b.token,'PUT',org+'/teams/'+team+'/members',{actor:a.member.id,enabled:false});expect((await call(a.token,'GET',url+'?cursor='+first.next)).items).toEqual([]);
+ // The organization owner is not implicitly a member of its restricted team.
+ post.run(orgId,team,randomUUID(),b.member.id,'Owner',Date.now(),Date.now(),'Owner post','Not authorized');expect((await call(b.token,'GET',url)).items.every((r:{channel:string})=>r.channel==='general')).toBe(true);
+ const {Organizations}=await import('./organizations.ts');const orgs=new Organizations(access);orgs.configureSeatLimit(()=>1);expect(orgs.exportAuthoredPosts(a.member.id,0,20).items).toEqual([]);access.close();
+ const state=await call(a.token,'POST','/projects/'+project+'/states',{name:'Review export',owner:'Ari'});await call(a.token,'PUT','/projects/'+project+'/states/'+state.id+'/file',{path:'export.txt',revision:state.head,content:'Review export fixture'});const report=await call(a.token,'POST','/projects/'+project+'/integrations',{states:[state.id]});
+ const workspace=sql('workspace'),row=workspace.prepare('SELECT report FROM integrations WHERE id=?').get(report.id)!,data=JSON.parse(String(row.report));
+ data.notes=Array.from({length:25},(_,i)=>({text:'Own note '+i,at:new Date().toISOString(),actor:{id:a.member.id,name:'Author'},report:report.id,revision:state.head}));data.notes.push({text:'Other author',at:'now',actor:{id:b.member.id,name:'Other'}});data.reviews=[{decision:'looks_good',at:new Date().toISOString(),revision:state.head,actor:{id:a.member.id,name:'Author'}},{decision:'needs_changes',at:'now',revision:state.head,actor:{id:b.member.id,name:'Other'}}];
+ workspace.prepare('UPDATE integrations SET report=? WHERE id=?').run(JSON.stringify(data),report.id);workspace.close();
+ const reviewUrl='/account/export/reviews',reviews=await call(a.token,'GET',reviewUrl+'?limit=20');expect(reviews.items).toHaveLength(20);await call(b.token,'GET',reviewUrl+'?cursor='+reviews.next,undefined,400);await call(a.token,'GET',reviewUrl+'?cursor='+reviews.next+'bad',undefined,400);await call(a.token,'GET',url+'?cursor='+reviews.next,undefined,400);
+ await restart();const rest=await call(a.token,'GET',reviewUrl+'?cursor='+reviews.next);expect(rest.items).toHaveLength(6);expect([...reviews.items,...rest.items].some((r:{text:string})=>r.text==='Other author')).toBe(false);expect(rest.items.find((r:{kind:string})=>r.kind==='review').decision).toBe('looks_good');expect(JSON.stringify(reviews)).not.toMatch(/credentials|grant_json|needs_changes/);
+ await call(admin,'PATCH','/projects/'+project+'/members/'+a.member.id,{role:null});expect((await call(a.token,'GET',reviewUrl+'?cursor='+reviews.next)).items).toEqual([]);
+ await call(b.token,'DELETE',org+'/members/'+a.member.id);expect((await call(a.token,'GET',url)).items).toEqual([]);
+ const challenge=await call(a.token,'POST','/account/closure');await call(a.token,'DELETE','/account',{challenge:challenge.challenge,confirmation:'CLOSE'});await call(a.token,'GET',url,undefined,401);await call(a.token,'GET',reviewUrl,undefined,401);
+});

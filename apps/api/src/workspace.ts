@@ -758,6 +758,17 @@ export class Workspace {
       files: files.map(({ kind, path, to, before, after }) => ({ kind, path, to, before, after })) };
   }
 
+  exportAuthoredReviews(actor:string,projects:string[],after:string,limit:number){
+    const rows=this.db.prepare(`SELECT * FROM (
+      SELECT i.id||':note:'||printf('%03d',n.key) recordKey,i.id report,i.project,'note' kind,json_extract(n.value,'$.text') text,json_extract(n.value,'$.at') at,json_extract(n.value,'$.revision') revision,json_extract(n.value,'$.report') originalReport,NULL decision
+      FROM integrations i,json_each(i.report,'$.notes') n WHERE i.project IN (SELECT value FROM json_each(:projects)) AND json_extract(n.value,'$.actor.id')=:actor
+      UNION ALL
+      SELECT i.id||':review:'||printf('%03d',r.key),i.id,i.project,'review',NULL,json_extract(r.value,'$.at'),json_extract(r.value,'$.revision'),NULL,json_extract(r.value,'$.decision')
+      FROM integrations i,json_each(i.report,'$.reviews') r WHERE i.project IN (SELECT value FROM json_each(:projects)) AND json_extract(r.value,'$.actor.id')=:actor
+    ) WHERE recordKey>:after ORDER BY recordKey COLLATE BINARY LIMIT :limit`).all({projects:JSON.stringify(projects),actor,after,limit:limit+1});
+    return {items:rows.slice(0,limit),next:rows.length>limit?String(rows[limit-1].recordKey):null,consistency:'live-keyset',identity:'Context report/kind/array position; reviews are current retained decisions, not a reconstruction of replaced decisions'};
+  }
+
   exportBuilderApplication(project:string,state:string,proposal:string,base:string,actor:string){
     this.requireProject(project);
     const entry=this.db.prepare('SELECT receipt,completed FROM builder_applications WHERE project=? AND state=? AND proposal=?').get(project,state,proposal);
