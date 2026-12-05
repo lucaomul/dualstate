@@ -120,6 +120,7 @@ function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
 }
 
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
+  candidateCapacity?: ConstructorParameters<typeof Workspace>[4];
   previewBroker?: PreviewBroker;
   liveBroker?: PreviewBroker;
   liveStartsPerDay?: number;
@@ -206,7 +207,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const auth = workspaceAuthentication(members, options.token, options.supabase);
   const connections = own(new GitHubConnections(join(options.root, 'installations.sqlite'), options.installations ?? new Map(),
     options.github?.installationId, options.githubConnect));
-  const workspace = own(new Workspace(options.root, undefined, options.fetchSource, options.pushSource));
+  const workspace = own(new Workspace(options.root, undefined, options.fetchSource, options.pushSource, options.candidateCapacity));
   members.organizations.reconcileProjects(workspace.projectIds());
   const savedPreviews = own(new SavedPreviews(join(options.root, 'saved-previews.sqlite')));
   const companion = new CompanionStore(join(options.root, 'companion.sqlite'));
@@ -224,7 +225,8 @@ export async function createApi(options: { root: string; token?: string; webRoot
     { profile, required: options.runner?.required, artifactRetentionDays: options.runner?.artifactRetentionDays }));
   const readiness = new WorkspaceReadiness(options.root, readyConfig, () => { workspace.counts(); }, () => checks.lastSeen());
   services.defer(() => readiness.stop());
-  const collaboration = own(new Collaboration(join(options.root, 'collaboration.sqlite')));
+  const collaboration = own(new Collaboration(join(options.root, 'collaboration.sqlite'), Date.now,
+    (project, actor) => actor === adminActor.id || members.organizations.hasProjectSeat(project, actor)));
   const pip = own(new PipStore(join(options.root, 'pip.sqlite')));
   const timeline = own(new ProjectTimeline(join(options.root, 'timeline.sqlite')));
   const pendingAnalysis = new Map<string, ReturnType<typeof setTimeout>>();
@@ -748,7 +750,6 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project } = projectParams.parse(request.params);
     workspace.requireProjectAccess(project);
     return collaboration.people(project)
-      .filter(entry => entry.actor.id === adminActor.id || members.organizations.hasProjectSeat(project, entry.actor.id))
       .map(({ client, actor, state, path }) => ({ client, actor, state, path }));
   });
   api.put(presenceRoute, (request, reply) => {
@@ -758,6 +759,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     if (presence.state) workspace.requireStateAccess(project, presence.state);
     if (presence.path) sourcePath(presence.path);
     collaboration.heartbeat(project, { ...presence, actor: request.access!.actor });
+    return reply.code(204).send();
+  });
+  api.delete(presenceRoute, (request, reply) => {
+    const { project } = projectParams.parse(request.params);
+    workspace.requireProjectAccess(project);
+    const { client } = z.object({ client: id }).strict().parse(request.query);
+    collaboration.disconnect(project, request.access!.actor.id, client);
     return reply.code(204).send();
   });
   api.get(sharedRoute, request => {
@@ -956,7 +964,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   }
   companionRoutes(api,{store:companion,timeline,members,workspace,analysis:jobs,checks,snapshot:pipSnapshot,
     requireRole:requireCurrentRole,localToken:options.token,supabase:options.supabase,
-    taskChanged: actor => events.publish({ membership: actor }),
+    taskChanged: (actor, effect) => events.publish({ membership: actor }, effect),
     checkDispatched: (project, report, revision) => {
       events.publish({ project });
       companion.dirty(project);
@@ -964,9 +972,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
     },
   });
   accountRoutes(api,{identityErasure:options.identityErasure,authoredReviewExport:(actor,projects,after,limit)=>workspace.exportAuthoredReviews(actor,projects,after,limit),
-    members,companion,personalData:builder.personalData,privateConversationIndex:builder.privateConversationIndex,applicationExportIndex:builder.applicationExportIndex,authoredMessageExport:builder.authoredMessageExport,
+    members,companion,collaboration,personalData:builder.personalData,privateConversationIndex:builder.privateConversationIndex,applicationExportIndex:builder.applicationExportIndex,authoredMessageExport:builder.authoredMessageExport,
     changed:(actor)=>{collaboration.removePresence(actor);events.publish({membership:actor});},
-    erase:(actor,identity)=>{builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
+    erase:(actor,identity)=>{collaboration.setVisibility(actor,'workspace');builder.eraseAccount(actor,identity);companion.eraseAccount(personalScope(identity));pip.eraseResponses(actor);},
   });
   api.get('/api/projects/:project/features/radar', async (request): Promise<FeatureRadar> => {
     const { project } = projectParams.parse(request.params);
@@ -1050,10 +1058,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const {project} = projectParams.parse(request.params);
     requireCurrentRole(request, project, 'reader');
     workspace.requireProjectAccess(project);
-    const q = z.object({view: z.enum(['open','integrated']).default('open'),
+    const q = z.object({view: z.enum(['open','integrated','expired']).default('open'),
       limit: z.coerce.number().int().min(1).max(30).default(8), before: id.optional()}).strict().parse(request.query);
     const page = workspace.reviewQueue.page(project, q.view, q.limit, q.before);
-    if (q.view === 'integrated') return page;
+    if (q.view !== 'open') return page;
     const runs = checks.candidateResults(project, page.items.filter(item => item.candidate).map(item => item.id));
     for (const item of page.items) {
       const run = runs.get(item.id);
@@ -1068,6 +1076,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return page;
   });
   api.get('/api/projects/:project/integrations', request => workspace.integrations(projectParams.parse(request.params).project));
+  api.get(integrationsRoute + '/capacity', async (request, reply) => {
+    const { project } = projectParams.parse(request.params);
+    requireCurrentRole(request, project, 'maintainer');
+    const usage = await workspace.candidateStorage(project);
+    requireCurrentRole(request, project, 'maintainer');
+    return reply.header('Cache-Control', 'private, no-store').send(usage);
+  });
   api.get(integrationsRoute + '/:report', request => {
     const { project, report } = reportParams.parse(request.params);
     return workspace.integrationReport(project, report);
@@ -1092,7 +1107,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       states: z.array(id).min(1).max(12).refine(ids => new Set(ids).size === ids.length),
       selected: z.record(id, z.array(path).min(1).max(100).refine(paths => new Set(paths).size === paths.length)).default({}),
     }).refine(body => Object.keys(body.selected).every(key => body.states.includes(key))).parse(request.body);
-    return workspace.preview(project, states, selected);
+    return workspace.preview(project, states, selected, () => requireCurrentRole(request, project, 'contributor'));
   });
   api.post('/api/projects/:project/integrations/:report/notes', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -1100,14 +1115,16 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.note(project, report, note.text, request.access!.actor, note.revision,
       () => requireCurrentRole(request, project, 'contributor'));
   });
-  api.get('/api/projects/:project/integrations/:report/diff', request => {
+  api.get('/api/projects/:project/integrations/:report/diff', async request => {
     const { project, report } = reportParams.parse(request.params);
-    return workspace.candidatePatch(project, report, z.object({ path }).parse(request.query).path);
+    const result = await workspace.candidatePatch(project, report, z.object({ path }).parse(request.query).path);
+    requireCurrentRole(request, project, 'reader');
+    return result;
   });
   api.post('/api/projects/:project/integrations/:report/resolve', request => {
     const { project, report } = reportParams.parse(request.params);
     const { edits } = z.object({ edits: conflictEdits }).parse(request.body);
-    return workspace.resolveIntegration(project, report, edits);
+    return workspace.resolveIntegration(project, report, edits, () => requireCurrentRole(request, project, 'contributor'));
   });
   function peerReview(report: Integration, approver: string, maintainers: ReadonlySet<string>) {
     const reviews = (report.reviews ?? []).filter(item =>
@@ -1185,13 +1202,15 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const { project, report, artifact } = reportParams.extend({ artifact: id }).parse(request.params);
     workspace.requireIntegration(project, report);
     requireCurrentRole(request, project, 'reader');
-    const result = checks.artifact(project, report, artifact);
+    const result = workspace.approvedArtifact(project, report, artifact) ?? checks.artifact(project, report, artifact);
     return reply.header('Cache-Control', 'no-store').header('X-Content-SHA256', result.sha).type('application/json').send(result.data);
   });
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
     if (!profile) throw new InputError('An isolated check runner is not configured', 503);
-    return checks.enqueue(project, report, await workspace.checkCandidate(project, report));
+    const revision = await workspace.checkCandidate(project, report);
+    requireCurrentRole(request, project, 'contributor');
+    return checks.enqueue(project, report, revision);
   });
   api.delete('/api/projects/:project/integrations/:report/checks', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -1315,7 +1334,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       if (review.status === 'changes_requested') throw new InputError('Resolve the maintainer request for changes before approval', 409);
       if (!review.peer) throw new InputError('A different active project maintainer must review this candidate before approval', 409);
       return { policy, review: review.peer };
-    }, () => organizationIntentPolicy(project));
+    }, () => organizationIntentPolicy(project), artifact => checks.artifact(project,report,artifact));
   });
   if (webhookEnabled) {
     await registerGitHubWebhooks(api, ()=>new Map([...webhookKeys,...connections.webhookKeys()]), (installation,delivery, repo, branch, revision, deleted) => {
@@ -1354,6 +1373,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
     }
     const api = await createApi({
+      candidateCapacity: {
+        pins: process.env.DUALSTATE_CANDIDATE_PIN_LIMIT === undefined ? undefined : Number(process.env.DUALSTATE_CANDIDATE_PIN_LIMIT),
+        objectKiB: process.env.DUALSTATE_CANDIDATE_OBJECT_KIB === undefined ? undefined : Number(process.env.DUALSTATE_CANDIDATE_OBJECT_KIB),
+      },
       liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
       billing: billingConfig(process.env),
       vercel: await readVercelBindings(process.env),

@@ -1,3 +1,5 @@
+import type { z } from 'zod';
+import { candidateCapacity, candidatePins, checkCandidateCapacity, measureCandidateCapacity } from './candidate-pins.ts';
 import {ApplicationJournal} from './builder-application-journal.ts';
 import {applicationEvidence} from './builder-application-evidence.ts';
 import { requirementKey, testIntentSchema } from './test-intents.ts';
@@ -71,6 +73,7 @@ export class Workspace {
   readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
   private root: string;
+  private capacity: ReturnType<typeof candidateCapacity.parse>;
   private active = new Set<string>();
   private analyses = 0;
   private blobs = new Map<string, string>();
@@ -81,7 +84,8 @@ export class Workspace {
   private fetchSource: typeof fetchRemote;
   private pushGitHub: typeof pushReview;
 
-  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote, pushGitHub = pushReview) {
+  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote, pushGitHub = pushReview, capacity: z.input<typeof candidateCapacity> = {}) {
+    this.capacity = candidateCapacity.parse(capacity);
     this.fetchSource = fetchSource;
     this.pushGitHub = pushGitHub;
     this.root = root;
@@ -117,6 +121,11 @@ export class Workspace {
       CREATE TABLE IF NOT EXISTS forecasts(project TEXT REFERENCES projects, cache_key TEXT, report TEXT REFERENCES integrations,
         created INTEGER NOT NULL, PRIMARY KEY(project,cache_key));
       CREATE INDEX IF NOT EXISTS forecasts_recent ON forecasts(project,created DESC);
+      CREATE TABLE IF NOT EXISTS approved_check_artifacts (
+        project TEXT NOT NULL, report TEXT NOT NULL REFERENCES integrations(id), artifact TEXT NOT NULL,
+        revision TEXT NOT NULL, sha TEXT NOT NULL, data TEXT NOT NULL, bytes INTEGER NOT NULL,
+        PRIMARY KEY(project,report)
+      );
       CREATE TABLE IF NOT EXISTS builder_applications (
         project TEXT NOT NULL REFERENCES projects(id), state TEXT NOT NULL REFERENCES states(id),
         proposal TEXT NOT NULL, receipt TEXT NOT NULL, completed INTEGER NOT NULL,
@@ -1021,7 +1030,9 @@ export class Workspace {
   private integration(project: string, id: string): IntegrationRecord {
     const row = this.db.prepare('SELECT report FROM integrations WHERE project=? AND id=?').get(project, id);
     if (!row) throw new InputError('Integration not found', 404);
-    return JSON.parse(String(row.report));
+    const report: IntegrationRecord = JSON.parse(String(row.report));
+    if (report?.id !== id) throw new InputError('Integration report identity is inconsistent', 409);
+    return report;
   }
 
   private update(project: string, report: IntegrationRecord) {
@@ -1138,12 +1149,12 @@ export class Workspace {
       if(cached)return {report:String(cached.report),reused:true};
       const count=this.db.prepare('SELECT count(*) n FROM forecasts WHERE project=? AND created>?').get(project,Date.now()-3_600_000);
       if(Number(count?.n)>=12)throw new InputError('This project reached its twelve new forecasts per hour',429);
-      const result = await this.buildPreview(project, stable, states, undefined, {}, { authorize, forecastKey: key });
+      const result = await this.buildPreview(project, stable, states, authorize, undefined, {}, key);
       return {report:result.id,reused:false};
     });
   }
 
-  async preview(project: string, ids: string[], selected: Record<string, string[]> = {}) {
+  async preview(project: string, ids: string[], selected: Record<string, string[]> = {}, authorize?: () => void) {
     this.requireProject(project);
     return this.mutation(project, async () => {
       const stable = await this.head(this.repo(project), 'main');
@@ -1151,13 +1162,14 @@ export class Workspace {
       const states = await Promise.all(ids.map(async id => ({
         id, head: await this.revision(project, id), paths: selected[id],
       })));
-      return this.buildPreview(project, stable, states);
+      return this.buildPreview(project, stable, states, authorize);
     });
   }
 
-  private async buildPreview(project: string, stable: string, states: Integration['states'], previous?: IntegrationRecord,
-    resolutions: Record<string, ConflictResolution[]> = {}, forecast?: { authorize: () => void; forecastKey: string }) {
+  private async buildPreview(project: string, stable: string, states: Integration['states'], authorize?: () => void,
+    previous?: IntegrationRecord, resolutions: Record<string, ConflictResolution[]> = {}, forecastKey?: string) {
     const repo = this.repo(project);
+    await checkCandidateCapacity(repo,this.capacity);
     const report: IntegrationRecord = { id: randomUUID(), createdAt: new Date().toISOString(), stable, states, candidate: null, conflicts: [],
       impact: null, tests: 'unavailable', approved: false, notes: previous?.notes ?? [],
       previousReport: previous?.id, resolutions };
@@ -1198,17 +1210,21 @@ export class Workspace {
       }
     } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
 
-    forecast?.authorize();
     const ref = 'refs/dualstate/integrations/' + report.id;
-    if (report.candidate) await git(repo, 'update-ref', ref, report.candidate, '');
+    if (report.candidate) {
+      // The merge may have materialized additional loose objects since preflight.
+      await checkCandidateCapacity(repo,this.capacity);
+      authorize?.();
+      await git(repo, 'update-ref', ref, report.candidate, '');
+    }
     try {
       // Membership can change while Git is pinning the candidate.
-      forecast?.authorize();
+      authorize?.();
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.prepare('INSERT INTO integrations VALUES (?,?,?)').run(report.id, project, JSON.stringify(report));
-        if (forecast) {
-          this.db.prepare('INSERT INTO forecasts VALUES (?,?,?,?)').run(project, forecast.forecastKey, report.id, Date.now());
+        if (forecastKey) {
+          this.db.prepare('INSERT INTO forecasts VALUES (?,?,?,?)').run(project, forecastKey, report.id, Date.now());
         }
         this.db.exec('COMMIT');
       } catch (error) {
@@ -1232,6 +1248,17 @@ export class Workspace {
       });
   }
 
+  private async verifyCandidatePin(project: string, report: Integration) {
+    if (!report.candidate) return;
+    const pins = await candidatePins(this.repo(project),[report.id]).catch(() => undefined);
+    if (pins?.get(report.id) !== report.candidate) throw new InputError('Candidate pin is missing or inconsistent with the report', 409);
+  }
+
+  candidateStorage(project: string) {
+    this.requireProject(project);
+    return measureCandidateCapacity(this.repo(project), this.capacity);
+  }
+
   async checkCandidate(project: string, id: string) {
     const report = this.integration(project, id);
     if (!report.candidate || report.approved || report.conflicts.length || !report.impact) {
@@ -1240,6 +1267,7 @@ export class Workspace {
     const repo = this.repo(project);
     if (await this.head(repo, 'main') !== report.stable) throw new InputError('Stable advanced. Create a fresh preview.', 409);
     await this.requireCurrentInputs(project, report);
+    await this.verifyCandidatePin(project, report);
     return report.candidate;
   }
 
@@ -1281,6 +1309,7 @@ export class Workspace {
 
   async passport(project: string, id: string): Promise<Omit<IntegrationPassport, 'checks'>> {
     const original = this.integration(project, id);
+    await this.verifyCandidatePin(project, original);
     const repo = this.repo(project);
     const entry = 'index.html';
     const [heads, files] = await Promise.all([
@@ -1295,8 +1324,7 @@ export class Workspace {
     const current = refs.get('refs/heads/main');
     if (!current) throw new InputError('Stable Git revision is unavailable', 409);
     const regular = files.filter(file => ['100644', '100755'].includes(file.mode));
-    const manifest = regular.find(file => file.path === 'package.json' && file.size <= 64 * 1024);
-    const text = manifest && await git(repo, 'cat-file', 'blob', manifest.oid);
+    const runtime = original.candidate ? await previewRuntime(repo, original.candidate, files) : null;
     const report = this.integration(project, id);
     const inputs = report.states.map(state => ({ state: state.id, revision: state.head,
       currentRevision: refs.get('refs/heads/' + branch(state.id)) ?? null, archived: this.archived(state.id),
@@ -1312,11 +1340,13 @@ export class Workspace {
       version: 1, project, report: id, pathIntents: report.pathIntents ?? [], previousReport: report.previousReport ?? null, createdAt: report.createdAt ?? null,
       observedAt: new Date().toISOString(), stable: { base: report.stable, current }, inputs,
       freshness: report.approved ? 'integrated' : stale ? 'stale' : 'current',
-      merge: { status: candidate ? 'candidate' : 'conflict', revision: candidate, conflicts: report.conflicts,
+      merge: { status: report.expiredCandidate ? 'expired' : candidate ? 'candidate' : 'conflict',
+        revision: candidate ?? report.expiredCandidate?.revision ?? null,
+        ...(report.expiredCandidate && {expiredAt:report.expiredCandidate.at}), conflicts: report.conflicts,
         stoppedAt: report.conflictedState ?? null },
       changedFiles: impact?.changed ?? null, analysis,
       preview: { entry, staticHtml: !candidate ? 'no_candidate' : html ? 'entry_detected' : 'unavailable',
-        runtime: candidate ? previewRuntime(candidate, text, regular.some(file => file.path === 'package-lock.json')) : null },
+        runtime },
       reviews: report.reviews ?? [],
       approval: { approved: report.approved, decision: report.approval ?? null, checkEvidence: report.approved ? report.approvalChecks ?? null : null, peerReview: report.approved ? report.approvalReview : undefined },
       publication: report.publication ?? null,
@@ -1328,9 +1358,7 @@ export class Workspace {
     const report = this.integration(project, id);
     if (report.candidate !== revision) throw new InputError('Candidate revision does not match the lease', 409);
     const repo = this.repo(project);
-    if (await this.head(repo, 'refs/dualstate/integrations/' + id) !== revision) {
-      throw new InputError('Candidate is no longer available', 409);
-    }
+    await this.verifyCandidatePin(project, report);
     return this.boundedCheckArchive(repo, revision);
   }
 
@@ -1369,7 +1397,11 @@ export class Workspace {
     }
     else {
       const report=this.integration(project,target.report);
-      if(!target.input) revision=report.candidate;
+      if (!target.input) {
+        if (report.expiredCandidate) throw new InputError('Candidate preview expired', 410);
+        await this.verifyCandidatePin(project, report);
+        revision = report.candidate;
+      }
       else if(target.input==='stable') revision=report.stable;
       else {
         const input=report.states.find(state=>state.id===target.input);
@@ -1404,7 +1436,12 @@ export class Workspace {
     const files = (await tree(repo, revision)).filter(file => ['100644', '100755'].includes(file.mode));
     const manifest = files.find(file => file.path === 'package.json' && file.size <= 64 * 1024);
     const text = manifest && await git(repo, 'cat-file', 'blob', manifest.oid);
-    return repositoryProfile(revision, files.map(file => file.path), text);
+    const manifests = files.filter(file => file.path.endsWith('/package.json') && !file.path.split('/').includes('node_modules'));
+    const selected = manifests.slice(0,16);
+    const readable = selected.filter(file => file.size <= 64 * 1024);
+    const blobs = readable.length ? await readBlobs(repo,[...new Set(readable.map(file => file.oid))], 16 * 64 * 1024) : new Map<string,Buffer>();
+    return repositoryProfile(revision, files.map(file => file.path), text,
+      selected.map(file => ({path:file.path,text:blobs.get(file.oid)?.toString('utf8')})), manifests.length - selected.length);
   }
 
   async previewLocation(project:string,target:PreviewRef,revision:string,location:{path:string;line:number;oid:string;tag:string}) {
@@ -1426,10 +1463,8 @@ export class Workspace {
   async applicationRuntime(project: string, target: PreviewRef, expectedRevision: string) {
     const revision = await this.previewRevision(project, target, expectedRevision);
     const repo = this.repo(project);
-    const files = (await tree(repo, revision, ['package.json', 'package-lock.json'])).filter(file => ['100644', '100755'].includes(file.mode));
-    const manifest = files.find(file => file.path === 'package.json');
-    const text = manifest && manifest.size <= 64 * 1024 ? await git(repo, 'cat-file', 'blob', manifest.oid) : undefined;
-    return previewRuntime(revision, text, files.some(file => file.path === 'package-lock.json'));
+    const files = await tree(repo, revision, ['package.json', 'package-lock.json']);
+    return previewRuntime(repo, revision, files);
   }
 
   async applicationPreview(project: string, target: PreviewRef, entry: string, expectedRevision?: string) {
@@ -1464,6 +1499,7 @@ export class Workspace {
     sourcePath(path);
     const report = this.integration(project, id);
     if (!report.candidate) throw new InputError('Build a clean candidate before reviewing its patch', 409);
+    await this.verifyCandidatePin(project, report);
     try {
       const diff = await git(this.repo(project), 'diff', '--no-ext-diff', '--no-textconv',
         report.stable, report.candidate, '--', path);
@@ -1477,7 +1513,7 @@ export class Workspace {
     }
   }
 
-  async resolveIntegration(project: string, id: string, edits: ConflictResolution[]) {
+  async resolveIntegration(project: string, id: string, edits: ConflictResolution[], authorize?: () => void) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (!report.conflictedState) throw new InputError('Build a conflicted integration preview first', 409);
@@ -1491,7 +1527,7 @@ export class Workspace {
           throw new InputError('A selected state has changed. Create a fresh preview.', 409);
         }
       }
-      return this.buildPreview(project, report.stable, report.states, report,
+      return this.buildPreview(project, report.stable, report.states, authorize, report,
         { ...report.resolutions, [report.conflictedState]: edits });
     });
   }
@@ -1517,6 +1553,7 @@ export class Workspace {
           await this.head(this.repo(project), 'main') !== report.stable) {
         throw new InputError('Review the current clean integration candidate', 409);
       }
+      await this.verifyCandidatePin(project, report);
       await this.requireCurrentInputs(project, report);
       authorize();
       const current = this.integration(project, id);
@@ -1684,15 +1721,31 @@ export class Workspace {
     });
   }
 
+  approvedArtifact(project: string, report: string, artifact: string) {
+    const row = this.db.prepare(`SELECT revision,sha,data FROM approved_check_artifacts
+      WHERE project=? AND report=? AND artifact=?`).get(project, report, artifact);
+    if (!row) return;
+    const record = this.integration(project, report);
+    if (!record.approved) return;
+    const run = record.approvalChecks?.run;
+    const data = String(row.data);
+    if (run?.id !== artifact || record.approval?.revision !== row.revision || run.revision !== row.revision ||
+        run.evidence?.artifact?.sha256 !== row.sha || createHash('sha256').update(data).digest('hex') !== row.sha)
+      throw new InputError('Approved evidence integrity failed', 409);
+    return {sha: String(row.sha), data};
+  }
+
   async approve(project: string, id: string, candidate: string, actor: IntegrationApproval['actor'],
     verifyApproval?: (report: Integration) => ApprovalCheckEvidence,
     verifyReview?: (report: Integration) => { policy: RequiredPeerPolicy; review: IntegrationReview } | undefined,
-    intentPolicy?: () => ActiveIntentPolicy | undefined) {
+    intentPolicy?: () => ActiveIntentPolicy | undefined,
+    readArtifact?: (artifact: string) => {sha: string; data: string}) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
         throw new InputError('Only the reviewed candidate with passing supported static checks can be approved', 409);
       }
+      await this.verifyCandidatePin(project, report);
       if (report.approved) return publicIntegration(report);
       if (report.pathIntents?.some(intent => intent.status !== 'preserved' || intent.revision !== candidate)) {
         throw new InputError('The candidate changes a file required to remain unchanged. Review it and build a new candidate.', 409);
@@ -1718,7 +1771,26 @@ export class Workspace {
         latest.approvalChecks = checkEvidence;
         latest.approvalIntents = intents;
         latest.approvalIntent = { actor, at: new Date().toISOString(), revision: candidate, peerPolicy: peer?.policy };
-        this.update(project, latest);
+        const ref = checkEvidence?.run?.evidence?.artifact;
+        const archive = ref && readArtifact?.(ref.id);
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          this.db.prepare('DELETE FROM approved_check_artifacts WHERE project=? AND report=?').run(project,id);
+          if (archive && ref) {
+            const document = JSON.parse(archive.data);
+            if (archive.sha !== ref.sha256 || document.check !== ref.id || document.revision !== candidate ||
+                document.profile !== checkEvidence?.run?.profile || document.archiveSha256 !== checkEvidence?.run?.evidence?.archiveSha256)
+              throw new InputError('Check evidence does not match approval', 409);
+            const bytes = Buffer.byteLength(archive.data);
+            const used = this.db.prepare('SELECT coalesce(sum(bytes),0) AS bytes FROM approved_check_artifacts WHERE project=?').get(project);
+            if (Number(used?.bytes) + bytes > 64 * 1024 * 1024)
+              throw new InputError('Protected project check evidence exceeds 64 MiB', 507);
+            this.db.prepare('INSERT INTO approved_check_artifacts VALUES(?,?,?,?,?,?,?)')
+              .run(project,id,ref.id,candidate,archive.sha,archive.data,bytes);
+          }
+          this.update(project, latest);
+          this.db.exec('COMMIT');
+        } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
         if (stable !== candidate) await git(repo, 'update-ref', 'refs/heads/main', candidate, stable);
       }
       const latest = this.integration(project, id);

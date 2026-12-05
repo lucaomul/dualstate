@@ -77,3 +77,53 @@ Before exposing a restored backup, reconcile memberships and rotate credentials 
 Restore stages the copy under a private sibling directory on the destination filesystem. The destination appears only after integrity checks, worktree relocation, lease retirement, heartbeat reset and writer disarm. Restore commands sharing a parent directory serialize. A forced process termination can leave a private `.dualstate-restore-*` staging directory. Confirm all restore commands have stopped before removing abandoned staging data. Keep the parent directory under operator control.
 
 Scrape `GET /api/operations` with an administrator credential over the private management route. `writer` reports epoch mode and credential binding. `workspaceEvents` reports subscriber count, replay lag in sequence positions, resets, suppressed duplicates and delivery failures. `runnerQueue` reports oldest queued age, expired leases, retained retry counts, infrastructure errors and archive concurrency. `liveSandbox` reports active sessions, capacity denials, broker connection failures and cleanup failures. Stream and live-sandbox counters reset on writer restart. Public `/api/health` and `/api/ready` return only status.
+
+### Inspect and reclaim orphaned candidate refs
+
+On the offline data root, run `node apps/api/dist/candidate-cli.js inspect <data-root> <project-id>`. Each page covers up to 100 integration refs in refname order. Pass the returned `next` UUID as the fourth argument to continue (pagination uses Git's `for-each-ref --start-after`). A mismatch between an existing report ID and its pinned SHA requires investigation. The scan preserves refs for existing reports, stable, and commits referenced by other candidate reports.
+
+Use `prune` in place of `inspect` to remove catalogless candidate refs with the same checks and an exact old-OID comparison. Each call obtains the workspace maintenance lock. A stopped pass can resume from the beginning. This command handles interrupted candidate creation. It leaves object packing and the retention policy for recorded, superseded candidates to separate maintenance.
+
+To expire a recorded candidate whose stable base or input head has advanced, or whose input was archived, stop the API and run
+`node apps/api/dist/candidate-cli.js expire <data-root> <project-id> <report-id> <expected-commit> <created-before-UTC>`.
+Supply the exclusive creation-time cutoff as an ISO timestamp. The operator chooses
+the cutoff. Candidates with fully current inputs and base, stable or approved revisions, approval
+intents, publications, notes, reviews, matching references in other reports or
+active checks/Pip jobs are protected. A legacy report without a verifiable creation
+time requires manual inspection.
+
+The command records the original revision and expiration time before deleting the
+exact pin. Rerun the same command after interruption. The inspector labels a
+remaining pin with a matching receipt `pending_expiration`. Git object reclamation
+remains subject to normal Git reachability and garbage collection. Authorized
+readers can use `review-queue?view=expired` to find retained reports. Their
+Passports retain historical analysis and merge revision. Candidate preview returns
+410, while frozen input previews remain available within their existing retention.
+
+Backup creation and staged restore check each cataloged candidate against its direct
+Git commit ref in pages of 64. An interrupted expiration may have either the exact old
+pin or a completed deletion. A mismatched live candidate blocks backup or restore
+even when all referenced Git objects are individually valid and file digests match.
+
+### Candidate creation under storage pressure
+
+Each project can retain up to 1,024 candidate refs by default. The project Git
+object store has a default candidate admission threshold of 1 GiB. Operators can
+override these limits with `DUALSTATE_CANDIDATE_PIN_LIMIT` (1–100,000) and
+`DUALSTATE_CANDIDATE_OBJECT_KIB` (positive integer KiB). These are local storage
+controls, independent of subscription entitlements.
+
+Creating an integration or uncached forecast checks capacity under the project
+writer lock before merge work and before pinning the resulting commit. All
+integration refs count, including orphan pins. Git's loose object, pack and
+garbage sizes count toward the byte threshold, including objects shared with
+states and stable. HTTP 507 identifies the exhausted resource. Existing reports,
+approvals and evidence remain readable. Expiring an eligible candidate releases
+a ref slot. Physical space is reclaimed through normal Git maintenance when
+objects are unreachable. A merge that crosses the threshold can leave unpinned
+objects for that maintenance.
+
+A current project maintainer can inspect `GET /api/projects/:project/integrations/capacity`.
+It returns the configured limits, the bounded ref count, loose/packed/garbage sizes in
+KiB and a point-in-time `canAdmit` value. A truncated ref count means the project
+already has more refs than the configured maximum. Candidate creation always measures again.

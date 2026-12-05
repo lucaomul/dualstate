@@ -34,6 +34,8 @@ export interface RepositoryProfile {
   manifest: 'parsed' | 'missing' | 'unreadable';
   signals: { kind: 'entry' | 'route' | 'test' | 'configuration'; path: string }[];
   signalsOmitted: number;
+  packages?: {path:string; status:'parsed'|'unreadable'}[];
+  packagesOmitted?: number;
 }
 export interface SourceFile { path: string; content: string; revision: string }
 export interface Impact {
@@ -70,6 +72,7 @@ export interface PathIntent {
 }
 
 export interface Integration {
+  expiredCandidate?: { revision: string; at: string };
   testIntents?: TestIntent[];
   testIntentVersion?: number;
   testIntentAudit?: { version: number; actor: IntegrationApproval['actor']; at: string; count: number }[];
@@ -109,7 +112,7 @@ export interface IntegrationPassport {
   stable: { base: string; current: string };
   inputs: { state: string; revision: string; currentRevision: string | null; archived: boolean; selectedPaths: string[] | null }[];
   freshness: 'current' | 'stale' | 'integrated';
-  merge: { status: 'candidate' | 'conflict'; revision: string | null; conflicts: string[]; stoppedAt: string | null };
+  merge: { status: 'candidate' | 'conflict' | 'expired'; expiredAt?: string; revision: string | null; conflicts: string[]; stoppedAt: string | null };
   changedFiles: string[] | null;
   analysis: Pick<Impact, 'diagnostics' | 'symbols' | 'removedExports' | 'affected' | 'tests' | 'unsupported'> | null;
   checks: CandidateCheckStatus & { availability: 'no_candidate' | 'unavailable' | 'not_requested' | 'recorded' };
@@ -231,7 +234,7 @@ export interface SharedDocument {
 
 export type PreviewRuntimeAvailability = { revision: string; reactRendererConfigured?:boolean;canRenderReact?:boolean;liveBrowser?:boolean; liveStartsPerDay?:number; canRemoveSavedRender?:boolean; savedRenderExpires?:number|null } & (
   | { runtime: 'vite'; status: 'worker_unavailable'; framework: string; lockfile: boolean }
-  | { runtime: null; status: 'unsupported' }
+  | { runtime: null; status: 'unsupported'; manifestDiagnostic?: 'missing' | 'not_regular' | 'too_large' | 'invalid' | 'vite_not_declared' }
 );
 export interface ApplicationPreview {
   revision: string;

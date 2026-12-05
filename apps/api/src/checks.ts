@@ -168,7 +168,12 @@ export class CandidateChecks {
     try {
       const existing = this.find(project, report, profile);
       if (existing && existing.revision !== revision) throw new InputError('Candidate revision changed', 409);
-      if (existing && (existing.status === 'queued' || existing.status === 'running' || (!rerun && existing.status === 'passed'))) {
+      const reference = existing?.status === 'passed' ? publicCheck(existing).evidence?.artifact : undefined;
+      const evidenceRetained = !reference || this.db.prepare(
+        'SELECT 1 FROM check_artifacts WHERE id=? AND project=? AND report=? AND expires>?'
+      ).get(reference.id, project, report, this.now());
+      if (existing && (existing.status === 'queued' || existing.status === 'running' ||
+          (!rerun && existing.status === 'passed' && evidenceRetained))) {
         this.recordDispatch(scheduledJob, existing.id);
         this.db.exec('COMMIT');
         return publicCheck(existing);

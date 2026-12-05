@@ -37,7 +37,7 @@ interface Options {
   workspace: Workspace;
   analysis: AnalysisQueue;
   checks: CandidateChecks;
-  taskChanged: (actor: string) => void;
+  taskChanged: (actor: string, effect?: string) => void;
   checkDispatched: (project: string, report: string, revision: string) => void;
   snapshot: (project: string, actor: string) => Promise<PipSnapshot>;
   requireRole: (req: FastifyRequest, project: string, role: 'reader' | 'contributor') => void;
@@ -101,6 +101,7 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
       jobs.clean();
       cleanup = Date.now() + 3600_000;
     }
+    jobs.deliverEvents(allowed, (project, actor, kind) => store.allowsTaskEvent(project,actor,kind), o.taskChanged);
     await store.collect(async (project) => (await o.snapshot(project, '')).findings);
     await jobs.tick(allowed, async (job, signal, check) => {
       if (job.report) {
@@ -152,7 +153,7 @@ export function companionRoutes(api: FastifyInstance, o: Options) {
           ' unsupported paths',
         diagnostics: report.diagnostics.slice(0, 20),
       };
-    }, o.taskChanged);
+    });
   }
   const timer = setInterval(() => {
     if (!processing)

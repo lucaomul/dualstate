@@ -80,3 +80,19 @@ All three scheduling routes accept an optional `team` ID. That scope requires a 
 `GET/PUT …/pip/notifications` reads or replaces the caller's private per-project `{version, enabledKinds}`. Updates use compare-and-swap; duplicate/unknown kinds are rejected. Muted results remain in task history and become inbox-eligible if re-enabled within retention. Quiet hours and snooze continue to take precedence. These preferences stop notifications, not execution. Account export includes bounded preference records and local erasure removes them. Histories retain at most 100 transitions per task, with existing 30-day terminal-task cleanup; active work sorts first in the latest-50 list.
 
 The reference companion provides a scope selector, result preferences, task history, explicit retries and remaining-series controls. External push/email delivery, distributed scheduling and unattended paid AI repairs remain open. No task can approve, publish, mutate source or access provider credentials.
+
+### Scheduled task notifications
+
+Completing or failing a task records a pending in-app event in the same SQLite update.
+The worker checks the original project/team grant, expiry, enabled task kinds and quiet
+hours before publishing an actor-scoped invalidation to the workspace event stream.
+A retry uses the same event-store effect ID. Muted or quiet events are reconsidered
+within a minute, subject to grant expiry. Transport failures retry after 1, 2, 4 and
+8 seconds, with a five-attempt limit. Explicit task retry resets the prior event state.
+
+The private task list and paged metadata export include `eventStatus` (pending, held,
+retrying, published, suppressed or failed), `eventAttempts`, `nextEventAt` and
+`eventUpdatedAt`. Published means the workspace event store accepted the invalidation.
+The existing `notifiedAt` and `acknowledgedAt` track briefing availability and
+acknowledgment separately. Older terminal jobs have no event receipt. Receipt retention
+and account erasure follow their parent job. External push and email remain open.

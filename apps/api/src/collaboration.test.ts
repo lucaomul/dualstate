@@ -15,9 +15,9 @@ it('merges concurrent text, persists edits across restart and restricts writes a
   const a = new Y.Doc();
   const b = new Y.Doc();
   const restored = new Y.Doc();
-  const call = (method: 'GET' | 'POST' | 'PUT', url: string, token: string, payload?: object) =>
+  const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, token: string, payload?: object) =>
     api.inject({ method, url: '/api' + url, headers: { authorization: 'Bearer ' + token }, payload });
-  async function expectStatus(method: 'GET' | 'POST' | 'PUT', url: string, token: string, status: number, payload?: object) {
+  async function expectStatus(method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, token: string, status: number, payload?: object) {
     const response = await call(method, url, token, payload);
     expect(response.statusCode, response.body).toBe(status);
     return response;
@@ -44,6 +44,27 @@ it('merges concurrent text, persists edits across restart and restricts writes a
     const online = (await expectStatus('GET', p + '/collaboration/people', editor, 200)).json<WorkspacePresence[]>();
     expect(online).toContainEqual(expect.objectContaining({ client, actor: expect.objectContaining({ name: 'Rory' }) }));
 
+    const visibility = '/account/presence-visibility';
+    const roster = p + '/collaboration/people';
+    const disconnect = p + '/collaboration/presence?client=' + client;
+    await expectStatus('DELETE', disconnect, editor, 204);
+    expect((await expectStatus('GET', roster, editor, 200)).json()).toHaveLength(1);
+    await expectStatus('DELETE', disconnect, reader, 204);
+    expect((await expectStatus('GET', roster, editor, 200)).json()).toEqual([]);
+    await expectStatus('PUT', visibility, editor, 400, { mode: 'hidden', actor: 'someone-else' });
+    await expectStatus('PUT', visibility, editor, 200, { mode: 'online' });
+    await expectStatus('PUT', room, editor, 200, { ...file, known: opened.version, client });
+    expect((await expectStatus('GET', room + '?path=example.ts', reader, 200)).json().people).toEqual([]);
+    expect((await expectStatus('GET', roster, reader, 200)).json()).toEqual([
+      { client, actor: expect.objectContaining({ name: 'Cam' }) },
+    ]);
+    await expectStatus('PUT', visibility, editor, 200, { mode: 'hidden' });
+    expect((await expectStatus('GET', roster, reader, 200)).json()).toEqual([]);
+    await expectStatus('PUT', p + '/collaboration/presence', editor, 204, { client, state: state.id, path: file.path });
+    expect((await expectStatus('GET', roster, reader, 200)).json()).toEqual([]);
+    expect((await expectStatus('GET', '/account/export', editor, 200)).json().presenceVisibility).toBe('hidden');
+    expect((await expectStatus('GET', visibility, reader, 200)).json().mode).toBe('workspace');
+
     const initial = Buffer.from(opened.update!, 'base64');
     for (const doc of [a, b]) Y.applyUpdate(doc, initial);
     const base = Y.encodeStateVector(a);
@@ -60,6 +81,12 @@ it('merges concurrent text, persists edits across restart and restricts writes a
     await api.close();
     api = await createApi({ root, token: admin });
     const persisted = (await expectStatus('GET', room + '?path=example.ts', reader, 200)).json<SharedDocument>();
+    expect((await expectStatus('GET', visibility, editor, 200)).json()).toEqual({ mode: 'hidden' });
+    await expectStatus('PUT', room, editor, 200, { ...file, known: persisted.version, client });
+    expect((await expectStatus('GET', roster, reader, 200)).json()).toEqual([]);
+    await expectStatus('PUT', visibility, editor, 200, { mode: 'workspace' });
+    await expectStatus('PUT', room, editor, 200, { ...file, known: persisted.version, client });
+    expect((await expectStatus('GET', room + '?path=example.ts', reader, 200)).json().people).toHaveLength(1);
     expect(persisted.version).toBe(merged.version);
     expect(persisted.sharedChanges).toBe(true);
     Y.applyUpdate(restored, Buffer.from(persisted.update!, 'base64'));

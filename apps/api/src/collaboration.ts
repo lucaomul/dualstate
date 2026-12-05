@@ -5,6 +5,7 @@ import { InputError } from './git.ts';
 
 interface RoomKey { project: string; state: string; path: string }
 interface Room { version: number; snapshot: Uint8Array; text: string; published: string }
+export type PresenceVisibility = 'workspace' | 'online' | 'hidden';
 type PresenceEntry = WorkspacePresence & { until: number };
 const maxSnapshot = 768 * 1024;
 const maxSource = 256 * 1024;
@@ -18,17 +19,22 @@ function checkSource(text: string) {
 export class Collaboration {
   private db: DatabaseSync;
   private now: () => number;
+  private eligible?: (project: string, actor: string) => boolean;
   private active = new Map<string, Map<string, PresenceEntry>>();
   private publishing = new Set<string>();
 
-  constructor(file: string, now = Date.now) {
+  constructor(file: string, now = Date.now, eligible?: (project: string, actor: string) => boolean) {
     this.now = now;
+    this.eligible = eligible;
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS shared_documents (
         project TEXT NOT NULL, state TEXT NOT NULL, path TEXT NOT NULL, version INTEGER NOT NULL,
         snapshot BLOB NOT NULL, text TEXT NOT NULL, published TEXT NOT NULL,
         PRIMARY KEY(project, state, path)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS presence_privacy (
+        actor TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('online','hidden'))
       ) STRICT`);
   }
 
@@ -123,13 +129,34 @@ export class Collaboration {
     } finally { this.publishing.delete(lockKey); }
   }
 
-  people(project: string): WorkspacePresence[] {
+  visibility(actor: string): PresenceVisibility {
+    const row = this.db.prepare('SELECT mode FROM presence_privacy WHERE actor=?').get(actor);
+    return row ? row.mode as PresenceVisibility : 'workspace';
+  }
+
+  setVisibility(actor: string, mode: PresenceVisibility) {
+    if (mode === 'workspace') this.db.prepare('DELETE FROM presence_privacy WHERE actor=?').run(actor);
+    else this.db.prepare('INSERT INTO presence_privacy VALUES (?,?) ON CONFLICT(actor) DO UPDATE SET mode=excluded.mode').run(actor, mode);
+    this.removePresence(actor);
+  }
+
+  disconnect(project: string, actor: string, client: string) {
+    const entries = this.active.get(project);
+    entries?.delete(actor + ':' + client);
+    if (!entries?.size) this.active.delete(project);
+  }
+
+  private expire() {
     const time = this.now();
     for (const [id, entries] of this.active) {
       for (const [client, entry] of entries) if (entry.until <= time) entries.delete(client);
       if (!entries.size) this.active.delete(id);
     }
-    return [...this.active.get(project)?.values() ?? []].map(({ client, actor, state, path, cursor }) => ({ client, actor, state, path, cursor }));
+  }
+
+  people(project: string): WorkspacePresence[] {
+    this.expire();
+    return [...this.active.get(project)?.values() ?? []].filter(entry => this.eligible?.(project, entry.actor.id) ?? true).map(({ client, actor, state, path, cursor }) => ({ client, actor, state, path, cursor }));
   }
 
   removePresence(actor: string, project?: string) {
@@ -141,7 +168,10 @@ export class Collaboration {
   }
 
   heartbeat(project: string, presence: WorkspacePresence) {
-    this.people(project);
+    const mode = this.visibility(presence.actor.id);
+    if (mode === 'hidden') return;
+    if (mode === 'online') presence = { client: presence.client, actor: presence.actor };
+    this.expire();
     const entries = this.active.get(project) ?? new Map<string, PresenceEntry>();
     const key = presence.actor.id + ':' + presence.client;
     if (!entries.has(key) && entries.size >= 96) throw new InputError('Project presence limit reached', 429);

@@ -81,7 +81,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Git and manifest evidence and binding exist. Expand framework conventions and cross-project workflows."
+      "note": "Exact-revision discovery inspects root and up to 16 nested Node manifests and attributes SvelteKit, Next.js and Astro route signals to their package. Unreadable/omitted manifests are reported. Broader framework evidence and cross-project workflows remain open."
     },
     {
       "package": "Git-backed state creation, version-checked edits, history, archive and comparison",
@@ -110,7 +110,7 @@
         "Browser verified",
         "Larger-runner validation pending"
       ],
-      "note": "Historical React, Vue 3 and Svelte 5 isolated evidence exists; Vue supports template HMR/source inspection. Current unified combined workflows are PENDING \u2014 ENVIRONMENT BLOCKED \u2014 REQUIRES LARGER RUNNER. More profiles remain open."
+      "note": "Root Vite manifest diagnostics distinguish missing, nonregular, oversized, invalid and unsupported manifests. Late SSR output is discarded when a live state advances, while explicit historical checkpoints still render. Additional execution profiles and the larger-runner interactive workflow remain open. Interactive starts and syncs revalidate the target after broker completion and close ambiguous worker sessions."
     },
     {
       "package": "Team preview gallery, context-linked messages and review threads",
@@ -129,7 +129,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Two serving edges share one Git writer. Credential-bound epochs, restore and boot replay checkpoints, idempotent runner invalidations and live revocation are verified. Cross-host storage and routing fencing, distributed workers and external notification delivery remain open."
+      "note": "Project rosters and editor heartbeats honor durable opt-down presence modes and actor-scoped disconnect. Pip now commits terminal in-app invalidations with jobs and publishes them through the existing deduplicating event store under current authorization and preferences. External channel delivery and cross-host validation remain open."
     },
     {
       "package": "State Radar, Future State candidate and deterministic Git conflicts",
@@ -174,7 +174,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Saved previews expire. Approved Node and Vitest profiles retain bounded, digest-verified per-test artifacts with Passport references and project-scoped retrieval. Broader artifact replay and candidate cleanup remain open."
+      "note": "Approved structured checks survive transient expiry. Maintainers can archive bounded sanitized approved React renders and replay them by exact report and revision. Offline maintenance reclaims catalogless pins and explicitly expires superseded unprotected candidates, preserving receipts, report history and frozen inputs. Backup and restore verify Git/catalog agreement. Project pin and physical Git object limits now gate new candidate admission. A maintainer can inspect measured pressure and retry after eligible cleanup. Long-term replay of interactive multi-framework runtime artifacts remains open."
     },
     {
       "package": "Pip private and project memory, briefings, source-linked evidence and preferences",
@@ -192,7 +192,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Membership-filtered team memory and optional local browser voice are implemented. Durable analysis and revision-pinned candidate dispatch exist. Revision-pinned review summaries, pause/resume, bounded retries and quiet-hour inbox delivery are verified. Bounded recurrence controls, trusted task catalog, team/project grants, execution history, explicit retries and durable private inbox preferences are implemented. External delivery and distributed scheduling remain open."
+      "note": "Existing team memory, supervised tasks, recurrence and narration remain available. The private in-app invalidation outbox rechecks original grants, preferences and quiet hours, retries with bounded backoff and exposes delivery status. External opt-in push/email adapters and distributed scheduling remain open."
     },
     {
       "package": "Vercel authorization and deployment-status integration",
@@ -218,7 +218,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Existing per-user budgets, runner leases and health routes. Staged restore publishes only validated data and retires old runner leases and heartbeats. Administrator diagnostics report replay, worker and sandbox pressure. Broader metering and staging monitoring and restore drills remain open."
+      "note": "Existing writer fence and isolated-worker recovery continue. Staged restore now rejects cataloged candidate pins that disagree with Git even when file digests match. Cross-host failover, broader quota metering and staging recovery exercises remain open."
     },
     {
       "package": "Production staging and Shay integration",
@@ -230,5 +230,5 @@
       "note": "Requires the separate frontend, scoped credentials, workers and a protected disposable repository."
     }
   ],
-  "lastVerifiedImplementation": "3190c3070a2bb3675cec2a52439533b91caf70bb"
+  "lastVerifiedImplementation": "121b86c039c16832037dd8297731a8f3dd7127d0"
 }

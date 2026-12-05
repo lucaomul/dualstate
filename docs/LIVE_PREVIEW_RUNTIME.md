@@ -74,3 +74,16 @@ The isolated smoke script drives the reference UI through an authenticated OpenA
 The live broker reports distinct startup, synchronization, timeout and missing-entry failures. The API maps recognized codes to fixed descriptions. It leaves raw worker errors, stack traces and operator details behind the worker boundary. Bounded warning and error messages from the running application stay visible in the authenticated session at the rendered revision.
 
 **Restart live browser** stops the current session and starts a fresh browser for the selected revision. Like a new start, a restart consumes a start from a configured daily allowance. Use **Reload app** to reload inside the existing browser without a new start.
+
+The revision-scoped application runtime endpoint and Integration Passport expose
+`manifestDiagnostic` when root Vite manifest detection returns `unsupported`.
+Values are `missing`, `not_regular`, `too_large` (over 64 KiB), `invalid`
+(JSON or dependency schema), and `vite_not_declared`. The separate static HTML
+and managed renderer capability fields describe their respective preview paths.
+
+Interactive start and synchronization recheck the selected Git target and current
+access after the broker returns. A late live-state frame returns 409. An explicit
+historical input or checkpoint keeps its frozen revision. A known worker allocation
+is stopped when its initial frame is invalid or a dispatched synchronization leaves
+the applied revision uncertain. A busy broker refusal leaves the session available
+for retry. An action completed after its session was stopped cannot return a frame.
