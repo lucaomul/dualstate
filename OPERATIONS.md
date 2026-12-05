@@ -84,10 +84,10 @@ On the offline data root, run `node apps/api/dist/candidate-cli.js inspect <data
 
 Use `prune` in place of `inspect` to remove catalogless candidate refs with the same checks and an exact old-OID comparison. Each call obtains the workspace maintenance lock. A stopped pass can resume from the beginning. This command handles interrupted candidate creation. It leaves object packing and the retention policy for recorded, superseded candidates to separate maintenance.
 
-To expire a recorded candidate whose stable base has advanced, stop the API and run
+To expire a recorded candidate whose stable base or input head has advanced, or whose input was archived, stop the API and run
 `node apps/api/dist/candidate-cli.js expire <data-root> <project-id> <report-id> <expected-commit> <created-before-UTC>`.
 Supply the exclusive creation-time cutoff as an ISO timestamp. The operator chooses
-the cutoff. Candidates with a current base, stable or approved revisions, approval
+the cutoff. Candidates with fully current inputs and base, stable or approved revisions, approval
 intents, publications, notes, reviews, matching references in other reports or
 active checks/Pip jobs are protected. A legacy report without a verifiable creation
 time requires manual inspection.

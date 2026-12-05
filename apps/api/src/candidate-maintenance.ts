@@ -53,6 +53,7 @@ const revision = z.string().regex(/^[0-9a-f]{40}$/);
 const expiration = z.object({ revision, at: z.iso.datetime() });
 const storedCandidate = z.object({
   id: z.uuid(), stable: revision, candidate: revision.nullable(), approved: z.boolean(),
+  states: z.array(z.object({id:z.uuid(),head:revision})).min(1).max(12),
   createdAt: z.iso.datetime(), expiredCandidate: expiration.optional(),
   approval: z.unknown().optional(), approvalIntent: z.unknown().optional(), publication: z.unknown().optional(),
   notes: z.array(z.unknown()), reviews: z.array(z.unknown()).optional(),
@@ -94,7 +95,19 @@ export async function expireCandidate(root: string, project: string, id: string,
 
       const repo = join(root,project,'git');
       const stable = (await git(repo,'rev-parse','--verify','refs/heads/main')).trim();
-      if (stable === expected || stable === report.stable) throw new Error('Stable or current candidate is protected');
+      if (stable === expected) throw new Error('Stable candidate is protected');
+      if (!prior && stable === report.stable) {
+        const state = db.prepare(`SELECT EXISTS (SELECT 1 FROM state_archives WHERE id=states.id) AS archived
+          FROM states WHERE project=? AND id=?`);
+        let superseded = false;
+        for (const input of report.states) {
+          const recorded = state.get(project,input.id);
+          if (!recorded) throw new Error('Candidate input is missing from this project');
+          const head = (await git(repo,'rev-parse','--verify','refs/heads/state/' + input.id + '^{commit}')).trim();
+          if (recorded.archived || head !== input.head) superseded = true;
+        }
+        if (!superseded) throw new Error('The current candidate is protected');
+      }
       const shared = db.prepare(`SELECT 1 FROM integrations WHERE project=? AND id<>? AND
         (json_extract(report,'$.candidate')=? OR json_extract(report,'$.stable')=? OR
          EXISTS (SELECT 1 FROM json_each(integrations.report,'$.states') s WHERE json_extract(s.value,'$.head')=?)) LIMIT 1`)

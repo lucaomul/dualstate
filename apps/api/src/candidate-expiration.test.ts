@@ -24,12 +24,20 @@ it('expires only superseded unprotected pins, keeps their history and resumes in
       expect(built.statusCode,built.body).toBe(200);
       return built.json();
     };
-    const stale = await candidate('old'), winner = await candidate('winner');
+    const stale = await candidate('old'), winner = await candidate('winner'), changed = await candidate('changed');
     const before = () => new Date().toISOString();
     const expire = () => expireCandidate(root,project.id,stale.id,stale.candidate,before());
     await expect(expire()).rejects.toThrow('in use');
     await api.close();
     await expect(expire()).rejects.toThrow('current candidate');
+    api = await createApi({root});
+    const input = changed.states[0];
+    const moved = await call('PUT',base + '/states/' + input.id + '/file',{
+      path:'changed.ts',content:'export const value = 99;',revision:input.head,
+    });
+    expect(moved.statusCode,moved.body).toBe(200);
+    await api.close();
+    expect((await expireCandidate(root,project.id,changed.id,changed.candidate,before())).expiredCandidate.revision).toBe(changed.candidate);
     api = await createApi({root});
     expect((await call('POST',base + '/integrations/' + winner.id + '/approve',{candidate:winner.candidate})).statusCode).toBe(200);
     await api.close();
@@ -61,7 +69,9 @@ it('expires only superseded unprotected pins, keeps their history and resumes in
     expect((await call('GET',endpoint)).json()).toMatchObject({candidate:null,expiredCandidate:receipt.expiredCandidate});
     expect((await call('GET',endpoint + '/passport')).json()).toMatchObject({merge:{status:'expired',revision:stale.candidate},preview:{runtime:null}});
     expect((await call('GET',endpoint + '/application-preview/runtime?revision=' + stale.candidate)).statusCode).toBe(410);
-    expect((await call('GET',base + '/review-queue?view=expired')).json().items).toMatchObject([{id:stale.id,expiredRevision:stale.candidate}]);
+    const items = (await call('GET',base + '/review-queue?view=expired')).json().items;
+    expect(items).toHaveLength(2);
+    expect(items).toContainEqual(expect.objectContaining({id:stale.id,expiredRevision:stale.candidate}));
     expect((await call('GET',base + '/review-queue')).json().items).toEqual([]);
   } finally { await api.close(); await rm(root,{recursive:true,force:true}); }
 });
