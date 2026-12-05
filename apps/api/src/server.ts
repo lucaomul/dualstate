@@ -963,7 +963,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   }
   companionRoutes(api,{store:companion,timeline,members,workspace,analysis:jobs,checks,snapshot:pipSnapshot,
     requireRole:requireCurrentRole,localToken:options.token,supabase:options.supabase,
-    taskChanged: actor => events.publish({ membership: actor }),
+    taskChanged: (actor, effect) => events.publish({ membership: actor }, effect),
     checkDispatched: (project, report, revision) => {
       events.publish({ project });
       companion.dirty(project);

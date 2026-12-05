@@ -19,7 +19,7 @@ export class CompanionExport {
    if(decoded.collection!==(sourceResults?'source-results':undefined)||decoded.project!==project||decoded.owner!==owner||decoded.expires<=Date.now()||(query.limit!==undefined&&query.limit!==decoded.limit))throw new Error();
    ({after,limit,expires}=decoded);
   }catch{throw new InputError('Invalid or expired export cursor',400);}}
-  const rows=this.db.prepare(`SELECT id,state,revision,due,updated,attempts,status,report,check_id AS checkId,kind,series,occurrence,occurrences,intervalSeconds,notified_at AS notifiedAt,acknowledged_at AS acknowledgedAt${sourceResults?',detail,analysis':''}
+  const rows=this.db.prepare(`SELECT id,state,revision,due,updated,attempts,status,report,check_id AS checkId,kind,series,occurrence,occurrences,intervalSeconds,event_status AS eventStatus,event_attempts AS eventAttempts,event_due AS nextEventAt,event_updated AS eventUpdatedAt,notified_at AS notifiedAt,acknowledged_at AS acknowledgedAt${sourceResults?',detail,analysis':''}
     FROM companion_jobs WHERE project=? AND owner=? AND id>? ORDER BY id COLLATE BINARY LIMIT ?`).all(project,owner,after,limit+1);
   const items=rows.slice(0,limit).map(row=>{
     const {detail,analysis,...metadata}=row;

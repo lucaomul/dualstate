@@ -56,6 +56,10 @@ export interface CompanionJob {
   occurrences?: number;
   intervalSeconds?: number;
   checkId?: string;
+  eventStatus?: 'pending' | 'held' | 'retrying' | 'published' | 'suppressed' | 'failed' | null;
+  eventAttempts?: number;
+  nextEventAt?: number | null;
+  eventUpdatedAt?: number | null;
   notifiedAt?: number;
   acknowledgedAt?: number;
 }

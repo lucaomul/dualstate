@@ -52,6 +52,13 @@ export class CompanionJobs {
     for (const column of ['notified_at', 'acknowledged_at', 'occurrence', 'occurrences', 'intervalSeconds']) {
       if (!columns.some(field => field.name === column)) db.exec('ALTER TABLE companion_jobs ADD COLUMN ' + column + ' INTEGER');
     }
+    for (const [name, definition] of [
+      ['event_status', "TEXT CHECK(event_status IN ('pending','held','retrying','published','suppressed','failed'))"],
+      ['event_attempts', 'INTEGER NOT NULL DEFAULT 0'], ['event_due', 'INTEGER'], ['event_updated', 'INTEGER'],
+    ]) {
+      if (!columns.some(field => field.name === name)) db.exec('ALTER TABLE companion_jobs ADD COLUMN ' + name + ' ' + definition);
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS job_outbox_due ON companion_jobs(event_due) WHERE event_due IS NOT NULL`);
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS companion_request_key ON companion_jobs(project,owner,request_key)');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_occurrence ON companion_jobs(series,occurrence)');
     for (const row of this.db.prepare("SELECT id,attempts,series FROM companion_jobs WHERE status='running'").all())
@@ -68,7 +75,10 @@ export class CompanionJobs {
 
   private change(id: string, status: CompanionJob['status'], detail: string) {
     const now = this.now();
-    const updated=this.db.prepare('UPDATE companion_jobs SET status=?,detail=?,updated=? WHERE id=?').run(status, detail, now, id);
+    const terminal = status === 'complete' || status === 'failed';
+    const updated = this.db.prepare(`UPDATE companion_jobs SET status=?,detail=?,updated=?,
+      event_status=?,event_attempts=0,event_due=?,event_updated=? WHERE id=?`)
+      .run(status, detail, now, terminal ? 'pending' : null, terminal ? now : null, terminal ? now : null, id);
     if (!updated.changes) return;
     this.record(id,status);
   }
@@ -122,7 +132,7 @@ export class CompanionJobs {
   list(project: string, owner: string): CompanionJob[] {
     return this.db
       .prepare(
-        `SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id,kind,notified_at,acknowledged_at,series,occurrence,occurrences,intervalSeconds, json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.team') AS team,json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.expires') AS authorizationExpires, coalesce((SELECT state FROM companion_series_control c WHERE c.series=companion_jobs.series),'active') AS seriesStatus FROM companion_jobs WHERE project=? AND owner=? ORDER BY CASE WHEN status IN ('queued','running','paused') THEN 0 ELSE 1 END,updated DESC,rowid DESC LIMIT 50`,
+        `SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id,kind,event_status AS eventStatus,event_attempts AS eventAttempts,event_due AS nextEventAt,event_updated AS eventUpdatedAt,notified_at,acknowledged_at,series,occurrence,occurrences,intervalSeconds, json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.team') AS team,json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.expires') AS authorizationExpires, coalesce((SELECT state FROM companion_series_control c WHERE c.series=companion_jobs.series),'active') AS seriesStatus FROM companion_jobs WHERE project=? AND owner=? ORDER BY CASE WHEN status IN ('queued','running','paused') THEN 0 ELSE 1 END,updated DESC,rowid DESC LIMIT 50`,
       )
       .all(project, owner)
       .map(
@@ -226,7 +236,7 @@ export class CompanionJobs {
       this.atomic(() => this.change(String(row.id), 'failed', 'Task authorization expired while paused'));
     this.db.exec('DELETE FROM job_history WHERE job NOT IN (SELECT id FROM companion_jobs);DELETE FROM companion_series_control WHERE series NOT IN (SELECT series FROM companion_jobs WHERE series IS NOT NULL)');
   }
-  async tick(allowed: (grant: WatchGrant, project: string) => boolean, execute: Execute, notify?: (actor: string) => void) {
+  async tick(allowed: (grant: WatchGrant, project: string) => boolean, execute: Execute) {
     if (this.running||this.stopped) return;
     const row = this.atomic(() => {
       const next = this.db.prepare(`UPDATE companion_jobs SET attempts=attempts+1
@@ -303,7 +313,43 @@ export class CompanionJobs {
       abort.signal.removeEventListener('abort',onAbort);
       this.running = undefined;
     }
-    const status = this.db.prepare('SELECT status FROM companion_jobs WHERE id=?').get(row.id)?.status;
-    if ((status === 'complete' || status === 'failed') && notify && grant.expires > this.now() && allowed(grant, row.project)) notify(grant.actor);
+  }
+
+  deliverEvents(authorized: (grant: WatchGrant, project: string) => boolean,
+    enabled: (project: string, owner: string, kind: NonNullable<CompanionJob['kind']>) => boolean,
+    publish: (actor: string, effect: string) => void) {
+    const now = this.now();
+    const due = this.db.prepare(`SELECT id FROM companion_jobs WHERE event_due<=?
+      ORDER BY event_due,rowid LIMIT 16`).all(now);
+    for (const { id } of due) this.atomic(() => {
+      const row = this.db.prepare(`SELECT project,owner,grant_json,attempts,status,event_attempts,
+        coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END) AS kind
+        FROM companion_jobs WHERE id=? AND event_due<=? AND status IN ('failed','complete')`).get(id,now);
+      if (!row) return;
+      let attempts = Number(row.event_attempts);
+      const record = (status: NonNullable<CompanionJob['eventStatus']>, next: number | null) => {
+        this.db.prepare('UPDATE companion_jobs SET event_status=?,event_due=?,event_updated=?,event_attempts=? WHERE id=?')
+          .run(status,next,now,attempts,id);
+      };
+      let grant: WatchGrant;
+      try { grant = readGrant(String(row.grant_json)); }
+      catch { record('suppressed',null); return; }
+      try {
+        if (grant.expires <= now || !authorized(grant, String(row.project))) {
+          record('suppressed',null); return;
+        }
+        if (!enabled(String(row.project),String(row.owner),row.kind as NonNullable<CompanionJob['kind']>)) {
+          record('held',Math.min(now + 60000,grant.expires)); return;
+        }
+        // The event store commits independently. Its unique effect identifies this exact job attempt on replay.
+        publish(grant.actor,`pip-job:${id}:${row.attempts}:${row.status}`);
+      } catch {
+        attempts++;
+        record(attempts >= 5 ? 'failed' : 'retrying', attempts >= 5 ? null : now + 1000 * 2 ** (attempts - 1));
+        return;
+      }
+      attempts++;
+      record('published',null);
+    });
   }
 }

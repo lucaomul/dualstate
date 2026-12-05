@@ -2,7 +2,7 @@ import { CompanionNotifications } from './companion-notifications.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { InputError } from './git.ts';
-import type { Briefing, CompanionMemory, QuietHours, WatchEvent } from '../../../packages/shared/src/companion.ts';
+import type { CompanionTaskKind, Briefing, CompanionMemory, QuietHours, WatchEvent } from '../../../packages/shared/src/companion.ts';
 import type { PipFinding } from '../../../packages/shared/src/pip.ts';
 import type { ProjectTimeline } from './project-activity.ts';
 
@@ -251,6 +251,11 @@ export class CompanionStore {
         'INSERT INTO inbox(project,actor,event,activity) VALUES(?,?,?,?) ON CONFLICT(project,actor) DO UPDATE SET event=max(event,excluded.event),activity=max(activity,excluded.activity)',
       )
       .run(project, actor, event, activity);
+  }
+  allowsTaskEvent(project: string, actor: string, kind: CompanionTaskKind) {
+    if (!this.notifications.get(project,actor).enabledKinds.includes(kind)) return false;
+    const row = this.db.prepare('SELECT start,end,snooze FROM inbox WHERE project=? AND actor=?').get(project,actor);
+    return !row || !quietAt({ start:Number(row.start), end:Number(row.end), snooze:Number(row.snooze) }, this.now());
   }
   policy(project: string, actor: string, policy: QuietHours) {
     this.db
