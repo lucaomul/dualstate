@@ -1026,7 +1026,9 @@ export class Workspace {
   private integration(project: string, id: string): IntegrationRecord {
     const row = this.db.prepare('SELECT report FROM integrations WHERE project=? AND id=?').get(project, id);
     if (!row) throw new InputError('Integration not found', 404);
-    return JSON.parse(String(row.report));
+    const report: IntegrationRecord = JSON.parse(String(row.report));
+    if (report?.id !== id) throw new InputError('Integration report identity is inconsistent', 409);
+    return report;
   }
 
   private update(project: string, report: IntegrationRecord) {
@@ -1237,6 +1239,16 @@ export class Workspace {
       });
   }
 
+  private async verifyCandidatePin(project: string, report: Integration) {
+    if (!report.candidate) return;
+    const ref = 'refs/dualstate/integrations/' + report.id;
+    const expected = [ref, report.candidate, 'commit', ''].join('\0');
+    // Match the exact direct ref. Another ref can still keep the same Git object reachable.
+    const pin = await git(this.repo(project), 'for-each-ref', '--count=1',
+      '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)', ref).catch(() => undefined);
+    if (!pin || pin.trimEnd() !== expected) throw new InputError('Candidate pin is missing or inconsistent with the report', 409);
+  }
+
   async checkCandidate(project: string, id: string) {
     const report = this.integration(project, id);
     if (!report.candidate || report.approved || report.conflicts.length || !report.impact) {
@@ -1245,6 +1257,7 @@ export class Workspace {
     const repo = this.repo(project);
     if (await this.head(repo, 'main') !== report.stable) throw new InputError('Stable advanced. Create a fresh preview.', 409);
     await this.requireCurrentInputs(project, report);
+    await this.verifyCandidatePin(project, report);
     return report.candidate;
   }
 
@@ -1286,6 +1299,7 @@ export class Workspace {
 
   async passport(project: string, id: string): Promise<Omit<IntegrationPassport, 'checks'>> {
     const original = this.integration(project, id);
+    await this.verifyCandidatePin(project, original);
     const repo = this.repo(project);
     const entry = 'index.html';
     const [heads, files] = await Promise.all([
@@ -1332,9 +1346,7 @@ export class Workspace {
     const report = this.integration(project, id);
     if (report.candidate !== revision) throw new InputError('Candidate revision does not match the lease', 409);
     const repo = this.repo(project);
-    if (await this.head(repo, 'refs/dualstate/integrations/' + id) !== revision) {
-      throw new InputError('Candidate is no longer available', 409);
-    }
+    await this.verifyCandidatePin(project, report);
     return this.boundedCheckArchive(repo, revision);
   }
 
@@ -1373,7 +1385,10 @@ export class Workspace {
     }
     else {
       const report=this.integration(project,target.report);
-      if(!target.input) revision=report.candidate;
+      if (!target.input) {
+        await this.verifyCandidatePin(project, report);
+        revision = report.candidate;
+      }
       else if(target.input==='stable') revision=report.stable;
       else {
         const input=report.states.find(state=>state.id===target.input);
@@ -1471,6 +1486,7 @@ export class Workspace {
     sourcePath(path);
     const report = this.integration(project, id);
     if (!report.candidate) throw new InputError('Build a clean candidate before reviewing its patch', 409);
+    await this.verifyCandidatePin(project, report);
     try {
       const diff = await git(this.repo(project), 'diff', '--no-ext-diff', '--no-textconv',
         report.stable, report.candidate, '--', path);
@@ -1524,6 +1540,7 @@ export class Workspace {
           await this.head(this.repo(project), 'main') !== report.stable) {
         throw new InputError('Review the current clean integration candidate', 409);
       }
+      await this.verifyCandidatePin(project, report);
       await this.requireCurrentInputs(project, report);
       authorize();
       const current = this.integration(project, id);
@@ -1715,6 +1732,7 @@ export class Workspace {
       if (report.candidate !== candidate || report.conflicts.length || !report.impact || report.impact.diagnostics.length) {
         throw new InputError('Only the reviewed candidate with passing supported static checks can be approved', 409);
       }
+      await this.verifyCandidatePin(project, report);
       if (report.approved) return publicIntegration(report);
       if (report.pathIntents?.some(intent => intent.status !== 'preserved' || intent.revision !== candidate)) {
         throw new InputError('The candidate changes a file required to remain unchanged. Review it and build a new candidate.', 409);

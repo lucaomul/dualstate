@@ -1107,9 +1107,11 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return workspace.note(project, report, note.text, request.access!.actor, note.revision,
       () => requireCurrentRole(request, project, 'contributor'));
   });
-  api.get('/api/projects/:project/integrations/:report/diff', request => {
+  api.get('/api/projects/:project/integrations/:report/diff', async request => {
     const { project, report } = reportParams.parse(request.params);
-    return workspace.candidatePatch(project, report, z.object({ path }).parse(request.query).path);
+    const result = await workspace.candidatePatch(project, report, z.object({ path }).parse(request.query).path);
+    requireCurrentRole(request, project, 'reader');
+    return result;
   });
   api.post('/api/projects/:project/integrations/:report/resolve', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -1198,7 +1200,9 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/projects/:project/integrations/:report/checks', async request => {
     const { project, report } = reportParams.parse(request.params);
     if (!profile) throw new InputError('An isolated check runner is not configured', 503);
-    return checks.enqueue(project, report, await workspace.checkCandidate(project, report));
+    const revision = await workspace.checkCandidate(project, report);
+    requireCurrentRole(request, project, 'contributor');
+    return checks.enqueue(project, report, revision);
   });
   api.delete('/api/projects/:project/integrations/:report/checks', request => {
     const { project, report } = reportParams.parse(request.params);
