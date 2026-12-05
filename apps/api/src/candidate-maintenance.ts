@@ -1,3 +1,4 @@
+import { candidatePins } from './candidate-pins.ts';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -100,8 +101,8 @@ export async function expireCandidate(root: string, project: string, id: string,
         .get(project,id,expected,expected,expected);
       if (shared || hasActiveWork(root,project,id)) throw new Error('Candidate is referenced by another report or active work');
       const ref = 'refs/dualstate/integrations/' + id;
-      const pin = (await git(repo,'for-each-ref','--count=1','--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)',ref)).trimEnd();
-      if (!(prior && !pin) && pin !== [ref,expected,'commit',''].join('\0'))
+      const pin = (await candidatePins(repo,[id])).get(id);
+      if (!(prior && pin === undefined) && pin !== expected)
         throw new Error('Candidate pin is missing or inconsistent with the report');
 
       const receipt = prior ?? { revision:expected, at:new Date().toISOString() };

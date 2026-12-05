@@ -1,3 +1,4 @@
+import { candidatePins } from './candidate-pins.ts';
 import {ApplicationJournal} from './builder-application-journal.ts';
 import {applicationEvidence} from './builder-application-evidence.ts';
 import { requirementKey, testIntentSchema } from './test-intents.ts';
@@ -1241,12 +1242,8 @@ export class Workspace {
 
   private async verifyCandidatePin(project: string, report: Integration) {
     if (!report.candidate) return;
-    const ref = 'refs/dualstate/integrations/' + report.id;
-    const expected = [ref, report.candidate, 'commit', ''].join('\0');
-    // Match the exact direct ref. Another ref can still keep the same Git object reachable.
-    const pin = await git(this.repo(project), 'for-each-ref', '--count=1',
-      '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)', ref).catch(() => undefined);
-    if (!pin || pin.trimEnd() !== expected) throw new InputError('Candidate pin is missing or inconsistent with the report', 409);
+    const pins = await candidatePins(this.repo(project),[report.id]).catch(() => undefined);
+    if (pins?.get(report.id) !== report.candidate) throw new InputError('Candidate pin is missing or inconsistent with the report', 409);
   }
 
   async checkCandidate(project: string, id: string) {

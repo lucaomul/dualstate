@@ -99,3 +99,8 @@ remains subject to normal Git reachability and garbage collection. Authorized
 readers can use `review-queue?view=expired` to find retained reports. Their
 Passports retain historical analysis and merge revision. Candidate preview returns
 410, while frozen input previews remain available within their existing retention.
+
+Backup creation and staged restore check each cataloged candidate against its direct
+Git commit ref in pages of 64. An interrupted expiration may have either the exact old
+pin or a completed deletion. A mismatched live candidate blocks backup or restore
+even when all referenced Git objects are individually valid and file digests match.

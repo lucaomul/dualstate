@@ -1,3 +1,4 @@
+import { candidatePins } from './candidate-pins.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream, lstatSync } from 'node:fs';
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -75,8 +76,9 @@ async function requireNewDestination(target: string) {
   throw new Error('Restore destination already exists');
 }
 
+const ids = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 function inspectDatabases(root: string) {
-  const ids = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const catalog = new Map<string, string[]>();
   for (const name of ['workspace.sqlite', 'analysis.sqlite', 'checks.sqlite', 'access.sqlite', 'collaboration.sqlite', 'timeline.sqlite', 'pip.sqlite', 'companion.sqlite', 'builder.sqlite', 'installations.sqlite', 'saved-previews.sqlite', 'events.sqlite', 'billing.sqlite', writerFenceFile]) {
     const file = join(root, name);
@@ -135,6 +137,34 @@ async function relocateWorktrees(repo: string, project: string, states: string[]
   }
 }
 
+async function inspectReportPins(root: string, project: string, repo: string) {
+  const db = new DatabaseSync(join(root,'workspace.sqlite'),{readOnly:true});
+  try {
+    const page = db.prepare(`SELECT rowid AS seq,id,json_extract(report,'$.id') AS storedId,
+      json_extract(report,'$.candidate') AS candidate,json_extract(report,'$.expiredCandidate.revision') AS expired
+      FROM integrations WHERE project=? AND rowid>? ORDER BY rowid LIMIT 64`);
+    let after = 0;
+    for (;;) {
+      const rows = page.all(project,after);
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (typeof row.id !== 'string' || row.storedId !== row.id || !ids.test(row.id) ||
+            [row.candidate,row.expired].some(oid => oid !== null && (typeof oid !== 'string' || !/^[0-9a-f]{40}$/.test(oid))) ||
+            (row.candidate && row.expired)) throw new Error('Backup contains an invalid candidate binding');
+      }
+      const pins = await candidatePins(repo,rows.map(row => String(row.id)));
+      for (const row of rows) {
+        const pin = pins.get(String(row.id));
+        const expected = row.candidate ?? row.expired ?? undefined;
+        // An expiration receipt can precede ref deletion if maintenance stopped mid-pass.
+        if (row.expired && pin === undefined) continue;
+        if (pin !== expected) throw new Error('Backup candidate pin does not match the catalog');
+      }
+      after = Number(rows.at(-1)!.seq);
+    }
+  } finally { db.close(); }
+}
+
 async function inspectGit(root: string, repair: boolean) {
   const projects = inspectDatabases(root);
   for (const [project, states] of projects) {
@@ -143,6 +173,7 @@ async function inspectGit(root: string, repair: boolean) {
     if (repair && worktrees.length) await relocateWorktrees(repo, project, states, root);
     await git(repo, 'rev-parse', '--verify', 'refs/heads/main^{commit}');
     await git(repo, 'fsck', '--connectivity-only', '--no-dangling');
+    await inspectReportPins(root,project,repo);
     for (const [index, worktree] of worktrees.entries()) {
       const common = (await git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir')).trim();
       const branch = (await git(worktree, 'symbolic-ref', 'HEAD')).trim();

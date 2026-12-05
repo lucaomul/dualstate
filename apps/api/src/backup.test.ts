@@ -1,3 +1,4 @@
+import { git } from './git.ts';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -29,6 +30,12 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     await expect(createBackup(root, backup)).rejects.toThrow('workspace is in use');
     await expect(createApi({ root })).rejects.toThrow('workspace is in use');
     await api.close(); closed = true;
+
+    const repo = join(root,project.id,'git'), candidateRef = 'refs/dualstate/integrations/' + integration.id;
+    await git(repo,'update-ref',candidateRef,project.stable,integration.candidate!);
+    await expect(createBackup(root,backup)).rejects.toThrow('pin does not match');
+    await expect(stat(backup)).rejects.toMatchObject({code:'ENOENT'});
+    await git(repo,'update-ref',candidateRef,integration.candidate!,project.stable);
 
     const originalMetadata = join(root, project.id, 'work', state.id, '.git');
     const before = await readFile(originalMetadata, 'utf8');
@@ -65,6 +72,18 @@ it('locks live data, verifies a backup, repairs relocated worktrees and preserve
     const badRef = '0'.repeat(40) + '\n';
     const manifestPath = join(backup, 'manifest.json');
     const manifest: { entries: Array<{ path: string; size: number; digest: string }> } = JSON.parse(await readFile(manifestPath, 'utf8'));
+    const pinnedPath = project.id + '/git/' + candidateRef;
+    const pinnedEntry = manifest.entries.find(entry => entry.path === pinnedPath)!;
+    const originalDigest = pinnedEntry.digest;
+    const differentCommit = project.stable + '\n';
+    await writeFile(join(backup,'data',pinnedPath),differentCommit);
+    pinnedEntry.digest = createHash('sha256').update(differentCommit).digest('hex');
+    await writeFile(manifestPath,JSON.stringify(manifest));
+    const mismatched = join(parent,'mismatched');
+    await expect(restoreBackup(backup,mismatched)).rejects.toThrow('pin does not match');
+    await expect(stat(mismatched)).rejects.toMatchObject({code:'ENOENT'});
+    await writeFile(join(backup,'data',pinnedPath),integration.candidate + '\n');
+    pinnedEntry.digest = originalDigest;
     Object.assign(manifest.entries.find(entry => entry.path === ref)!, {
       size: badRef.length, digest: createHash('sha256').update(badRef).digest('hex'),
     });
