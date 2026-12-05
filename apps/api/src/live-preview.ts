@@ -161,17 +161,23 @@ export function livePreviewRoutes(
         s.verify();
         const beforeDispatch = budget(p.project);
         if (beforeDispatch) workspace.previewStartBudget.admit(p.project, beforeDispatch.organization, beforeDispatch.limit);
-        const data = z
-          .object({ id: z.uuid(), expires: z.number(), frame })
-          .parse(await remote('?revision=' + revision, 'POST', new Uint8Array(archive)));
-        s.remote = data.id;
-        s.expires = data.expires;
+        const result = await remote('?revision=' + revision, 'POST', new Uint8Array(archive));
+        // Capture the broker allocation before inspecting its frame so malformed output is reclaimable.
+        const allocation = z.object({ id:z.uuid() }).safeParse(result);
+        if (!allocation.success) throw new InputError('Live worker returned an invalid session',502);
+        s.remote = allocation.data.id;
         if (!sessions.has(id)) {
-          await cleanup(data.id);
+          await cleanup(s.remote);
           throw new InputError('Session ended', 409);
         }
-        s.verify();
+        const started = z.object({expires:z.number().int().positive(),frame}).safeParse(result);
+        if (!started.success) throw new InputError('Live worker returned an invalid initial frame',502);
+        const data = started.data;
+        s.expires = Math.min(s.expires, data.expires);
         if (data.frame.revision !== revision) throw new InputError('Browser revision mismatch', 409);
+        await workspace.previewRevision(p.project, ref, revision);
+        if (!sessions.has(id) || Date.now() >= s.expires) throw new InputError('Session ended', 409);
+        s.verify();
         return { id, expires: s.expires, frame: data.frame };
       } catch (error) {
         await stop(id);
@@ -196,7 +202,7 @@ export function livePreviewRoutes(
   api.post(control, async (req) => {
     const { s, id } = session(req);
     const body = z.object({ revision: rev, action: input }).parse(req.body);
-    if (body.revision !== s.revision) throw new InputError('Preview revision changed', 409);
+    if (s.syncing || body.revision !== s.revision) throw new InputError('Preview revision changed', 409);
     try {
       const data = z.object({ frame }).parse(await remote('/' + s.remote, 'POST', body.action));
       s.verify();
@@ -206,6 +212,8 @@ export function livePreviewRoutes(
         body.action.action === 'inspect' && data.frame.location
           ? await workspace.previewLocation(s.project, s.ref, s.revision, data.frame.location)
           : null;
+      if (!sessions.has(id) || Date.now() >= s.expires || s.syncing || s.revision !== body.revision)
+        throw new InputError('Session ended or revision changed', 409);
       authorize(req, s.project, 'contributor');
       return { ...data.frame, location: undefined, source };
     } catch (error) {
@@ -214,21 +222,32 @@ export function livePreviewRoutes(
     }
   });
   api.post(control + '/sync', async (req) => {
-    const { s } = session(req),
+    const { s, id } = session(req),
       body = z.object({ previous: rev, revision: rev }).parse(req.body);
     if (s.syncing) throw new InputError('A preview update is already in progress', 409);
     if (s.revision !== body.previous) throw new InputError('Preview revision changed', 409);
     s.syncing = true;
+    let dispatched = false;
     try {
       const archive = await workspace.previewArchive(s.project, s.ref, body.revision);
       s.verify();
+      if (!sessions.has(id) || Date.now() >= s.expires) throw new InputError('Session ended',409);
+      dispatched = true;
       const data = z
         .object({ frame })
         .parse(await remote('/' + s.remote + '/sync?revision=' + body.revision, 'POST', new Uint8Array(archive)));
       s.verify();
       if (data.frame.revision !== body.revision) throw new InputError('Preview revision mismatch', 409);
+      await workspace.previewRevision(s.project,s.ref,body.revision);
+      if (!sessions.has(id) || Date.now() >= s.expires) throw new InputError('Session ended',409);
+      s.verify();
+      authorize(req,s.project,'contributor');
       s.revision = body.revision;
       return data.frame;
+    } catch (issue) {
+      // A refused busy request did not change the worker. Other post-dispatch failures can leave its revision unknown.
+      if (dispatched && !(issue instanceof InputError && issue.statusCode === 429)) await stop(id);
+      throw issue;
     } finally {
       s.syncing = false;
     }

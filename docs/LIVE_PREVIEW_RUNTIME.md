@@ -80,3 +80,10 @@ The revision-scoped application runtime endpoint and Integration Passport expose
 Values are `missing`, `not_regular`, `too_large` (over 64 KiB), `invalid`
 (JSON or dependency schema), and `vite_not_declared`. The separate static HTML
 and managed renderer capability fields describe their respective preview paths.
+
+Interactive start and synchronization recheck the selected Git target and current
+access after the broker returns. A late live-state frame returns 409. An explicit
+historical input or checkpoint keeps its frozen revision. A known worker allocation
+is stopped when its initial frame is invalid or a dispatched synchronization leaves
+the applied revision uncertain. A busy broker refusal leaves the session available
+for retry. An action completed after its session was stopped cannot return a frame.
