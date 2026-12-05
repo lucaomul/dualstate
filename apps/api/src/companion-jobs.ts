@@ -1,17 +1,21 @@
+import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CompanionJob } from '../../../packages/shared/src/companion.ts';
 import { InputError } from './git.ts';
 import { CompanionNotifications } from './companion-notifications.ts';
 
-export interface WatchGrant {
-  kind: 'supabase' | 'local-member' | 'local-admin';
-  actor: string;
-  expires: number;
-  issuer?: string;
-  subject?: string;
-  epoch?: string;
-  team?:string;
+const watchGrant = z.object({
+  kind: z.enum(['supabase', 'local-member', 'local-admin']),
+  actor: z.string().min(1), expires: z.number().int().safe(),
+  issuer: z.string().optional(), subject: z.string().optional(),
+  epoch: z.string().optional(), team: z.string().min(1).optional(),
+}).strict();
+export type WatchGrant = z.infer<typeof watchGrant>;
+
+function readGrant(raw: string): WatchGrant {
+  try { return watchGrant.parse(JSON.parse(raw)); }
+  catch { throw new InputError('Stored task authorization is invalid', 409); }
 }
 interface JobRow extends CompanionJob {
   project: string;
@@ -86,7 +90,7 @@ export class CompanionJobs {
     return this.atomic(() => {
       const kind = candidate?.kind ?? (candidate ? 'candidate_check' : 'analysis');
       if (requestKey) {
-        const previous = this.db.prepare("SELECT id,state,revision,report,kind,profile,occurrences,intervalSeconds,json_extract(grant_json,'$.team') AS team FROM companion_jobs WHERE project=? AND owner=? AND request_key=?")
+        const previous = this.db.prepare("SELECT id,state,revision,report,kind,profile,occurrences,intervalSeconds,json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.team') AS team FROM companion_jobs WHERE project=? AND owner=? AND request_key=?")
           .get(project, owner, requestKey);
         if (previous) {
           if (previous.state !== state || previous.revision !== revision || previous.report !== (candidate?.report ?? null) ||
@@ -98,7 +102,7 @@ export class CompanionJobs {
       }
       const existing = this.db
         .prepare(
-          "SELECT id FROM companion_jobs WHERE project=? AND owner=? AND state=? AND revision=? AND report IS ? AND profile IS ? AND coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END)=? AND occurrences IS ? AND intervalSeconds IS ? AND json_extract(grant_json,'$.team') IS ? AND status IN ('queued','running','paused')",
+          "SELECT id FROM companion_jobs WHERE project=? AND owner=? AND state=? AND revision=? AND report IS ? AND profile IS ? AND coalesce(kind,CASE WHEN report IS NULL THEN 'analysis' ELSE 'candidate_check' END)=? AND occurrences IS ? AND intervalSeconds IS ? AND json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.team') IS ? AND status IN ('queued','running','paused')",
         )
         .get(project, owner, state, revision, candidate?.report ?? null, candidate?.profile ?? null, kind, recurrence?.occurrences ?? null, recurrence?.intervalSeconds ?? null,grant.team??null);
       if (existing && !requestKey) return { id: String(existing.id) };
@@ -118,7 +122,7 @@ export class CompanionJobs {
   list(project: string, owner: string): CompanionJob[] {
     return this.db
       .prepare(
-        `SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id,kind,notified_at,acknowledged_at,series,occurrence,occurrences,intervalSeconds, json_extract(grant_json,'$.team') AS team,json_extract(grant_json,'$.expires') AS authorizationExpires, coalesce((SELECT state FROM companion_series_control c WHERE c.series=companion_jobs.series),'active') AS seriesStatus FROM companion_jobs WHERE project=? AND owner=? ORDER BY CASE WHEN status IN ('queued','running','paused') THEN 0 ELSE 1 END,updated DESC,rowid DESC LIMIT 50`,
+        `SELECT id,state,revision,due,updated,attempts,status,detail,analysis,report,check_id,kind,notified_at,acknowledged_at,series,occurrence,occurrences,intervalSeconds, json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.team') AS team,json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.expires') AS authorizationExpires, coalesce((SELECT state FROM companion_series_control c WHERE c.series=companion_jobs.series),'active') AS seriesStatus FROM companion_jobs WHERE project=? AND owner=? ORDER BY CASE WHEN status IN ('queued','running','paused') THEN 0 ELSE 1 END,updated DESC,rowid DESC LIMIT 50`,
       )
       .all(project, owner)
       .map(
@@ -153,7 +157,7 @@ export class CompanionJobs {
         .get(project, owner, id);
       if (!prior || !['queued','paused'].includes(String(prior.status))) throw new InputError('Pending task not found', 404);
       if(!paused&&prior.series&&this.db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(prior.series)?.state==='paused')throw new InputError('Resume the series before resuming an occurrence',409);
-      if (!paused && (JSON.parse(String(prior.grant_json)) as WatchGrant).expires <= this.now())
+      if (!paused && readGrant(String(prior.grant_json)).expires <= this.now())
         throw new InputError('The original task authorization has expired', 409);
       const status = paused ? 'paused' : 'queued';
       if (prior.status !== status) this.change(id, status, paused ? 'Paused by its owner' : 'Waiting for scheduled time');
@@ -163,13 +167,13 @@ export class CompanionJobs {
   retryTarget(project:string,owner:string,id:string){
     const row=this.db.prepare('SELECT * FROM companion_jobs WHERE project=? AND owner=? AND id=?').get(project,owner,id) as unknown as JobRow|undefined;
     if(!row)throw new InputError('Task not found',404);
-    return {state:row.state,revision:row.revision,report:row.report,team:(JSON.parse(row.grant_json) as WatchGrant).team};
+    return {state:row.state,revision:row.revision,report:row.report,team:readGrant(row.grant_json).team};
   }
   retry(project:string,owner:string,id:string,revision:string,grant:WatchGrant){return this.atomic(()=>{
     const row=this.db.prepare('SELECT * FROM companion_jobs WHERE project=? AND owner=? AND id=?').get(project,owner,id) as unknown as JobRow|undefined;
     if(!row)throw new InputError('Task not found',404);
     if(!['failed','cancelled'].includes(row.status)||row.attempts>=3||row.revision!==revision)throw new InputError('Task retry is unavailable or stale',409);
-    const prior=JSON.parse(row.grant_json) as WatchGrant;
+    const prior=readGrant(row.grant_json);
     if(prior.actor!==grant.actor||prior.team!==grant.team)throw new InputError('Retry cannot change task ownership or scope',403);
     if(row.series&&['paused','cancelled'].includes(String(this.db.prepare('SELECT state FROM companion_series_control WHERE series=?').get(row.series)?.state)))throw new InputError('The series is paused or cancelled. Review its controls before retrying.',409);
     if(this.now()+((row.occurrences??1)-(row.occurrence??1))*(row.intervalSeconds??0)*1000>=grant.expires)throw new InputError('Authorization expires before the remaining task occurrences',409);
@@ -182,7 +186,7 @@ export class CompanionJobs {
       const rows=this.db.prepare("SELECT * FROM companion_jobs WHERE project=? AND owner=? AND series=? AND status IN ('queued','paused','running')").all(project,owner,series) as unknown as JobRow[];
       if(!rows.length)throw new InputError('Pending series not found',404);
       if(rows.some(row=>row.revision!==revision))throw new InputError('Series revision changed',409);
-      if(action==='resume'&&rows.some(row=>{const grant=JSON.parse(row.grant_json) as WatchGrant;return grant.expires<=this.now()||!allowed(grant);}))throw new InputError('Series authorization expired or was revoked',403);
+      if(action==='resume'&&rows.some(row=>{const grant=readGrant(row.grant_json);return grant.expires<=this.now()||!allowed(grant);}))throw new InputError('Series authorization expired or was revoked',403);
       const state=action==='resume'?'active':action==='pause'?'paused':'cancelled';
       this.db.prepare('INSERT INTO companion_series_control VALUES(?,?,?,?,?) ON CONFLICT(series) DO UPDATE SET state=excluded.state,updated=excluded.updated').run(series,project,owner,state,this.now());
       for(const row of rows)if(action==='cancel'||row.status!=='running')this.change(row.id,action==='cancel'?'cancelled':action==='pause'?'paused':'queued','Owner changed the remaining series: '+state);
@@ -218,7 +222,7 @@ export class CompanionJobs {
     this.db
       .prepare("DELETE FROM companion_jobs WHERE updated<? AND status NOT IN ('running','queued','paused')")
       .run(this.now() - 30 * 86_400_000);
-    for (const row of this.db.prepare("SELECT id FROM companion_jobs WHERE status='paused' AND json_extract(grant_json,'$.expires')<=?").all(this.now()))
+    for (const row of this.db.prepare("SELECT id FROM companion_jobs WHERE status='paused' AND json_extract(CASE WHEN json_valid(grant_json) THEN grant_json END,'$.expires')<=?").all(this.now()))
       this.atomic(() => this.change(String(row.id), 'failed', 'Task authorization expired while paused'));
     this.db.exec('DELETE FROM job_history WHERE job NOT IN (SELECT id FROM companion_jobs);DELETE FROM companion_series_control WHERE series NOT IN (SELECT series FROM companion_jobs WHERE series IS NOT NULL)');
   }
@@ -232,10 +236,15 @@ export class CompanionJobs {
       return next;
     });
     if (!row) return;
+    let grant: WatchGrant;
+    try { grant = readGrant(row.grant_json); }
+    catch {
+      this.atomic(() => this.change(row.id, 'failed', 'Stored task authorization is invalid'));
+      return;
+    }
     const abort = new AbortController(),
       deadline = this.now() + 45_000;
     this.running = { id: row.id, abort };
-    const grant: WatchGrant = JSON.parse(row.grant_json);
     const check = () => {
       abort.signal.throwIfAborted();
       if (this.now() >= deadline) throw new InputError('Scheduled check timed out', 408);

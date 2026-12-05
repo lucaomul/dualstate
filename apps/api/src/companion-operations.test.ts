@@ -82,3 +82,23 @@ it('aborts uncooperative execution on revocation and shutdown, suppressing late 
  await jobs.tick(()=>true,async()=>{throw new Error('worker started after shutdown');});
  }finally{store.db.close();}
 });
+
+it('rejects invalid stored grants and processes the next job without a restart', async () => {
+  const store = new CompanionStore(':memory:');
+  const jobs = new CompanionJobs(store.db, () => 10);
+  try {
+    for (const [index, raw] of ['{', 'null', '{"kind":"unknown","actor":"u","expires":1000}'].entries()) {
+      const bad = jobs.schedule('p', 'owner', 's', 'bad' + index, 10, { kind:'local-member', actor:'u', expires:1000 });
+      store.db.prepare('UPDATE companion_jobs SET grant_json=? WHERE id=?').run(raw, bad.id);
+      await jobs.tick(() => { throw new Error('Invalid grant reached authorization'); }, async () => {
+        throw new Error('Invalid grant reached execution');
+      });
+      expect(jobs.list('p', 'owner').find(row => row.id === bad.id)).toMatchObject({
+        status:'failed', detail:'Stored task authorization is invalid',
+      });
+    }
+    const good = jobs.schedule('p', 'owner', 's', 'good', 10, { kind:'local-member', actor:'u', expires:1000 });
+    await jobs.tick(() => true, async () => ({ summary:'Done', diagnostics:null }));
+    expect(jobs.list('p', 'owner').find(row => row.id === good.id)?.status).toBe('complete');
+  } finally { store.db.close(); }
+});
