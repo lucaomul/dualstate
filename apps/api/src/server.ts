@@ -120,6 +120,7 @@ function requireAdmin(access: WorkspaceAccess | null, configured: boolean) {
 }
 
 export async function createApi(options: { root: string; token?: string; webRoot?: string; requestsPerMinute?: number;
+  candidateCapacity?: ConstructorParameters<typeof Workspace>[4];
   previewBroker?: PreviewBroker;
   liveBroker?: PreviewBroker;
   liveStartsPerDay?: number;
@@ -206,7 +207,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   const auth = workspaceAuthentication(members, options.token, options.supabase);
   const connections = own(new GitHubConnections(join(options.root, 'installations.sqlite'), options.installations ?? new Map(),
     options.github?.installationId, options.githubConnect));
-  const workspace = own(new Workspace(options.root, undefined, options.fetchSource, options.pushSource));
+  const workspace = own(new Workspace(options.root, undefined, options.fetchSource, options.pushSource, options.candidateCapacity));
   members.organizations.reconcileProjects(workspace.projectIds());
   const savedPreviews = own(new SavedPreviews(join(options.root, 'saved-previews.sqlite')));
   const companion = new CompanionStore(join(options.root, 'companion.sqlite'));
@@ -1365,6 +1366,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       throw new Error('Set both DUALSTATE_RUNNER_TOKEN and DUALSTATE_CHECK_PROFILE before enabling candidate checks');
     }
     const api = await createApi({
+      candidateCapacity: {
+        pins: process.env.DUALSTATE_CANDIDATE_PIN_LIMIT === undefined ? undefined : Number(process.env.DUALSTATE_CANDIDATE_PIN_LIMIT),
+        objectKiB: process.env.DUALSTATE_CANDIDATE_OBJECT_KIB === undefined ? undefined : Number(process.env.DUALSTATE_CANDIDATE_OBJECT_KIB),
+      },
       liveStartsPerDay:process.env.DUALSTATE_LIVE_STARTS_PER_DAY === undefined ? undefined : Number(process.env.DUALSTATE_LIVE_STARTS_PER_DAY),
       billing: billingConfig(process.env),
       vercel: await readVercelBindings(process.env),

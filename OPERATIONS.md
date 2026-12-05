@@ -104,3 +104,21 @@ Backup creation and staged restore check each cataloged candidate against its di
 Git commit ref in pages of 64. An interrupted expiration may have either the exact old
 pin or a completed deletion. A mismatched live candidate blocks backup or restore
 even when all referenced Git objects are individually valid and file digests match.
+
+### Candidate creation under storage pressure
+
+Each project can retain up to 1,024 candidate refs by default. The project Git
+object store has a default candidate admission threshold of 1 GiB. Operators can
+override these limits with `DUALSTATE_CANDIDATE_PIN_LIMIT` (1–100,000) and
+`DUALSTATE_CANDIDATE_OBJECT_KIB` (positive integer KiB). These are local storage
+controls, independent of subscription entitlements.
+
+Creating an integration or uncached forecast checks capacity under the project
+writer lock before merge work and before pinning the resulting commit. All
+integration refs count, including orphan pins. Git's loose object, pack and
+garbage sizes count toward the byte threshold, including objects shared with
+states and stable. HTTP 507 identifies the exhausted resource. Existing reports,
+approvals and evidence remain readable. Expiring an eligible candidate releases
+a ref slot. Physical space is reclaimed through normal Git maintenance when
+objects are unreachable. A merge that crosses the threshold can leave unpinned
+objects for that maintenance.

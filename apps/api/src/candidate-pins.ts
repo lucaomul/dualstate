@@ -1,4 +1,5 @@
-import { git } from './git.ts';
+import { z } from 'zod';
+import { git, InputError } from './git.ts';
 
 const prefix = 'refs/dualstate/integrations/';
 
@@ -12,4 +13,25 @@ export async function candidatePins(repo: string, ids: string[]) {
     pins.set(ref.slice(prefix.length),type === 'commit' && !target ? oid : null);
   }
   return pins;
+}
+
+export const candidateCapacity = z.object({
+  pins: z.number().int().min(1).max(100_000).default(1024),
+  objectKiB: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1024 * 1024),
+}).strict();
+
+export async function checkCandidateCapacity(repo: string, limit: z.infer<typeof candidateCapacity>) {
+  const [lines, statistics] = await Promise.all([
+    git(repo,'for-each-ref','--count=' + limit.pins,'--format=x',prefix),
+    git(repo,'count-objects','-v'),
+  ]);
+  if (lines.split('\n').filter(Boolean).length >= limit.pins)
+    throw new InputError(`Candidate pin limit reached (${limit.pins}). Inspect retention before creating another candidate.`,507);
+  const sizes = new Map(statistics.split('\n').map(line => line.split(': ',2) as [string,string]));
+  const fields = ['size','size-pack','size-garbage'].map(name => Number(sizes.get(name)));
+  if (!fields.every(size => Number.isSafeInteger(size) && size >= 0))
+    throw new InputError('Git object storage measurement unavailable',503);
+  const used = fields.reduce((total,size) => total + size,0);
+  if (used >= limit.objectKiB)
+    throw new InputError(`Git object storage is ${used} KiB (project limit ${limit.objectKiB} KiB). Inspect retention and repository maintenance.`,507);
 }

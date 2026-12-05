@@ -1,4 +1,5 @@
-import { candidatePins } from './candidate-pins.ts';
+import type { z } from 'zod';
+import { candidateCapacity, candidatePins, checkCandidateCapacity } from './candidate-pins.ts';
 import {ApplicationJournal} from './builder-application-journal.ts';
 import {applicationEvidence} from './builder-application-evidence.ts';
 import { requirementKey, testIntentSchema } from './test-intents.ts';
@@ -72,6 +73,7 @@ export class Workspace {
   readonly publicationReceipts:PublicationReceipts;
   private db: DatabaseSync;
   private root: string;
+  private capacity: ReturnType<typeof candidateCapacity.parse>;
   private active = new Set<string>();
   private analyses = 0;
   private blobs = new Map<string, string>();
@@ -82,7 +84,8 @@ export class Workspace {
   private fetchSource: typeof fetchRemote;
   private pushGitHub: typeof pushReview;
 
-  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote, pushGitHub = pushReview) {
+  constructor(root: string, database = join(root, 'workspace.sqlite'), fetchSource = fetchRemote, pushGitHub = pushReview, capacity: z.input<typeof candidateCapacity> = {}) {
+    this.capacity = candidateCapacity.parse(capacity);
     this.fetchSource = fetchSource;
     this.pushGitHub = pushGitHub;
     this.root = root;
@@ -1166,6 +1169,7 @@ export class Workspace {
   private async buildPreview(project: string, stable: string, states: Integration['states'], previous?: IntegrationRecord,
     resolutions: Record<string, ConflictResolution[]> = {}, forecast?: { authorize: () => void; forecastKey: string }) {
     const repo = this.repo(project);
+    await checkCandidateCapacity(repo,this.capacity);
     const report: IntegrationRecord = { id: randomUUID(), createdAt: new Date().toISOString(), stable, states, candidate: null, conflicts: [],
       impact: null, tests: 'unavailable', approved: false, notes: previous?.notes ?? [],
       previousReport: previous?.id, resolutions };
@@ -1208,7 +1212,12 @@ export class Workspace {
 
     forecast?.authorize();
     const ref = 'refs/dualstate/integrations/' + report.id;
-    if (report.candidate) await git(repo, 'update-ref', ref, report.candidate, '');
+    if (report.candidate) {
+      // The merge may have materialized additional loose objects since preflight.
+      await checkCandidateCapacity(repo,this.capacity);
+      forecast?.authorize();
+      await git(repo, 'update-ref', ref, report.candidate, '');
+    }
     try {
       // Membership can change while Git is pinning the candidate.
       forecast?.authorize();
