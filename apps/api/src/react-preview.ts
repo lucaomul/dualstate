@@ -48,6 +48,41 @@ export function reactPreviewRoutes(
     authorize(req, project, 'maintainer');
     return saved.remove(project, revision);
   });
+  const archive = '/api/projects/:project/integrations/:report/react-preview/archive';
+  const archiveParams = z.object({project:z.uuid(),report:z.uuid()});
+  async function approvedRevision(project: string, report: string, revision: string) {
+    const candidate = workspace.integrationReport(project, report);
+    if (!candidate.approved || candidate.approval?.revision !== revision || candidate.candidate !== revision)
+      throw new InputError('An approved report at the exact revision is required',409);
+    await workspace.previewRevision(project,{report},revision);
+  }
+  api.get(archive, async (req,reply) => {
+    const {project,report} = archiveParams.parse(req.params);
+    const {revision} = revSchema.parse(req.query);
+    await approvedRevision(project,report,revision);
+    authorize(req,project,'reader');
+    const result = saved.archived(project,report,revision);
+    if (!result) throw new InputError('No protected render for this report',404);
+    return reply.header('Cache-Control','private, no-store').send(result);
+  });
+  api.post(archive, async (req,reply) => {
+    const {project,report} = archiveParams.parse(req.params);
+    const {revision} = revSchema.extend({confirm:z.literal(true)}).strict().parse(req.body);
+    authorize(req,project,'maintainer');
+    await approvedRevision(project,report,revision);
+    authorize(req,project,'maintainer');
+    reply.header('Cache-Control','private, no-store');
+    const existing = saved.archived(project,report,revision);
+    if (existing) return existing;
+    const {output,legacy,expires,sha256} = saved.lookup(project,revision);
+    if (legacy) {
+      output.document = (await renderStaticPreview(revision,'index.html',output.document,async () => undefined)).document;
+      if (saved.lookup(project,revision).sha256 !== sha256) throw new InputError('Saved render changed',409);
+    }
+    authorize(req,project,'maintainer');
+    if (expires <= Date.now()) throw new InputError('Saved render expired',404);
+    return saved.archive(project,report,revision,output);
+  });
   for (const path of previewPaths) {
     const endpoint = '/api/projects/:project' + path + '/react-preview';
     const stored = endpoint + '/saved';

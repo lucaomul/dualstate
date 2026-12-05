@@ -100,3 +100,14 @@ Candidate Passport, diff, preview, isolated checks, review and approval verify
 the report's direct Git ref against its recorded commit. A missing, indirect or
 mismatched pin returns HTTP 409. An operator can inspect these failures offline.
 A revision remaining reachable through a different ref does not repair the pin.
+
+A maintainer can preserve a previously saved React render for an approved report
+using `POST /api/projects/:project/integrations/:report/react-preview/archive`
+with `{revision,confirm:true}`. Capture requires the exact approval and direct
+Git pin. Legacy saved HTML passes through the sanitizer before capture. The
+first capture is immutable and repeated requests return its receipt. Readers
+replay it with `GET` at the same path and `?revision=<approved-commit>`.
+The digest binds the project, report, revision, capture time and serialized output.
+The protected store accepts 16 frames per project, 128 overall and 512 KiB per
+frame. A full store returns 507. Ordinary saved-render deletion and expiry
+affect the transient copy. Backup includes the archive in saved-previews.sqlite.

@@ -22,7 +22,11 @@ export class SavedPreviews {
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS frames(project TEXT NOT NULL,revision TEXT NOT NULL,saved INTEGER NOT NULL,expires INTEGER NOT NULL,output TEXT NOT NULL,PRIMARY KEY(project,revision));
-      CREATE INDEX IF NOT EXISTS frame_expiration ON frames(expires);`);
+      CREATE INDEX IF NOT EXISTS frame_expiration ON frames(expires);
+      CREATE TABLE IF NOT EXISTS approved_frames(
+        project TEXT NOT NULL, report TEXT NOT NULL, revision TEXT NOT NULL, saved INTEGER NOT NULL,
+        output TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(project,report)
+      ) STRICT;`);
     this.clean();
     // Preserve the five-column frames table for older writers and offline rollback.
     this.db.exec('BEGIN IMMEDIATE');
@@ -106,6 +110,42 @@ export class SavedPreviews {
     }
     return { revision, saved: at, expires };
   }
+  archived(project: string, report: string, revision: string) {
+    const row = this.db.prepare(`SELECT revision,saved,sha256,
+      CASE WHEN length(CAST(output AS BLOB))<=524288 THEN output END AS output
+      FROM approved_frames WHERE project=? AND report=?`).get(project,report);
+    if (!row) return null;
+    const raw = row.output;
+    if (row.revision === revision && typeof raw === 'string' &&
+        digest(JSON.stringify([project,report,revision,row.saved,raw])) === row.sha256) {
+      try {
+        const output = outputSchema.parse(JSON.parse(raw));
+        if (output.revision === revision) return { ...output, project, report, saved:Number(row.saved), sha256:String(row.sha256) };
+      } catch { /* Corrupt archived bytes cannot be replayed. */ }
+    }
+    throw new InputError('Archived render failed integrity verification',409);
+  }
+
+  archive(project: string, report: string, revision: string, output: RenderedOutput) {
+    const raw = JSON.stringify(outputSchema.parse(output));
+    if (output.revision !== revision) throw new InputError('Render revision changed',409);
+    if (Buffer.byteLength(raw) > 524288) throw new InputError('Archived render exceeds 512 KiB',413);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.archived(project,report,revision)) {
+        const counts = this.db.prepare('SELECT count(*) AS total,count(*) FILTER (WHERE project=?) AS local FROM approved_frames').get(project)!;
+        if (Number(counts.local) >= 16 || Number(counts.total) >= 128)
+          throw new InputError('Protected render storage is full',507);
+        const saved = Date.now();
+        const sha = digest(JSON.stringify([project,report,revision,saved,raw]));
+        this.db.prepare('INSERT INTO approved_frames VALUES(?,?,?,?,?,?)').run(project,report,revision,saved,raw,sha);
+      }
+      const result = this.archived(project,report,revision)!;
+      this.db.exec('COMMIT');
+      return result;
+    } catch (issue) { this.db.exec('ROLLBACK'); throw issue; }
+  }
+
   remove(project: string, revision: string) {
     if (!this.db.prepare('DELETE FROM frames WHERE project=? AND revision=?').run(project, revision).changes)
       throw new InputError('Saved render not found', 404);
