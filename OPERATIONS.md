@@ -122,3 +122,8 @@ approvals and evidence remain readable. Expiring an eligible candidate releases
 a ref slot. Physical space is reclaimed through normal Git maintenance when
 objects are unreachable. A merge that crosses the threshold can leave unpinned
 objects for that maintenance.
+
+A current project maintainer can inspect `GET /api/projects/:project/integrations/capacity`.
+It returns the configured limits, the bounded ref count, loose/packed/garbage sizes in
+KiB and a point-in-time `canAdmit` value. A truncated ref count means the project
+already has more refs than the configured maximum. Candidate creation always measures again.

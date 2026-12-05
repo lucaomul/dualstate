@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { candidateCapacity, candidatePins, checkCandidateCapacity } from './candidate-pins.ts';
+import { candidateCapacity, candidatePins, checkCandidateCapacity, measureCandidateCapacity } from './candidate-pins.ts';
 import {ApplicationJournal} from './builder-application-journal.ts';
 import {applicationEvidence} from './builder-application-evidence.ts';
 import { requirementKey, testIntentSchema } from './test-intents.ts';
@@ -1252,6 +1252,11 @@ export class Workspace {
     if (!report.candidate) return;
     const pins = await candidatePins(this.repo(project),[report.id]).catch(() => undefined);
     if (pins?.get(report.id) !== report.candidate) throw new InputError('Candidate pin is missing or inconsistent with the report', 409);
+  }
+
+  candidateStorage(project: string) {
+    this.requireProject(project);
+    return measureCandidateCapacity(this.repo(project), this.capacity);
   }
 
   async checkCandidate(project: string, id: string) {

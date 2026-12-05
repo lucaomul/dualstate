@@ -1076,6 +1076,13 @@ export async function createApi(options: { root: string; token?: string; webRoot
     return page;
   });
   api.get('/api/projects/:project/integrations', request => workspace.integrations(projectParams.parse(request.params).project));
+  api.get(integrationsRoute + '/capacity', async (request, reply) => {
+    const { project } = projectParams.parse(request.params);
+    requireCurrentRole(request, project, 'maintainer');
+    const usage = await workspace.candidateStorage(project);
+    requireCurrentRole(request, project, 'maintainer');
+    return reply.header('Cache-Control', 'private, no-store').send(usage);
+  });
   api.get(integrationsRoute + '/:report', request => {
     const { project, report } = reportParams.parse(request.params);
     return workspace.integrationReport(project, report);

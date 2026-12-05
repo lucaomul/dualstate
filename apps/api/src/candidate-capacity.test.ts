@@ -48,3 +48,30 @@ it('enforces live pin and object budgets across concurrent requests, restart and
     expect((await git(repo,'rev-parse','refs/dualstate/integrations/' + kept.id)).trim()).toBe(kept.candidate);
   } finally { await api.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+it('reports bounded project usage only to current maintainers', async () => {
+  const root = await mkdtemp(join(tmpdir(),'ds-admission-status-'));
+  const admin = 'capacity-test-administrator';
+  const api = await createApi({root,token:admin,candidateCapacity:{pins:1}});
+  const headers = {authorization:'Bearer ' + admin};
+  try {
+    const project = (await api.inject({method:'POST',url:'/api/projects',headers,payload:{name:'Status'}})).json();
+    const base = '/api/projects/' + project.id;
+    const url = base + '/integrations/capacity';
+    const member = (await api.inject({method:'POST',url:base + '/members',headers,payload:{name:'Member',role:'reader'}})).json();
+    const query = () => api.inject({url,headers:{authorization:'Bearer ' + member.token}});
+    expect((await query()).statusCode).toBe(403);
+    const update = (role:string|null) => api.inject({method:'PATCH',url:base + '/members/' + member.member.id,headers,payload:{role}});
+    await update('maintainer');
+    const available = await query();
+    expect(available.headers['cache-control']).toBe('private, no-store');
+    expect(available.json()).toMatchObject({canAdmit:true,pins:{count:0,truncated:false,limit:1}});
+    expect(available.json().objects.totalKiB).toBeGreaterThan(0);
+    const repo = join(root,project.id,'git');
+    for (const id of ['one','two']) await git(repo,'update-ref','refs/dualstate/integrations/' + id,project.stable);
+    const full = await query();
+    expect(full.json()).toMatchObject({canAdmit:false,pins:{count:1,limit:1,truncated:true}});
+    await update(null);
+    expect((await query()).statusCode).toBe(404);
+  } finally { await api.close(); await rm(root,{recursive:true,force:true}); }
+});

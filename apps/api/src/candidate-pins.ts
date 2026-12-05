@@ -20,18 +20,29 @@ export const candidateCapacity = z.object({
   objectKiB: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1024 * 1024),
 }).strict();
 
-export async function checkCandidateCapacity(repo: string, limit: z.infer<typeof candidateCapacity>) {
+export async function measureCandidateCapacity(repo: string, limit: z.infer<typeof candidateCapacity>) {
   const [lines, statistics] = await Promise.all([
-    git(repo,'for-each-ref','--count=' + limit.pins,'--format=x',prefix),
-    git(repo,'count-objects','-v'),
+    git(repo, 'for-each-ref', '--count=' + (limit.pins + 1), '--format=x', prefix),
+    git(repo, 'count-objects', '-v'),
   ]);
-  if (lines.split('\n').filter(Boolean).length >= limit.pins)
-    throw new InputError(`Candidate pin limit reached (${limit.pins}). Inspect retention before creating another candidate.`,507);
-  const sizes = new Map(statistics.split('\n').map(line => line.split(': ',2) as [string,string]));
-  const fields = ['size','size-pack','size-garbage'].map(name => Number(sizes.get(name)));
+  const count = lines.split('\n').filter(Boolean).length;
+  const sizes = new Map(statistics.split('\n').map(line => line.split(': ', 2) as [string,string]));
+  const fields = ['size', 'size-pack', 'size-garbage'].map(name => Number(sizes.get(name)));
   if (!fields.every(size => Number.isSafeInteger(size) && size >= 0))
-    throw new InputError('Git object storage measurement unavailable',503);
-  const used = fields.reduce((total,size) => total + size,0);
-  if (used >= limit.objectKiB)
-    throw new InputError(`Git object storage is ${used} KiB (project limit ${limit.objectKiB} KiB). Inspect retention and repository maintenance.`,507);
+    throw new InputError('Git object storage measurement unavailable', 503);
+  const [looseKiB, packedKiB, garbageKiB] = fields;
+  const totalKiB = looseKiB + packedKiB + garbageKiB;
+  return {
+    pins: { count: Math.min(count, limit.pins), limit: limit.pins, truncated: count > limit.pins },
+    objects: { looseKiB, packedKiB, garbageKiB, totalKiB, limitKiB: limit.objectKiB },
+    canAdmit: count < limit.pins && totalKiB < limit.objectKiB,
+  };
+}
+
+export async function checkCandidateCapacity(repo: string, limit: z.infer<typeof candidateCapacity>) {
+  const { pins, objects } = await measureCandidateCapacity(repo, limit);
+  if (pins.count >= pins.limit)
+    throw new InputError(`Candidate pin limit reached (${pins.limit}). Inspect retention before creating another candidate.`, 507);
+  if (objects.totalKiB >= objects.limitKiB)
+    throw new InputError(`Git object storage is ${objects.totalKiB} KiB (project limit ${objects.limitKiB} KiB). Inspect retention and repository maintenance.`, 507);
 }
