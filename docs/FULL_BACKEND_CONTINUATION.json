@@ -2,7 +2,7 @@
   "verdict": "FUNCTIONAL IMPLEMENTATION INCOMPLETE — CONTINUE ENGINEERING",
   "repository": "lucaomul/dualstate",
   "branch": "feat/dualstate-astra-high-completion",
-  "latestPushedCommit": "8bf966444fe2230cc9c8fc6c064af04a971d8a57",
+  "latestPushedCommit": "121b86c039c16832037dd8297731a8f3dd7127d0",
   "commitSemantics": "Latest verified application SHA on Astra. The documentation-only successor records this handoff. Resolve the successor from the remote Astra ref.",
   "priorCheckpoint": "ff66e8413eab2b0677a9628975bdd1a36fb87fe8",
   "sprintCommits": [
@@ -20,7 +20,11 @@
     "eb3bda3750233fbb1c54ee34d7e2aff682f6722a",
     "75a633157528df908182637789a00e74a98c36ea",
     "ed3d52461d7a52ee6caea1232fee094ec9d6414a",
-    "8bf966444fe2230cc9c8fc6c064af04a971d8a57"
+    "8bf966444fe2230cc9c8fc6c064af04a971d8a57",
+    "d5b026f17e9911be3a8c08f9537a65f2b3d89b96",
+    "e6bc0adbce7423c72586344e2b80ab735decff66",
+    "e477136fe6cb993fb54839728a0de7d8ad3b875e",
+    "121b86c039c16832037dd8297731a8f3dd7127d0"
   ],
   "implemented": [
     "Approved structured check evidence is kept with the approval intent. Project readers can retrieve it after transient expiry and restart. Missing preapproval evidence can be regenerated.",
@@ -30,7 +34,10 @@
     "Bounded nested npm manifest discovery, package-local framework evidence, route conventions, and root Vite manifest diagnostics. Late renderer completion revalidates the live target before caching. Frozen historical checkpoints remain renderable.",
     "Account-controlled workspace, online-only and hidden presence across project rosters and editor sync, scoped disconnect, export, erasure and restart.",
     "Pip rejects malformed persisted grants without stalling the scheduled worker. Completion and failure queue actor-scoped in-app events atomically. Dispatch rechecks current grant, preferences and quiet hours, deduplicates replay and exposes bounded retry/receipt states.",
-    "Backup creation and staged restore check report-to-Git pin agreement, including interrupted expiry. A manifest-matching backup with a wrong but otherwise valid commit is rejected before the restored workspace becomes visible."
+    "Backup creation and staged restore check report-to-Git pin agreement, including interrupted expiry. A manifest-matching backup with a wrong but otherwise valid commit is rejected before the restored workspace becomes visible.",
+    "Configurable pin and Git object storage limits are measured before candidate builds and before pinning under the existing project writer lock. Over-capacity creation returns 507. Maintainer diagnostics expose bounded ref counts and physical Git object sizes. Offline expiry releases eligible pin slots.",
+    "Normal proposal-independent integration previews and conflict resolutions recheck the contributing actor before pin and catalog commit. A lost grant rolls back the pin and leaves history and stable untouched.",
+    "Interactive live start/sync revalidates exact target revision after the worker returns. Invalid initial frames with a known allocation and ambiguous dispatched syncs release the session. A busy broker refusal preserves the session for retry."
   ],
   "filesChanged": [
     "OPERATIONS.md",
@@ -38,6 +45,8 @@
     "apps/api/src/account-routes.ts",
     "apps/api/src/backup.test.ts",
     "apps/api/src/backup.ts",
+    "apps/api/src/candidate-authorization.test.ts",
+    "apps/api/src/candidate-capacity.test.ts",
     "apps/api/src/candidate-cli.ts",
     "apps/api/src/candidate-expiration.test.ts",
     "apps/api/src/candidate-integrity.test.ts",
@@ -54,6 +63,8 @@
     "apps/api/src/companion-operations.test.ts",
     "apps/api/src/companion-store.ts",
     "apps/api/src/companion.ts",
+    "apps/api/src/live-preview-lifecycle.test.ts",
+    "apps/api/src/live-preview.ts",
     "apps/api/src/preview-runtime.test.ts",
     "apps/api/src/preview-runtime.ts",
     "apps/api/src/react-preview.test.ts",
@@ -69,6 +80,8 @@
     "apps/api/tsup.config.ts",
     "docs/ACCOUNT_CONTROLS.md",
     "docs/AI_WORKSPACE_EXPANSION.json",
+    "docs/FULL_BACKEND_CONTINUATION.json",
+    "docs/FUNCTIONAL_COMPLETION.json",
     "docs/LIVE_PREVIEW_RUNTIME.md",
     "docs/PIP_PERSISTENT_COMPANION.md",
     "docs/REVIEW_WORKBENCH.md",
@@ -77,10 +90,10 @@
     "packages/shared/src/review-queue.ts"
   ],
   "tests": {
-    "applicationSHA": "8bf966444fe2230cc9c8fc6c064af04a971d8a57",
+    "applicationSHA": "121b86c039c16832037dd8297731a8f3dd7127d0",
     "fullVitest": {
-      "files": 59,
-      "passed": 229,
+      "files": 62,
+      "passed": 233,
       "failed": 0
     },
     "chromium": {
@@ -96,17 +109,21 @@
       "candidateIntegrityChecksAndReviewQueue": 10,
       "candidateExpirationMaintenanceIntegrityAndReviewQueue": 6,
       "protectedAndHistoricalRender": 5,
-      "backupExpirationMaintenanceAndIntegrity": 5
+      "backupExpirationMaintenanceAndIntegrity": 5,
+      "candidateCapacityAndAuthorization": 10,
+      "interactiveLifecycleBudgetGatewaySSR": 6
     },
     "isolated": {
-      "revision": "8bf966444fe2230cc9c8fc6c064af04a971d8a57",
+      "revision": "121b86c039c16832037dd8297731a8f3dd7127d0",
       "candidateRunner": "Existing-image gVisor smoke passed with enforced approval rules and Pip evidence",
       "candidateImage": "sha256:3656226a87388e7932bcc3b8358c6d1964c5261cbf36946da84f4a72099b55d3",
       "reactSSR": "Existing-image isolated React/Vite SSR and Chromium passed for state, combined, base, frozen input, runtime failure and saved checkpoint replay after restart",
       "reactImage": "sha256:492d934c91a2c1ca0faabeefd93e69031eb0f3d0ca5b14e7dbc86ca581d9d3f6"
     },
     "writerRecovery": "Single-host process replacement drill passed with stale epoch, credential and edit rejection",
-    "heavyInteractive": "PENDING — REQUIRES LARGER RUNNER. No image builds in this execution."
+    "heavyInteractive": "PENDING — REQUIRES LARGER RUNNER. No image builds in this execution.",
+    "earlierLocalRun": "At the same SHA, a concurrent run with Chromium and gVisor reached 232 passed and one 5-second candidate-expiration timeout. The full standalone rerun retained all assertions and time limits.",
+    "interactiveLifecycleScope": "Regression used real Git and controlled broker responses. Full heavy interactive profiles remain pending."
   },
   "functionalChecklist": {
     "file": "docs/FUNCTIONAL_COMPLETION.json",
@@ -117,25 +134,23 @@
     "note": "Classification uses original acceptance criteria. Protected check and React evidence, superseded pin expiry, in-app delivery and restore validation advanced PARTIAL packages. No package was promoted."
   },
   "nextConcreteTask": {
-    "objective": "Bound storage growth in new candidate creation while preserving pinned approval evidence and recoverable history.",
+    "objective": "Retain revision-bound evidence for replaying an approved interactive preview through its operator-approved runtime profile.",
     "files": [
+      "apps/api/src/live-preview.ts",
+      "runner/live/broker.mjs",
+      "apps/api/src/saved-previews.ts",
       "apps/api/src/workspace.ts",
-      "apps/api/src/candidate-maintenance.ts",
-      "apps/api/src/check-archive.ts",
-      "apps/api/src/candidate-expiration.test.ts",
-      "apps/api/src/candidate-maintenance.test.ts",
-      "OPERATIONS.md"
+      "docs/LIVE_PREVIEW_RUNTIME.md"
     ],
     "acceptance": [
-      "Measure project candidate object/pin usage and enforce the documented operational budget before admitting an additional retained candidate. Reuse existing project serialization and safe maintenance.",
-      "Protect approved, stable and live referenced evidence. Return actionable pressure details and preserve existing reports and refs when admission fails.",
-      "Test concurrent creation at the boundary, retry after eligible expiry, Git/catalog interruption, protected evidence, and enforcement after restart. Separate logical pin reclamation from physical object packing.",
-      "Independently verify historical interactive replay for supported Vue/Svelte/React worker profiles on the designated larger runner."
+      "Bind the replay record to project, report, exact candidate commit, source archive digest and immutable worker profile. Reuse existing capture, authorization and retention paths.",
+      "Check current project role, exact candidate pin, approval and approved runtime availability on every replay. Report unavailable or mismatched profiles without substituting a worker image.",
+      "Test restart, revocation, crossed projects/revisions, missing/corrupt artifacts, changed worker identity and bounded storage with controlled transport. Validate real combined interactive profiles separately on a larger runner."
     ]
   },
   "outstandingImplementation": [
     "Explicit proposal application replay and rollback for interrupted writes and rename/move recovery. Coordinate with Sol B.",
-    "Live Git candidate storage admission and long-term historical interactive bundle replay. Expiry is an explicit offline operation.",
+    "Long-term historical interactive bundle replay across approved worker profiles. Candidate storage admission and offline pin expiration are implemented. Physical reclamation depends on Git reachability and maintenance.",
     "Additional discovery/framework/source evidence and runtime execution profiles.",
     "Opt-in external push/email channels with verified destinations, cancellation, transport receipts and independent live validation. In-app event publication is implemented.",
     "Account and organization suspension/reactivation, remaining approved resource quotas, billing recovery and live Stripe contracts. Pricing/trial decisions require founder policy.",
@@ -211,21 +226,22 @@
     "target": "feat/dualstate-account-controls"
   },
   "ci": {
-    "applicationSHA": "8bf966444fe2230cc9c8fc6c064af04a971d8a57",
+    "applicationSHA": "121b86c039c16832037dd8297731a8f3dd7127d0",
     "checks": [
       {
-        "conclusion": "SUCCESS",
+        "conclusion": "",
         "name": "verify",
-        "status": "COMPLETED",
-        "url": "https://github.com/lucaomul/dualstate/actions/runs/47455985477/job/145469452328"
+        "status": "IN_PROGRESS",
+        "url": "https://github.com/lucaomul/dualstate/actions/runs/47491461689/job/145586041569"
       },
       {
         "conclusion": "SUCCESS",
         "name": "verify",
         "status": "COMPLETED",
-        "url": "https://github.com/lucaomul/dualstate/actions/runs/47455979607/job/145469431619"
+        "url": "https://github.com/lucaomul/dualstate/actions/runs/47491457919/job/145584915877"
       }
-    ]
+    ],
+    "firstAttempt": "Push check passed. PR run 47491461689 attempt 1 passed 46 Chromium journeys and timed out in the narrow-screen Pip journey at its 60-second limit. An unchanged retry was requested. See the run for its latest status."
   },
   "ciHistory": "Earlier PR runs 47454672851, 47455145347 and 47455426730 each timed out in one Chromium journey (project intents, narrow-screen Pip and Vercel respectively). Their push checks passed. The complete local suite includes all three journeys.",
   "coordination": "Astra branched from the fetched development head. Proposal journal/interrupted rename recovery remains the Sol B coordination area. Shared workspace.ts and server.ts will need integration review if the development branch advances. No merges or deployments."

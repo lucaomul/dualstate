@@ -110,7 +110,7 @@
         "Browser verified",
         "Larger-runner validation pending"
       ],
-      "note": "Root Vite manifest diagnostics distinguish missing, nonregular, oversized, invalid and unsupported manifests. Late SSR output is discarded when a live state advances, while explicit historical checkpoints still render. Additional execution profiles and the larger-runner interactive workflow remain open."
+      "note": "Root Vite manifest diagnostics distinguish missing, nonregular, oversized, invalid and unsupported manifests. Late SSR output is discarded when a live state advances, while explicit historical checkpoints still render. Additional execution profiles and the larger-runner interactive workflow remain open. Interactive starts and syncs revalidate the target after broker completion and close ambiguous worker sessions."
     },
     {
       "package": "Team preview gallery, context-linked messages and review threads",
@@ -174,7 +174,7 @@
         "Locally verified",
         "Browser verified"
       ],
-      "note": "Approved structured checks survive transient expiry. Maintainers can archive bounded sanitized approved React renders and replay them by exact report and revision. Offline maintenance reclaims catalogless pins and explicitly expires superseded unprotected candidates, preserving receipts, report history and frozen inputs. Backup and restore verify Git/catalog agreement. Long-term replay of interactive multi-framework runtime artifacts and capacity management of the live candidate object store remain open."
+      "note": "Approved structured checks survive transient expiry. Maintainers can archive bounded sanitized approved React renders and replay them by exact report and revision. Offline maintenance reclaims catalogless pins and explicitly expires superseded unprotected candidates, preserving receipts, report history and frozen inputs. Backup and restore verify Git/catalog agreement. Project pin and physical Git object limits now gate new candidate admission. A maintainer can inspect measured pressure and retry after eligible cleanup. Long-term replay of interactive multi-framework runtime artifacts remains open."
     },
     {
       "package": "Pip private and project memory, briefings, source-linked evidence and preferences",
@@ -230,5 +230,5 @@
       "note": "Requires the separate frontend, scoped credentials, workers and a protected disposable repository."
     }
   ],
-  "lastVerifiedImplementation": "8bf966444fe2230cc9c8fc6c064af04a971d8a57"
+  "lastVerifiedImplementation": "121b86c039c16832037dd8297731a8f3dd7127d0"
 }
