@@ -1149,12 +1149,12 @@ export class Workspace {
       if(cached)return {report:String(cached.report),reused:true};
       const count=this.db.prepare('SELECT count(*) n FROM forecasts WHERE project=? AND created>?').get(project,Date.now()-3_600_000);
       if(Number(count?.n)>=12)throw new InputError('This project reached its twelve new forecasts per hour',429);
-      const result = await this.buildPreview(project, stable, states, undefined, {}, { authorize, forecastKey: key });
+      const result = await this.buildPreview(project, stable, states, authorize, undefined, {}, key);
       return {report:result.id,reused:false};
     });
   }
 
-  async preview(project: string, ids: string[], selected: Record<string, string[]> = {}) {
+  async preview(project: string, ids: string[], selected: Record<string, string[]> = {}, authorize?: () => void) {
     this.requireProject(project);
     return this.mutation(project, async () => {
       const stable = await this.head(this.repo(project), 'main');
@@ -1162,12 +1162,12 @@ export class Workspace {
       const states = await Promise.all(ids.map(async id => ({
         id, head: await this.revision(project, id), paths: selected[id],
       })));
-      return this.buildPreview(project, stable, states);
+      return this.buildPreview(project, stable, states, authorize);
     });
   }
 
-  private async buildPreview(project: string, stable: string, states: Integration['states'], previous?: IntegrationRecord,
-    resolutions: Record<string, ConflictResolution[]> = {}, forecast?: { authorize: () => void; forecastKey: string }) {
+  private async buildPreview(project: string, stable: string, states: Integration['states'], authorize?: () => void,
+    previous?: IntegrationRecord, resolutions: Record<string, ConflictResolution[]> = {}, forecastKey?: string) {
     const repo = this.repo(project);
     await checkCandidateCapacity(repo,this.capacity);
     const report: IntegrationRecord = { id: randomUUID(), createdAt: new Date().toISOString(), stable, states, candidate: null, conflicts: [],
@@ -1210,22 +1210,21 @@ export class Workspace {
       }
     } finally { await git(repo, 'worktree', 'remove', '--force', folder); }
 
-    forecast?.authorize();
     const ref = 'refs/dualstate/integrations/' + report.id;
     if (report.candidate) {
       // The merge may have materialized additional loose objects since preflight.
       await checkCandidateCapacity(repo,this.capacity);
-      forecast?.authorize();
+      authorize?.();
       await git(repo, 'update-ref', ref, report.candidate, '');
     }
     try {
       // Membership can change while Git is pinning the candidate.
-      forecast?.authorize();
+      authorize?.();
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.prepare('INSERT INTO integrations VALUES (?,?,?)').run(report.id, project, JSON.stringify(report));
-        if (forecast) {
-          this.db.prepare('INSERT INTO forecasts VALUES (?,?,?,?)').run(project, forecast.forecastKey, report.id, Date.now());
+        if (forecastKey) {
+          this.db.prepare('INSERT INTO forecasts VALUES (?,?,?,?)').run(project, forecastKey, report.id, Date.now());
         }
         this.db.exec('COMMIT');
       } catch (error) {
@@ -1509,7 +1508,7 @@ export class Workspace {
     }
   }
 
-  async resolveIntegration(project: string, id: string, edits: ConflictResolution[]) {
+  async resolveIntegration(project: string, id: string, edits: ConflictResolution[], authorize?: () => void) {
     return this.mutation(project, async () => {
       const report = this.integration(project, id);
       if (!report.conflictedState) throw new InputError('Build a conflicted integration preview first', 409);
@@ -1523,7 +1522,7 @@ export class Workspace {
           throw new InputError('A selected state has changed. Create a fresh preview.', 409);
         }
       }
-      return this.buildPreview(project, report.stable, report.states, report,
+      return this.buildPreview(project, report.stable, report.states, authorize, report,
         { ...report.resolutions, [report.conflictedState]: edits });
     });
   }

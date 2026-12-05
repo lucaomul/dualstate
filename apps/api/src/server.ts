@@ -1100,7 +1100,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
       states: z.array(id).min(1).max(12).refine(ids => new Set(ids).size === ids.length),
       selected: z.record(id, z.array(path).min(1).max(100).refine(paths => new Set(paths).size === paths.length)).default({}),
     }).refine(body => Object.keys(body.selected).every(key => body.states.includes(key))).parse(request.body);
-    return workspace.preview(project, states, selected);
+    return workspace.preview(project, states, selected, () => requireCurrentRole(request, project, 'contributor'));
   });
   api.post('/api/projects/:project/integrations/:report/notes', request => {
     const { project, report } = reportParams.parse(request.params);
@@ -1117,7 +1117,7 @@ export async function createApi(options: { root: string; token?: string; webRoot
   api.post('/api/projects/:project/integrations/:report/resolve', request => {
     const { project, report } = reportParams.parse(request.params);
     const { edits } = z.object({ edits: conflictEdits }).parse(request.body);
-    return workspace.resolveIntegration(project, report, edits);
+    return workspace.resolveIntegration(project, report, edits, () => requireCurrentRole(request, project, 'contributor'));
   });
   function peerReview(report: Integration, approver: string, maintainers: ReadonlySet<string>) {
     const reviews = (report.reviews ?? []).filter(item =>
