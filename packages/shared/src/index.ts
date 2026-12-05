@@ -72,6 +72,7 @@ export interface PathIntent {
 }
 
 export interface Integration {
+  expiredCandidate?: { revision: string; at: string };
   testIntents?: TestIntent[];
   testIntentVersion?: number;
   testIntentAudit?: { version: number; actor: IntegrationApproval['actor']; at: string; count: number }[];
@@ -111,7 +112,7 @@ export interface IntegrationPassport {
   stable: { base: string; current: string };
   inputs: { state: string; revision: string; currentRevision: string | null; archived: boolean; selectedPaths: string[] | null }[];
   freshness: 'current' | 'stale' | 'integrated';
-  merge: { status: 'candidate' | 'conflict'; revision: string | null; conflicts: string[]; stoppedAt: string | null };
+  merge: { status: 'candidate' | 'conflict' | 'expired'; expiredAt?: string; revision: string | null; conflicts: string[]; stoppedAt: string | null };
   changedFiles: string[] | null;
   analysis: Pick<Impact, 'diagnostics' | 'symbols' | 'removedExports' | 'affected' | 'tests' | 'unsupported'> | null;
   checks: CandidateCheckStatus & { availability: 'no_candidate' | 'unavailable' | 'not_requested' | 'recorded' };

@@ -1057,10 +1057,10 @@ export async function createApi(options: { root: string; token?: string; webRoot
     const {project} = projectParams.parse(request.params);
     requireCurrentRole(request, project, 'reader');
     workspace.requireProjectAccess(project);
-    const q = z.object({view: z.enum(['open','integrated']).default('open'),
+    const q = z.object({view: z.enum(['open','integrated','expired']).default('open'),
       limit: z.coerce.number().int().min(1).max(30).default(8), before: id.optional()}).strict().parse(request.query);
     const page = workspace.reviewQueue.page(project, q.view, q.limit, q.before);
-    if (q.view === 'integrated') return page;
+    if (q.view !== 'open') return page;
     const runs = checks.candidateResults(project, page.items.filter(item => item.candidate).map(item => item.id));
     for (const item of page.items) {
       const run = runs.get(item.id);

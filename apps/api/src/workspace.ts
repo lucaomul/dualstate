@@ -1330,7 +1330,9 @@ export class Workspace {
       version: 1, project, report: id, pathIntents: report.pathIntents ?? [], previousReport: report.previousReport ?? null, createdAt: report.createdAt ?? null,
       observedAt: new Date().toISOString(), stable: { base: report.stable, current }, inputs,
       freshness: report.approved ? 'integrated' : stale ? 'stale' : 'current',
-      merge: { status: candidate ? 'candidate' : 'conflict', revision: candidate, conflicts: report.conflicts,
+      merge: { status: report.expiredCandidate ? 'expired' : candidate ? 'candidate' : 'conflict',
+        revision: candidate ?? report.expiredCandidate?.revision ?? null,
+        ...(report.expiredCandidate && {expiredAt:report.expiredCandidate.at}), conflicts: report.conflicts,
         stoppedAt: report.conflictedState ?? null },
       changedFiles: impact?.changed ?? null, analysis,
       preview: { entry, staticHtml: !candidate ? 'no_candidate' : html ? 'entry_detected' : 'unavailable',
@@ -1386,6 +1388,7 @@ export class Workspace {
     else {
       const report=this.integration(project,target.report);
       if (!target.input) {
+        if (report.expiredCandidate) throw new InputError('Candidate preview expired', 410);
         await this.verifyCandidatePin(project, report);
         revision = report.candidate;
       }
